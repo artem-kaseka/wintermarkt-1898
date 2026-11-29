@@ -1,0 +1,20 @@
+{
+  "name": "wintermarkt-1898",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "latest",
+    "typescript": "^5.7.0",
+    "vite": "^6.0.0"
+  }
+}
