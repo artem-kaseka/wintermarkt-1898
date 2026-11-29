@@ -21,11 +21,22 @@ import {
   samplePlazaGround,
 } from './ProceduralFallbackBuilder';
 
+function resolveAssetUrl(relativePath: string): string {
+  const base = import.meta.env.BASE_URL || '/';
+  const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+  const cleanRel = relativePath.replace(/^\/+/, '');
+  if (typeof window !== 'undefined' && window.location?.href) {
+    return new URL(`${normalizedBase}${cleanRel}`, window.location.origin).href;
+  }
+  return `${normalizedBase}${cleanRel}`;
+}
+
 const MODEL_PATHS = {
-  trackSpline: '/models/track_spline.json',
-  marketGlb: '/models/christmas_market.glb',
-  trainGlb: '/models/steam_train.glb',
-  dracoDecoder: '/draco/',
+  trackSpline: resolveAssetUrl('models/track_spline.json'),
+  marketGlb: resolveAssetUrl('models/christmas_market.glb'),
+  trainGlb: resolveAssetUrl('models/steam_train.glb'),
+  modelsDir: resolveAssetUrl('models/'),
+  dracoDecoder: resolveAssetUrl('draco/'),
 } as const;
 
 // Little-endian 'glTF' magic header (0x46546c67)
@@ -104,7 +115,7 @@ async function loadGlbSafe(
     return await new Promise<GLTF>((resolve, reject) => {
       loader.parse(
         buffer,
-        '/models/',
+        MODEL_PATHS.modelsDir,
         (gltf) => resolve(gltf),
         (err) => reject(err),
       );

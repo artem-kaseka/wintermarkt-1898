@@ -97,6 +97,7 @@ function dracoOfflinePlugin(): Plugin {
 }
 
 export default defineConfig({
+  base: process.env.GITHUB_PAGES === 'true' ? '/wintermarkt-1898/' : '/',
   plugins: [dracoOfflinePlugin()],
   server: {
     host: true,
