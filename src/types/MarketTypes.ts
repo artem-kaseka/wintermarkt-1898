@@ -49,7 +49,10 @@ export type InteractableKind =
   | 'station-bell'
   | 'tree-switchbox'
   | 'fire-basket'
-  | 'train-board';
+  | 'train-board'
+  | 'santa'
+  | 'snowman'
+  | 'carolers';
 
 export interface InteractableTarget {
   id: string;

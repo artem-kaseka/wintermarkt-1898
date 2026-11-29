@@ -54,6 +54,7 @@ import type {
 } from './types/MarketTypes';
 import { createTSLShaderBundle } from './materials/TSLShaders';
 import { loadWintermarktWorld } from './world/MarketLoader';
+import { LivingMarketSystem } from './world/LivingMarketSystem';
 import { SteamTrainController } from './world/SteamTrainController';
 import { FirstPersonController } from './player/FirstPersonController';
 import { WinterSoundscape } from './audio/WinterSoundscape';
@@ -431,6 +432,7 @@ export class WintermarktApp {
 
   private shaders!: TSLShaderBundle;
   private world!: LoadedWorld;
+  private livingMarket!: LivingMarketSystem;
   private train!: SteamTrainController;
   private controller!: FirstPersonController;
   private soundscape!: WinterSoundscape;
@@ -549,6 +551,7 @@ export class WintermarktApp {
   private readonly tmpCylLeftPos = new THREE.Vector3();
   private readonly tmpCylRightPos = new THREE.Vector3();
   private readonly tmpCamPos = new THREE.Vector3();
+  private readonly tmpPlayerPos = new THREE.Vector3();
   private readonly tmpCamForward = new THREE.Vector3();
   private readonly tmpCamRight = new THREE.Vector3();
   private readonly tmpCamUp = new THREE.Vector3();
@@ -659,7 +662,21 @@ export class WintermarktApp {
     });
     this.scene.add(this.world.marketGroup);
     this.scene.add(this.world.trainSockets.root);
-    this.autofocusRoots = [this.world.marketGroup, this.world.trainSockets.root];
+
+    // 7b. Populate living townsfolk, shopkeepers, carolers, Santa Claus, gift sleigh & 7 snowmen
+    this.hud.setLoading('Welcoming townsfolk, Santa Claus & snowmen...');
+    this.livingMarket = new LivingMarketSystem({
+      world: this.world,
+      shaders: this.shaders,
+    });
+    this.scene.add(this.livingMarket.group);
+    this.world.colliders.push(...this.livingMarket.colliders);
+    this.world.interactables.push(...this.livingMarket.interactables);
+    this.autofocusRoots = [
+      this.world.marketGroup,
+      this.world.trainSockets.root,
+      this.livingMarket.group,
+    ];
 
     this.assetSourceLabel = this.formatAssetSourceLabel(this.world.source);
     this.locateTreeStarMesh();
@@ -759,6 +776,7 @@ export class WintermarktApp {
     this.unbindGlobalListeners();
 
     this.controller?.dispose();
+    this.livingMarket?.dispose();
     this.train?.dispose();
     this.particles?.dispose();
     this.soundscape?.dispose();
@@ -1995,6 +2013,35 @@ export class WintermarktApp {
       });
     });
 
+    // Cozy warm virtual lights for Santa's gift sleigh lantern & Victorian Carolers' pole lantern
+    const santaGy = this.world.groundSampler(-4.9, 8.0).height;
+    addVirtualLight({
+      position: new THREE.Vector3(-4.9, santaGy + 1.85, 8.0),
+      baseColor: new THREE.Color(0xffb45a),
+      baseIntensity: 11.5,
+      distance: 12.5,
+      decay: 1.6,
+      role: 'street',
+      phase: 1.35,
+      priority: 1.08,
+      firePitIndex: -1,
+      followObject: null,
+    });
+
+    const carolerGy = this.world.groundSampler(2.9, 4.4).height;
+    addVirtualLight({
+      position: new THREE.Vector3(2.9, carolerGy + 2.05, 4.4),
+      baseColor: new THREE.Color(0xffbd64),
+      baseIntensity: 10.5,
+      distance: 11.5,
+      decay: 1.62,
+      role: 'street',
+      phase: 2.85,
+      priority: 1.05,
+      firePitIndex: -1,
+      followObject: null,
+    });
+
     // 6. Mount ONE fixed pool of MAX_POOLED_POINT_LIGHTS (8) hardware PointLights in scene
     for (let i = 0; i < MAX_POOLED_POINT_LIGHTS; i++) {
       const pl = new THREE.PointLight(0xffa84c, 0, 15, 1.6);
@@ -2807,6 +2854,16 @@ export class WintermarktApp {
     // 6. Animate continuous festive props (Stall 3 wooden carousel & Bethlehem star shimmer)
     this.updateFestiveAnimations(dt, this.elapsedSeconds);
 
+    // 6b. Update strolling visitors, shopkeepers, carolers, Santa Claus, snowmen & breath wisps
+    this.controller.getPosition(this.tmpPlayerPos);
+    this.livingMarket.update({
+      dt,
+      elapsed: this.elapsedSeconds,
+      camera: this.camera,
+      playerPosition: this.tmpPlayerPos,
+      trainEvent,
+    });
+
     // 7. Update GPU snowfall, volumetric steam plumes, cocoa steam & embers
     this.train.getChimneyWorldPosition(this.tmpChimneyPos);
     this.train.getCylinderWorldPositions(this.tmpCylLeftPos, this.tmpCylRightPos);
@@ -3494,6 +3551,38 @@ export class WintermarktApp {
 
       case 'train-board': {
         this.soundscape.playSwitchClick();
+        break;
+      }
+
+      case 'santa': {
+        const result = this.livingMarket.triggerSantaGreeting();
+        this.soundscape.playSantaGreeting(result.position);
+        this.hud.showToast(
+          `Ho Ho Ho! Santa Claus hands you: ${result.giftName}!`,
+          4200,
+        );
+        break;
+      }
+
+      case 'snowman': {
+        const result = this.livingMarket.triggerSnowmanCheer(target.id);
+        if (result) {
+          this.soundscape.playSnowmanCheer(result.position);
+          this.hud.showToast(
+            `${result.name} tips their hat in a flurry of sparkling snow!`,
+            3000,
+          );
+        }
+        break;
+      }
+
+      case 'carolers': {
+        const pos = this.livingMarket.triggerCarolerApplause();
+        this.soundscape.playCarolerHarmony(pos);
+        this.hud.showToast(
+          'The Victorian Carolers bow and sing a warm winter hymn across the square!',
+          3800,
+        );
         break;
       }
     }

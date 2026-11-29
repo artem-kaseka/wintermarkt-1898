@@ -35,10 +35,16 @@ const WALTZ_BEAT_SEC = 60 / 108; // Gentle 108 BPM 3/4 alpine winter waltz
 const SPATIAL_MOVE_EPS_SQ = 0.01 * 0.01; // Skip panner/listener position updates when moved < 0.01m
 const LISTENER_ROT_EPS_SQ = 1e-5; // Skip listener orientation updates when rotated < ~0.18 deg
 const WIND_MOD_INTERVAL_SEC = 0.06; // ~16.6 Hz (faster than 140-250ms filter tau)
+const CROWD_MOD_INTERVAL_SEC = 0.085; // ~11.8 Hz (faster than 240ms vocal formant tau)
 const FIRE_FLICKER_INTERVAL_SEC = 0.055; // ~18 Hz (faster than 80ms rumble tau)
 const BOILER_UPDATE_INTERVAL_SEC = 0.05; // ~20 Hz while speed changes; 0 Hz when steady
 const FIRE_AUDIBLE_RADIUS_SQ = 24 * 24;
 const FIRE_FLICKER_RADIUS_SQ = 28 * 28;
+
+// Subtle warm plaza crowd murmur levels per weather intensity (hushes during blizzard)
+const CROWD_GAIN_CALM = 0.095;
+const CROWD_GAIN_SNOWFALL = 0.08;
+const CROWD_GAIN_BLIZZARD = 0.036;
 
 // Hard concurrent one-shot voice density caps to prevent Web Audio graph jitter
 const MAX_AMBIENT_FIRE_CRACKLES = 4;
@@ -47,6 +53,9 @@ const MAX_CONCURRENT_CHUFF_VOICES = 3;
 const MAX_CONCURRENT_RAIL_CLICK_VOICES = 2;
 const MAX_CONCURRENT_CYLINDER_STEAM_VOICES = 2;
 const MAX_CONCURRENT_FOOTSTEP_VOICES = 3;
+const MAX_CONCURRENT_SANTA_VOICES = 2;
+const MAX_CONCURRENT_SNOWMAN_VOICES = 3;
+const MAX_CONCURRENT_CAROLER_VOICES = 2;
 
 const BELL_MODES: readonly { ratio: number; gain: number; decay: number }[] = [
   { ratio: 0.5, gain: 0.22, decay: 2.85 }, // Hum
@@ -73,6 +82,30 @@ const WHISTLE_CHIME_VOICES: readonly {
 
 const CERAMIC_PARTIALS: readonly number[] = [1190, 2180, 3260];
 const CAROUSEL_NOTES: readonly number[] = [79, 83, 86, 90, 91, 95, 98, 91];
+
+// Sparkling brass sleigh-bell metallic chime cluster (2.8 - 6.4 kHz)
+const SLEIGH_BELL_FREQS: readonly number[] = [2890, 3470, 4180, 4960, 5740, 6280];
+// Warm festive brass & celesta major-ninth flourish (Gmaj9, harmonizes with tree waltz)
+const SANTA_BRASS_NOTES: readonly number[] = [55, 59, 62, 69]; // G3, B3, D4, A4
+const SANTA_CELESTA_NOTES: readonly number[] = [74, 79, 83, 90, 93]; // D5, G5, B5, F#6, A6
+
+// Playful 3-note snowman glockenspiel / celesta winter giggle chime (C6 -> E6 -> G6)
+const SNOWMAN_GIGGLE_NOTES: readonly number[] = [84, 88, 91];
+const SNOWMAN_GIGGLE_OFFSETS: readonly number[] = [0.045, 0.135, 0.235];
+
+// Nostalgic 4-part SATB Victorian winter choir progression (Fmaj7 -> C/E -> Dm7 -> C)
+const CAROLER_CHORDS: readonly {
+  readonly notes: readonly [number, number, number, number];
+  readonly startSec: number;
+}[] = [
+  { notes: [53, 60, 64, 69], startSec: 0 }, // Fmaj7: F3, C4, E4, A4
+  { notes: [52, 55, 60, 67], startSec: 0.85 }, // C/E:   E3, G3, C4, G4
+  { notes: [50, 53, 60, 69], startSec: 1.7 }, // Dm7:   D3, F3, C4, A4
+  { notes: [48, 55, 64, 72], startSec: 2.6 }, // C:     C3, G3, E4, C5
+];
+const CAROLER_PART_GAINS: readonly [number, number, number, number] = [
+  0.24, 0.21, 0.22, 0.26,
+];
 
 const midiToFreq = (midi: number): number => 440 * Math.pow(2, (midi - 69) / 12);
 
@@ -170,7 +203,9 @@ const randRange = (min: number, max: number): number =>
 /**
  * Pure Web Audio API 3D spatial procedural soundscape for Wintermarkt 1898.
  * Generates zero-asset footsteps, HRTF steam train audio, alpine wind,
- * crackling fire baskets, central tree music-box waltz, and stall foley.
+ * warm festive plaza crowd murmur, crackling fire baskets, central tree
+ * music-box waltz, stall foley, Santa sleigh-bell greetings, snowman cheers,
+ * and Victorian caroler harmonies.
  */
 export class WinterSoundscape {
   private ctx: AudioContext | null = null;
@@ -199,6 +234,20 @@ export class WinterSoundscape {
   private windMasterGain: GainNode | null = null;
   private windClock = 0;
   private windModAccum = WIND_MOD_INTERVAL_SEC;
+
+  // Persistent warm festive plaza crowd murmur rig (3 vocal formant bands)
+  private crowdNoiseSource: AudioBufferSourceNode | null = null;
+  private crowdFormant1: BiquadFilterNode | null = null;
+  private crowdFormant2: BiquadFilterNode | null = null;
+  private crowdFormant3: BiquadFilterNode | null = null;
+  private crowdFormantGain1: GainNode | null = null;
+  private crowdFormantGain2: GainNode | null = null;
+  private crowdFormantGain3: GainNode | null = null;
+  private crowdWarmFilter: BiquadFilterNode | null = null;
+  private crowdMasterGain: GainNode | null = null;
+  private crowdPanner: PannerNode | null = null;
+  private crowdClock = 0;
+  private crowdModAccum = CROWD_MOD_INTERVAL_SEC;
 
   // Persistent reusable HRTF footstep panner (avoids per-step HRTF convolver alloc/teardown)
   private footstepPanner: PannerNode | null = null;
@@ -236,6 +285,9 @@ export class WinterSoundscape {
   private activeRailClickVoices = 0;
   private activeCylinderSteamVoices = 0;
   private activeFootstepVoices = 0;
+  private activeSantaVoices = 0;
+  private activeSnowmanVoices = 0;
+  private activeCarolerVoices = 0;
 
   // Central tree music-box / warm brass carousel rig
   private treePosition: THREE.Vector3 | null = null;
@@ -413,6 +465,7 @@ export class WinterSoundscape {
     if (this.ctx.state !== 'running') return;
 
     this.updateWindModulation(safeDt, now);
+    this.updateCrowdModulation(safeDt, now);
     this.updateFireBaskets(safeDt, now);
   }
 
@@ -1193,6 +1246,453 @@ export class WinterSoundscape {
     }
   }
 
+  public playSantaGreeting(position: THREE.Vector3): void {
+    const ctx = this.getRunningContext();
+    if (
+      !ctx ||
+      !this.sfxBus ||
+      !this.whiteNoiseBuffer ||
+      this.activeSantaVoices >= MAX_CONCURRENT_SANTA_VOICES
+    ) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const panner = this.createHrtfPanner(ctx, 2.8, 42, 1.05);
+    this.setPannerPosition(
+      panner,
+      position.x,
+      position.y + 1.4,
+      position.z,
+      now,
+      0,
+    );
+
+    const out = ctx.createGain();
+    out.gain.value = 0.46;
+    out.connect(panner);
+    panner.connect(this.sfxBus);
+    if (this.reverbSend) {
+      panner.connect(this.reverbSend);
+    }
+
+    this.activeSantaVoices += 1;
+    // 2 shakes * (6 sleigh-bell chime partials + 1 shimmer noise) + 4 brass + 5 celesta notes
+    let remaining =
+      SLEIGH_BELL_FREQS.length * 2 +
+      2 +
+      SANTA_BRASS_NOTES.length +
+      SANTA_CELESTA_NOTES.length;
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.safeDisconnect(out);
+        this.safeDisconnect(panner);
+        this.activeSantaVoices = Math.max(0, this.activeSantaVoices - 1);
+      }
+    };
+
+    // 1. Two crisp rhythmic brass sleigh-bell jingle shakes (2.8 - 6.4 kHz + shimmer)
+    for (let shakeIdx = 0; shakeIdx < 2; shakeIdx++) {
+      const shakeAt = now + (shakeIdx === 0 ? 0 : 0.215);
+      const shakeGain = shakeIdx === 0 ? 0.92 : 1.08;
+
+      for (let j = 0; j < SLEIGH_BELL_FREQS.length; j++) {
+        const hitAt = shakeAt + j * 0.008 + randRange(0, 0.007);
+        const decay =
+          (shakeIdx === 0 ? 0.13 : 0.22) + (SLEIGH_BELL_FREQS.length - 1 - j) * 0.015;
+
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.value = SLEIGH_BELL_FREQS[j] * randRange(0.985, 1.015);
+
+        const env = ctx.createGain();
+        const peak = 0.135 * shakeGain * (1 - j * 0.07);
+        env.gain.setValueAtTime(0.0001, hitAt);
+        env.gain.linearRampToValueAtTime(peak, hitAt + 0.002);
+        env.gain.exponentialRampToValueAtTime(0.0001, hitAt + decay);
+
+        osc.connect(env);
+        env.connect(out);
+        this.bindSourceCleanup(osc, env, null, null, onPartEnded);
+        osc.start(hitAt);
+        osc.stop(hitAt + decay + 0.025);
+      }
+
+      // Bright filtered metallic rattle noise shimmer per shake
+      const shimmerDur = shakeIdx === 0 ? 0.14 : 0.22;
+      const shimmerSrc = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
+      const shimmerHp = ctx.createBiquadFilter();
+      shimmerHp.type = 'highpass';
+      shimmerHp.frequency.value = 2900;
+
+      const shimmerBp = ctx.createBiquadFilter();
+      shimmerBp.type = 'bandpass';
+      shimmerBp.frequency.value = randRange(4450, 5100);
+      shimmerBp.Q.value = 2.0;
+
+      const shimmerEnv = ctx.createGain();
+      shimmerEnv.gain.setValueAtTime(0.0001, shakeAt);
+      shimmerEnv.gain.linearRampToValueAtTime(0.22 * shakeGain, shakeAt + 0.012);
+      shimmerEnv.gain.exponentialRampToValueAtTime(
+        0.085 * shakeGain,
+        shakeAt + 0.048,
+      );
+      shimmerEnv.gain.linearRampToValueAtTime(0.16 * shakeGain, shakeAt + 0.068);
+      shimmerEnv.gain.exponentialRampToValueAtTime(0.0001, shakeAt + shimmerDur);
+
+      shimmerSrc.connect(shimmerHp);
+      shimmerHp.connect(shimmerBp);
+      shimmerBp.connect(shimmerEnv);
+      shimmerEnv.connect(out);
+      this.bindSourceCleanup(
+        shimmerSrc,
+        shimmerHp,
+        shimmerBp,
+        shimmerEnv,
+        onPartEnded,
+      );
+      shimmerSrc.start(
+        shakeAt,
+        this.randomNoiseOffset(this.whiteNoiseBuffer, 0.35),
+      );
+      shimmerSrc.stop(shakeAt + shimmerDur + 0.03);
+    }
+
+    // 2. Warm joyful festive brass major-ninth swell
+    const brassAt = now + 0.11;
+    const brassDur = 0.92;
+    for (let i = 0; i < SANTA_BRASS_NOTES.length; i++) {
+      const freq = midiToFreq(SANTA_BRASS_NOTES[i]);
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.value = freq * randRange(0.998, 1.002);
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.Q.value = 1.35;
+      lp.frequency.setValueAtTime(460, brassAt);
+      lp.frequency.linearRampToValueAtTime(1620, brassAt + 0.11);
+      lp.frequency.exponentialRampToValueAtTime(720, brassAt + brassDur);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, brassAt);
+      env.gain.linearRampToValueAtTime(i === 0 ? 0.14 : 0.115, brassAt + 0.06);
+      env.gain.exponentialRampToValueAtTime(0.0001, brassAt + brassDur);
+
+      osc.connect(lp);
+      lp.connect(env);
+      env.connect(out);
+      this.bindSourceCleanup(osc, lp, env, null, onPartEnded);
+      osc.start(brassAt);
+      osc.stop(brassAt + brassDur + 0.04);
+    }
+
+    // 3. Sparkling celesta major-ninth holiday arpeggio flourish
+    for (let i = 0; i < SANTA_CELESTA_NOTES.length; i++) {
+      const t = now + 0.14 + i * 0.068;
+      const isFinal = i === SANTA_CELESTA_NOTES.length - 1;
+      this.scheduleMusicBoxTine(
+        ctx,
+        out,
+        midiToFreq(SANTA_CELESTA_NOTES[i]),
+        t,
+        isFinal ? 1.05 : 0.62,
+        isFinal ? 0.24 : 0.17,
+        onPartEnded,
+      );
+    }
+  }
+
+  public playSnowmanCheer(position: THREE.Vector3): void {
+    const ctx = this.getRunningContext();
+    if (
+      !ctx ||
+      !this.sfxBus ||
+      !this.whiteNoiseBuffer ||
+      !this.pinkNoiseBuffer ||
+      this.activeSnowmanVoices >= MAX_CONCURRENT_SNOWMAN_VOICES
+    ) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const panner = this.createHrtfPanner(ctx, 2.2, 34, 1.1);
+    this.setPannerPosition(
+      panner,
+      position.x,
+      position.y + 1.15,
+      position.z,
+      now,
+      0,
+    );
+
+    const out = ctx.createGain();
+    out.gain.value = 0.48;
+    out.connect(panner);
+    panner.connect(this.sfxBus);
+    if (this.reverbSend) {
+      panner.connect(this.reverbSend);
+    }
+
+    this.activeSnowmanVoices += 1;
+    // 2 snow poof noise sources + 3 glockenspiel notes
+    let remaining = 2 + SNOWMAN_GIGGLE_NOTES.length;
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.safeDisconnect(out);
+        this.safeDisconnect(panner);
+        this.activeSnowmanVoices = Math.max(0, this.activeSnowmanVoices - 1);
+      }
+    };
+
+    // 1a. Crisp soft powdery snow poof (high-pass + sweeping bandpass breathy puff)
+    const puffSrc = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
+    const puffHp = ctx.createBiquadFilter();
+    puffHp.type = 'highpass';
+    puffHp.frequency.value = 1650;
+
+    const puffBp = ctx.createBiquadFilter();
+    puffBp.type = 'bandpass';
+    puffBp.Q.value = 1.35;
+    puffBp.frequency.setValueAtTime(3350, now);
+    puffBp.frequency.exponentialRampToValueAtTime(1850, now + 0.18);
+
+    const puffEnv = ctx.createGain();
+    puffEnv.gain.setValueAtTime(0.0001, now);
+    puffEnv.gain.linearRampToValueAtTime(0.42, now + 0.012);
+    puffEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.185);
+
+    puffSrc.connect(puffHp);
+    puffHp.connect(puffBp);
+    puffBp.connect(puffEnv);
+    puffEnv.connect(out);
+    this.bindSourceCleanup(puffSrc, puffHp, puffBp, puffEnv, onPartEnded);
+    puffSrc.start(now, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.28));
+    puffSrc.stop(now + 0.21);
+
+    // 1b. Tactile soft powdery snow body fluff
+    const fluffSrc = this.createNoiseSource(ctx, this.pinkNoiseBuffer);
+    const fluffBp = ctx.createBiquadFilter();
+    fluffBp.type = 'bandpass';
+    fluffBp.Q.value = 1.15;
+    fluffBp.frequency.setValueAtTime(760, now);
+    fluffBp.frequency.exponentialRampToValueAtTime(390, now + 0.14);
+
+    const fluffEnv = ctx.createGain();
+    fluffEnv.gain.setValueAtTime(0.0001, now);
+    fluffEnv.gain.linearRampToValueAtTime(0.26, now + 0.015);
+    fluffEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+
+    fluffSrc.connect(fluffBp);
+    fluffBp.connect(fluffEnv);
+    fluffEnv.connect(out);
+    this.bindSourceCleanup(fluffSrc, fluffBp, fluffEnv, null, onPartEnded);
+    fluffSrc.start(now, this.randomNoiseOffset(this.pinkNoiseBuffer, 0.25));
+    fluffSrc.stop(now + 0.17);
+
+    // 2. Playful 3-note glockenspiel / celesta winter giggle chime (C6 -> E6 -> G6)
+    for (let i = 0; i < SNOWMAN_GIGGLE_NOTES.length; i++) {
+      const t = now + SNOWMAN_GIGGLE_OFFSETS[i];
+      const isFinal = i === SNOWMAN_GIGGLE_NOTES.length - 1;
+      this.scheduleGlockenspielNote(
+        ctx,
+        out,
+        midiToFreq(SNOWMAN_GIGGLE_NOTES[i]),
+        t,
+        isFinal ? 0.86 : 0.46,
+        isFinal ? 0.3 : 0.24,
+        onPartEnded,
+      );
+    }
+  }
+
+  public playCarolerHarmony(position: THREE.Vector3): void {
+    const ctx = this.getRunningContext();
+    if (
+      !ctx ||
+      !this.sfxBus ||
+      this.activeCarolerVoices >= MAX_CONCURRENT_CAROLER_VOICES
+    ) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const stopAt = now + 4.55;
+
+    const panner = this.createHrtfPanner(ctx, 3.2, 46, 1.0);
+    this.setPannerPosition(
+      panner,
+      position.x,
+      position.y + 1.5,
+      position.z,
+      now,
+      0,
+    );
+
+    const out = ctx.createGain();
+    out.gain.value = 0.46;
+    out.connect(panner);
+    panner.connect(this.sfxBus);
+
+    // Warm snowy courtyard reverb halo for the Victorian choir
+    let revTap: GainNode | null = null;
+    if (this.reverbSend) {
+      revTap = ctx.createGain();
+      revTap.gain.value = 1.45;
+      panner.connect(revTap);
+      revTap.connect(this.reverbSend);
+    }
+
+    // Shared choral formant bank + soft brass lowpass foundation
+    const choirBus = ctx.createGain();
+    choirBus.gain.value = 1.0;
+
+    const formant1 = ctx.createBiquadFilter();
+    formant1.type = 'bandpass';
+    formant1.frequency.value = 520;
+    formant1.Q.value = 2.6;
+
+    const formant1Gain = ctx.createGain();
+    formant1Gain.gain.value = 0.6;
+
+    const formant2 = ctx.createBiquadFilter();
+    formant2.type = 'bandpass';
+    formant2.frequency.value = 1180;
+    formant2.Q.value = 3.2;
+
+    const formant2Gain = ctx.createGain();
+    formant2Gain.gain.value = 0.34;
+
+    const brassLp = ctx.createBiquadFilter();
+    brassLp.type = 'lowpass';
+    brassLp.Q.value = 0.85;
+    brassLp.frequency.setValueAtTime(660, now);
+    brassLp.frequency.linearRampToValueAtTime(920, now + 1.2);
+    brassLp.frequency.linearRampToValueAtTime(1080, now + 2.95);
+    brassLp.frequency.exponentialRampToValueAtTime(560, now + 4.35);
+
+    const brassGain = ctx.createGain();
+    brassGain.gain.value = 0.44;
+
+    // Expressive musical swell contour across Fmaj7 -> C/E -> Dm7 -> C
+    const choirEnv = ctx.createGain();
+    choirEnv.gain.setValueAtTime(0.0001, now);
+    choirEnv.gain.linearRampToValueAtTime(0.84, now + 0.28);
+    choirEnv.gain.linearRampToValueAtTime(0.72, now + 0.82);
+    choirEnv.gain.linearRampToValueAtTime(0.88, now + 1.05);
+    choirEnv.gain.linearRampToValueAtTime(0.74, now + 1.67);
+    choirEnv.gain.linearRampToValueAtTime(0.92, now + 1.92);
+    choirEnv.gain.linearRampToValueAtTime(0.78, now + 2.57);
+    choirEnv.gain.linearRampToValueAtTime(0.98, now + 2.92);
+    choirEnv.gain.setValueAtTime(0.86, now + 3.55);
+    choirEnv.gain.exponentialRampToValueAtTime(0.0001, now + 4.45);
+
+    choirBus.connect(formant1);
+    formant1.connect(formant1Gain);
+    formant1Gain.connect(choirEnv);
+
+    choirBus.connect(formant2);
+    formant2.connect(formant2Gain);
+    formant2Gain.connect(choirEnv);
+
+    choirBus.connect(brassLp);
+    brassLp.connect(brassGain);
+    brassGain.connect(choirEnv);
+
+    choirEnv.connect(out);
+
+    this.activeCarolerVoices += 1;
+    // 1 vibrato LFO + 4 SATB parts * 2 choir oscs + 2 soft brass bass/tenor oscs = 11 sources
+    let remaining = 1 + CAROLER_PART_GAINS.length * 2 + 2;
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.safeDisconnect(choirBus);
+        this.safeDisconnect(formant1);
+        this.safeDisconnect(formant1Gain);
+        this.safeDisconnect(formant2);
+        this.safeDisconnect(formant2Gain);
+        this.safeDisconnect(brassLp);
+        this.safeDisconnect(brassGain);
+        this.safeDisconnect(choirEnv);
+        this.safeDisconnect(out);
+        this.safeDisconnect(revTap);
+        this.safeDisconnect(panner);
+        this.activeCarolerVoices = Math.max(0, this.activeCarolerVoices - 1);
+      }
+    };
+
+    // Gentle organic choral vibrato (±8.5 cents)
+    const vibLfo = ctx.createOscillator();
+    vibLfo.type = 'sine';
+    vibLfo.frequency.value = 5.0;
+
+    const vibDepth = ctx.createGain();
+    vibDepth.gain.setValueAtTime(0.0001, now);
+    vibDepth.gain.linearRampToValueAtTime(8.5, now + 0.48);
+    vibDepth.gain.setValueAtTime(8.5, now + 3.55);
+    vibDepth.gain.exponentialRampToValueAtTime(0.0001, now + 4.45);
+
+    vibLfo.connect(vibDepth);
+    this.bindSourceCleanup(vibLfo, vibDepth, null, null, onPartEnded);
+    vibLfo.start(now);
+    vibLfo.stop(stopAt);
+
+    // 4-part SATB detuned mellow triangle/sine choir + soft lower brass backing
+    for (let v = 0; v < CAROLER_PART_GAINS.length; v++) {
+      const partGain = CAROLER_PART_GAINS[v];
+
+      // Primary warm triangle voice (detuned slightly flat for natural ensemble width)
+      const triOsc = ctx.createOscillator();
+      triOsc.type = 'triangle';
+      const triRatio = 0.9974 * randRange(0.999, 1.001);
+      this.scheduleCarolerPartLine(triOsc.frequency, v, triRatio, now);
+      vibDepth.connect(triOsc.detune);
+
+      const triGain = ctx.createGain();
+      triGain.gain.value = partGain * 0.62;
+      triOsc.connect(triGain);
+      triGain.connect(choirBus);
+      this.bindSourceCleanup(triOsc, triGain, null, null, onPartEnded);
+      triOsc.start(now);
+      triOsc.stop(stopAt);
+
+      // Companion pure sine voice (detuned slightly sharp for velvety chorus shimmer)
+      const sinOsc = ctx.createOscillator();
+      sinOsc.type = 'sine';
+      const sinRatio = 1.0028 * randRange(0.999, 1.001);
+      this.scheduleCarolerPartLine(sinOsc.frequency, v, sinRatio, now);
+      vibDepth.connect(sinOsc.detune);
+
+      const sinGain = ctx.createGain();
+      sinGain.gain.value = partGain * 0.48;
+      sinOsc.connect(sinGain);
+      sinGain.connect(choirBus);
+      this.bindSourceCleanup(sinOsc, sinGain, null, null, onPartEnded);
+      sinOsc.start(now);
+      sinOsc.stop(stopAt);
+
+      // Soft muted Victorian brass horn foundation on Bass & Tenor
+      if (v < 2) {
+        const brassOsc = ctx.createOscillator();
+        brassOsc.type = 'sawtooth';
+        const brassRatio = v === 0 ? 0.9988 : 1.0014;
+        this.scheduleCarolerPartLine(brassOsc.frequency, v, brassRatio, now);
+        vibDepth.connect(brassOsc.detune);
+
+        const brassPartGain = ctx.createGain();
+        brassPartGain.gain.value = v === 0 ? 0.13 : 0.11;
+        brassOsc.connect(brassPartGain);
+        brassPartGain.connect(brassLp);
+        this.bindSourceCleanup(brassOsc, brassPartGain, null, null, onPartEnded);
+        brassOsc.start(now);
+        brassOsc.stop(stopAt);
+      }
+    }
+  }
+
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -1208,11 +1708,15 @@ export class WinterSoundscape {
     this.activeRailClickVoices = 0;
     this.activeCylinderSteamVoices = 0;
     this.activeFootstepVoices = 0;
+    this.activeSantaVoices = 0;
+    this.activeSnowmanVoices = 0;
+    this.activeCarolerVoices = 0;
 
     this.teardownSceneSources();
 
     this.safeStopAndDisconnect(this.windLeftSource);
     this.safeStopAndDisconnect(this.windRightSource);
+    this.safeStopAndDisconnect(this.crowdNoiseSource);
     this.safeStopAndDisconnect(this.boilerNoiseSource);
     this.safeStopAndDisconnect(this.boilerOsc);
     this.safeStopAndDisconnect(this.valveHissSource);
@@ -1226,6 +1730,16 @@ export class WinterSoundscape {
     this.safeDisconnect(this.windSubFilter);
     this.safeDisconnect(this.windSubGain);
     this.safeDisconnect(this.windMasterGain);
+
+    this.safeDisconnect(this.crowdFormant1);
+    this.safeDisconnect(this.crowdFormant2);
+    this.safeDisconnect(this.crowdFormant3);
+    this.safeDisconnect(this.crowdFormantGain1);
+    this.safeDisconnect(this.crowdFormantGain2);
+    this.safeDisconnect(this.crowdFormantGain3);
+    this.safeDisconnect(this.crowdWarmFilter);
+    this.safeDisconnect(this.crowdMasterGain);
+    this.safeDisconnect(this.crowdPanner);
 
     this.safeDisconnect(this.footstepPanner);
 
@@ -1308,6 +1822,7 @@ export class WinterSoundscape {
     this.footstepPannerSynced = false;
 
     this.initWindRig(ctx);
+    this.initCrowdRig(ctx);
     this.initTrainRig(ctx);
     this.rebuildSceneSources();
     this.applyWeatherImmediate(0.05);
@@ -1388,6 +1903,76 @@ export class WinterSoundscape {
     this.windHowlGain = howlGain;
     this.windSubFilter = subFilter;
     this.windSubGain = subGain;
+  }
+
+  private initCrowdRig(ctx: AudioContext): void {
+    if (!this.pinkNoiseBuffer || !this.ambienceBus) return;
+
+    const now = ctx.currentTime;
+    const panner = this.createHrtfPanner(ctx, 11, 54, 0.85);
+    const cx = this.treePosition ? this.treePosition.x : 0;
+    const cy = (this.treePosition ? this.treePosition.y : 0) + 1.65;
+    const cz = this.treePosition ? this.treePosition.z : 0;
+    this.setPannerPosition(panner, cx, cy, cz, now, 0);
+    panner.connect(this.ambienceBus);
+
+    const crowdMaster = ctx.createGain();
+    crowdMaster.gain.value = CROWD_GAIN_SNOWFALL;
+    crowdMaster.connect(panner);
+
+    // Gentle high-cut keeps formant murmur warm and vocal without noise hiss
+    const warmFilter = ctx.createBiquadFilter();
+    warmFilter.type = 'lowpass';
+    warmFilter.frequency.value = 1750;
+    warmFilter.Q.value = 0.7;
+    warmFilter.connect(crowdMaster);
+
+    const noiseSrc = this.createNoiseSource(ctx, this.pinkNoiseBuffer, true);
+
+    // 3 gently modulating vocal formant bandpass filters (~320 Hz, ~680 Hz, ~1150 Hz)
+    const f1 = ctx.createBiquadFilter();
+    f1.type = 'bandpass';
+    f1.frequency.value = 320;
+    f1.Q.value = 3.2;
+    const g1 = ctx.createGain();
+    g1.gain.value = 0.48;
+    noiseSrc.connect(f1);
+    f1.connect(g1);
+    g1.connect(warmFilter);
+
+    const f2 = ctx.createBiquadFilter();
+    f2.type = 'bandpass';
+    f2.frequency.value = 680;
+    f2.Q.value = 3.8;
+    const g2 = ctx.createGain();
+    g2.gain.value = 0.36;
+    noiseSrc.connect(f2);
+    f2.connect(g2);
+    g2.connect(warmFilter);
+
+    const f3 = ctx.createBiquadFilter();
+    f3.type = 'bandpass';
+    f3.frequency.value = 1150;
+    f3.Q.value = 4.4;
+    const g3 = ctx.createGain();
+    g3.gain.value = 0.18;
+    noiseSrc.connect(f3);
+    f3.connect(g3);
+    g3.connect(warmFilter);
+
+    // Offset start well away from wind/boiler offsets so murmur stays decorrelated
+    noiseSrc.start(now, this.pinkNoiseBuffer.duration * 0.73);
+
+    this.crowdNoiseSource = noiseSrc;
+    this.crowdFormant1 = f1;
+    this.crowdFormant2 = f2;
+    this.crowdFormant3 = f3;
+    this.crowdFormantGain1 = g1;
+    this.crowdFormantGain2 = g2;
+    this.crowdFormantGain3 = g3;
+    this.crowdWarmFilter = warmFilter;
+    this.crowdMasterGain = crowdMaster;
+    this.crowdPanner = panner;
   }
 
   private initTrainRig(ctx: AudioContext): void {
@@ -1496,6 +2081,18 @@ export class WinterSoundscape {
       this.treeBusGain = treeGain;
       this.nextWaltzNoteTime = now + 0.35;
       this.ensureMusicSchedulerRunning();
+
+      // Anchor plaza crowd murmur gently over the central market promenade
+      if (this.crowdPanner) {
+        this.setPannerPosition(
+          this.crowdPanner,
+          this.treePosition.x,
+          this.treePosition.y + 1.65,
+          this.treePosition.z,
+          now,
+          0,
+        );
+      }
     }
 
     // 2. Crackling Plaza Fire Baskets
@@ -2141,6 +2738,91 @@ export class WinterSoundscape {
     osc2.stop(time + decaySec * 0.36 + 0.02);
   }
 
+  private scheduleGlockenspielNote(
+    ctx: AudioContext,
+    dest: AudioNode,
+    freq: number,
+    time: number,
+    decaySec: number,
+    peakGain: number,
+    onDone?: () => void,
+  ): void {
+    let remaining = 3;
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        onDone?.();
+      }
+    };
+
+    // 1. Bright glockenspiel / celesta fundamental
+    const osc1 = ctx.createOscillator();
+    osc1.type = 'sine';
+    osc1.frequency.value = freq;
+
+    const env1 = ctx.createGain();
+    env1.gain.setValueAtTime(0.0001, time);
+    env1.gain.linearRampToValueAtTime(peakGain, time + 0.0025);
+    env1.gain.exponentialRampToValueAtTime(0.0001, time + decaySec);
+
+    osc1.connect(env1);
+    env1.connect(dest);
+    this.bindSourceCleanup(osc1, env1, null, null, onPartEnded);
+    osc1.start(time);
+    osc1.stop(time + decaySec + 0.03);
+
+    // 2. Classic metallophone free-bar overtone (2.756x)
+    const osc2 = ctx.createOscillator();
+    osc2.type = 'sine';
+    osc2.frequency.value = freq * 2.756;
+
+    const env2 = ctx.createGain();
+    env2.gain.setValueAtTime(0.0001, time);
+    env2.gain.linearRampToValueAtTime(peakGain * 0.22, time + 0.002);
+    env2.gain.exponentialRampToValueAtTime(0.0001, time + decaySec * 0.34);
+
+    osc2.connect(env2);
+    env2.connect(dest);
+    this.bindSourceCleanup(osc2, env2, null, null, onPartEnded);
+    osc2.start(time);
+    osc2.stop(time + decaySec * 0.38 + 0.02);
+
+    // 3. Delicate crystalline mallet ping (5.404x)
+    const osc3 = ctx.createOscillator();
+    osc3.type = 'sine';
+    osc3.frequency.value = freq * 5.404;
+
+    const env3 = ctx.createGain();
+    env3.gain.setValueAtTime(0.0001, time);
+    env3.gain.linearRampToValueAtTime(peakGain * 0.09, time + 0.0015);
+    env3.gain.exponentialRampToValueAtTime(0.0001, time + 0.048);
+
+    osc3.connect(env3);
+    env3.connect(dest);
+    this.bindSourceCleanup(osc3, env3, null, null, onPartEnded);
+    osc3.start(time);
+    osc3.stop(time + 0.065);
+  }
+
+  private scheduleCarolerPartLine(
+    freqParam: AudioParam,
+    partIndex: number,
+    detuneRatio: number,
+    startTime: number,
+  ): void {
+    let prevFreq = midiToFreq(CAROLER_CHORDS[0].notes[partIndex]) * detuneRatio;
+    freqParam.setValueAtTime(prevFreq, startTime);
+
+    for (let c = 1; c < CAROLER_CHORDS.length; c++) {
+      const chord = CAROLER_CHORDS[c];
+      const nextFreq = midiToFreq(chord.notes[partIndex]) * detuneRatio;
+      const changeAt = startTime + chord.startSec;
+      freqParam.setValueAtTime(prevFreq, changeAt - 0.02);
+      freqParam.exponentialRampToValueAtTime(nextFreq, changeAt + 0.055);
+      prevFreq = nextFreq;
+    }
+  }
+
   private scheduleWarmPadNote(
     ctx: AudioContext,
     dest: AudioNode,
@@ -2172,7 +2854,7 @@ export class WinterSoundscape {
   }
 
   // ---------------------------------------------------------------------------
-  // Ambient wind & plaza fire baskets dynamic modulation
+  // Ambient wind, plaza crowd murmur & fire baskets dynamic modulation
   // ---------------------------------------------------------------------------
 
   private applyWeatherImmediate(rampSec: number): void {
@@ -2214,6 +2896,17 @@ export class WinterSoundscape {
       this.windLeftFilter.Q.setTargetAtTime(3.2, now, tau);
       this.windRightFilter.Q.setTargetAtTime(3.4, now, tau);
       this.windHowlFilter.Q.setTargetAtTime(5.6, now, tau);
+    }
+
+    // Scale plaza crowd murmur down subtly during blizzard when wind rises and visitors hush
+    if (this.crowdMasterGain) {
+      const targetCrowdGain =
+        this.weather === 'calm'
+          ? CROWD_GAIN_CALM
+          : this.weather === 'snowfall'
+            ? CROWD_GAIN_SNOWFALL
+            : CROWD_GAIN_BLIZZARD;
+      this.crowdMasterGain.gain.setTargetAtTime(targetCrowdGain, now, tau);
     }
   }
 
@@ -2272,6 +2965,54 @@ export class WinterSoundscape {
       );
       this.windMasterGain.gain.setTargetAtTime(0.19 + gust * 0.125, now, 0.18);
     }
+  }
+
+  private updateCrowdModulation(dt: number, now: number): void {
+    if (
+      !this.crowdFormant1 ||
+      !this.crowdFormant2 ||
+      !this.crowdFormant3 ||
+      !this.crowdFormantGain1 ||
+      !this.crowdFormantGain2 ||
+      !this.crowdFormantGain3
+    ) {
+      return;
+    }
+
+    const pace = this.weather === 'blizzard' ? 0.75 : 1.0;
+    this.crowdClock += dt * pace;
+
+    this.crowdModAccum += dt;
+    if (this.crowdModAccum < CROWD_MOD_INTERVAL_SEC) {
+      return;
+    }
+    this.crowdModAccum = 0;
+
+    const t = this.crowdClock;
+
+    // Gentle organic formant drift around ~320 Hz, ~680 Hz, ~1150 Hz
+    const f1 = 320 + 28 * Math.sin(t * 0.41) + 14 * Math.sin(t * 1.13 + 0.7);
+    const f2 =
+      680 + 52 * Math.sin(t * 0.57 + 1.9) + 26 * Math.sin(t * 1.37 + 2.4);
+    const f3 =
+      1150 + 85 * Math.sin(t * 0.49 + 3.5) + 42 * Math.sin(t * 1.61 + 0.4);
+
+    // Subtle conversational ebb & flow across vocal bands (zero allocations)
+    const g1 =
+      0.48 + 0.09 * Math.sin(t * 0.73 + 0.3) + 0.05 * Math.sin(t * 1.89 + 1.2);
+    const g2 =
+      0.36 + 0.08 * Math.sin(t * 0.89 + 2.1) + 0.045 * Math.sin(t * 2.17 + 0.8);
+    const g3 =
+      0.18 +
+      0.045 * Math.sin(t * 1.07 + 4.0) +
+      0.025 * Math.sin(t * 2.53 + 1.9);
+
+    this.crowdFormant1.frequency.setTargetAtTime(f1, now, 0.24);
+    this.crowdFormant2.frequency.setTargetAtTime(f2, now, 0.24);
+    this.crowdFormant3.frequency.setTargetAtTime(f3, now, 0.24);
+    this.crowdFormantGain1.gain.setTargetAtTime(g1, now, 0.22);
+    this.crowdFormantGain2.gain.setTargetAtTime(g2, now, 0.22);
+    this.crowdFormantGain3.gain.setTargetAtTime(g3, now, 0.22);
   }
 
   private updateFireBaskets(dt: number, now: number): void {
