@@ -282,6 +282,71 @@ export function createVertexColorBaubleMaterial(
 }
 
 /**
+ * Creates a fast, smooth crystalline ice NodeMaterial shared by ALL procedural icicles
+ * across stalls, Winterbahn canopy, Hero Christmas Tree, and entrance archway so
+ * `batchStaticMeshes` merges every icicle in the market into 1 single draw call.
+ */
+function createCrystallineIceMaterial(
+  shaders: TSLShaderBundle,
+): THREE.MeshStandardNodeMaterial {
+  const mat = new THREE.MeshStandardNodeMaterial();
+  mat.name = 'WintermarktCrystallineIce';
+  mat.roughness = 0.06;
+  mat.metalness = 0.14;
+  mat.side = THREE.FrontSide;
+
+  const viewDir = normalize(cameraPosition.sub(positionWorld));
+  const oneMinusNdotV = float(1.0).sub(max(dot(normalWorld, viewDir), 0.0));
+  const fresnel = oneMinusNdotV.mul(oneMinusNdotV).mul(oneMinusNdotV);
+
+  const glacialCore = color('#c4e3fa').rgb;
+  const frostRim = color('#f2f9ff').rgb;
+  mat.colorNode = mix(glacialCore, frostRim, fresnel.mul(0.78));
+
+  const coolFrostSheen = shaders.uniforms.ambientTint.rgb
+    .mul(vec3(0.78, 0.94, 1.18))
+    .mul(fresnel.mul(0.36).add(0.07));
+  const warmMarketGlint = color('#ffdda0')
+    .rgb.mul(fresnel)
+    .mul(0.2)
+    .mul(shaders.uniforms.fairyIntensity)
+    .mul(0.55);
+  mat.emissiveNode = coolFrostSheen.add(warmMarketGlint);
+
+  return mat;
+}
+
+/**
+ * Creates a glossy convex parabolic headlamp lens glass NodeMaterial for the
+ * Winterbahn steam locomotive with bright warm-white center focus and golden glass rim.
+ */
+function createParabolicHeadlampLensMaterial(
+  shaders: TSLShaderBundle,
+): THREE.MeshStandardNodeMaterial {
+  const mat = new THREE.MeshStandardNodeMaterial();
+  mat.name = 'WintermarktHeadlampLens';
+  mat.roughness = 0.04;
+  mat.metalness = 0.16;
+  mat.side = THREE.FrontSide;
+
+  const viewDir = normalize(cameraPosition.sub(positionWorld));
+  const ndotv = max(dot(normalWorld, viewDir), 0.0);
+  const oneMinus = float(1.0).sub(ndotv);
+  const rim = oneMinus.mul(oneMinus);
+  const coreFocus = ndotv.mul(ndotv);
+
+  mat.colorNode = mix(color('#ffe5b4').rgb, color('#fff9eb').rgb, coreFocus);
+  const centerGlow = vec3(2.85, 2.25, 1.32).mul(coreFocus.mul(0.75).add(0.35));
+  const glassRim = color('#ffd07a')
+    .rgb.mul(rim)
+    .mul(0.75)
+    .add(shaders.uniforms.ambientTint.rgb.mul(rim).mul(0.18));
+  mat.emissiveNode = centerGlow.add(glassRim);
+
+  return mat;
+}
+
+/**
  * Safely merges static, visible, non-skinned, non-instanced THREE.Mesh primitives inside `root`
  * sharing `(material.uuid, castShadow, receiveShadow, hasUv, hasUv1, hasColor)` into single
  * local-space `Batched_<MaterialName>` meshes while leaving all excluded/interactive nodes
@@ -736,6 +801,303 @@ function composeTransform(
   _tmpQuat.setFromEuler(_tmpEuler);
   _tmpScale.set(sx, sy, sz);
   return new THREE.Matrix4().compose(_tmpPos, _tmpQuat, _tmpScale);
+}
+
+// ---------------------------------------------------------------------------
+// Organic Snowdrift, Crystalline Icicle, Festive Wreath & Ribbon Bow Helpers
+// ---------------------------------------------------------------------------
+
+function addBucketGeo(
+  bucket: GeometryBucket,
+  geo: THREE.BufferGeometry,
+  localM: THREE.Matrix4,
+  parentM?: THREE.Matrix4,
+): void {
+  if (parentM) {
+    localM.premultiply(parentM);
+  }
+  bucket.add(geo, localM, true);
+}
+
+/**
+ * Adds natural tapered crystalline icicle clusters hanging downward (-Y) along an eave segment.
+ */
+function addIcicleClusterLine(
+  iceB: GeometryBucket,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  clusterCount: number,
+  minLen: number,
+  maxLen: number,
+  rng: () => number,
+  parentM?: THREE.Matrix4,
+): void {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const dz = bz - az;
+  const segLen = Math.hypot(dx, dy, dz);
+  if (segLen < 0.05 || clusterCount <= 0) return;
+
+  const invLen = 1 / segLen;
+  const tx = dx * invLen;
+  const ty = dy * invLen;
+  const tz = dz * invLen;
+
+  for (let ci = 0; ci < clusterCount; ci++) {
+    const uBase = clamp(
+      (ci + 0.5) / clusterCount + (rng() - 0.5) * (0.42 / clusterCount),
+      0.04,
+      0.96,
+    );
+    const cx = ax + dx * uBase;
+    const cy = ay + dy * uBase;
+    const cz = az + dz * uBase;
+
+    const iciclesInCluster = 2 + Math.floor(rng() * 3); // 2..4 icicles per cluster
+    const halfSpan = (iciclesInCluster - 1) * 0.5;
+    for (let k = 0; k < iciclesInCluster; k++) {
+      const rel = k - halfSpan;
+      const offsetAlong = rel * (0.045 + rng() * 0.025);
+      const px = cx + tx * offsetAlong;
+      const py = cy + ty * offsetAlong;
+      const pz = cz + tz * offsetAlong;
+
+      // Center icicle in each cluster tends to be longest for authentic meltwater drip profile
+      const centerWeight = 1 - Math.abs(rel) / Math.max(1, halfSpan + 0.6);
+      const len =
+        minLen +
+        (maxLen - minLen) * clamp(centerWeight * 0.65 + rng() * 0.45, 0, 1);
+      const radius = 0.013 + len * 0.052 + rng() * 0.005;
+
+      const cone = new THREE.ConeGeometry(radius, len, 5);
+      const m = composeTransform(
+        px,
+        py - len * 0.5 + 0.018,
+        pz,
+        Math.PI,
+        rng() * Math.PI * 2,
+        0,
+      );
+      addBucketGeo(iceB, cone, m, parentM);
+    }
+  }
+}
+
+/**
+ * Adds soft, rounded, overlapping snowdrift pillow mounds banked along wall bases,
+ * planter plinths, and platform edges so zero walls meet the ground as sharp CG seams.
+ */
+function addOrganicSnowbankLine(
+  snowB: GeometryBucket,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  lobeCount: number,
+  depth: number,
+  height: number,
+  rng: () => number,
+  parentM?: THREE.Matrix4,
+): void {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const dz = bz - az;
+  const horizLen = Math.hypot(dx, dz);
+  if (horizLen < 0.05 || lobeCount <= 0) return;
+
+  const yaw = Math.atan2(dx, dz);
+  const stepLen = horizLen / lobeCount;
+
+  for (let i = 0; i < lobeCount; i++) {
+    const t = clamp(
+      (i + 0.5) / lobeCount + (rng() - 0.5) * (0.28 / lobeCount),
+      0.05,
+      0.95,
+    );
+    // Taper gently at the two ends of a bank line
+    const endTaper = 0.72 + 0.28 * Math.sin(t * Math.PI);
+    const px = ax + dx * t;
+    const py = ay + dy * t;
+    const pz = az + dz * t;
+
+    const rx = depth * (0.48 + rng() * 0.18) * endTaper;
+    const ry = height * (0.76 + rng() * 0.34) * endTaper;
+    const rz = Math.max(depth * 0.55, stepLen * (0.78 + rng() * 0.26));
+
+    const m = composeTransform(
+      px,
+      py - ry * 0.18,
+      pz,
+      0,
+      yaw,
+      0,
+      rx,
+      ry,
+      rz,
+    );
+    addBucketGeo(snowB, new THREE.SphereGeometry(1, 8, 6), m, parentM);
+  }
+}
+
+/**
+ * Adds a sculpted 3D crimson velvet bow (gathered center knot, twin puffed loops, trailing tails).
+ */
+function addCrimsonVelvetBow(
+  redB: GeometryBucket,
+  cx: number,
+  cy: number,
+  cz: number,
+  scale: number,
+  facingSign: 1 | -1 = 1,
+  parentM?: THREE.Matrix4,
+): void {
+  const s = scale;
+  const zPush = facingSign * 0.015 * s;
+
+  // Center velvet knot
+  addBucketGeo(
+    redB,
+    new THREE.SphereGeometry(0.046 * s, 7, 5),
+    composeTransform(cx, cy, cz + zPush, 0, 0, 0, 1.15, 0.9, 0.75),
+    parentM,
+  );
+
+  // Twin puffed ribbon loops + angled cascading velvet tails
+  for (const side of [-1, 1]) {
+    addBucketGeo(
+      redB,
+      new THREE.TorusGeometry(0.068 * s, 0.026 * s, 5, 10),
+      composeTransform(
+        cx + side * 0.075 * s,
+        cy + 0.014 * s,
+        cz + zPush,
+        0,
+        -side * facingSign * 0.22,
+        side * 0.25,
+      ),
+      parentM,
+    );
+    addBucketGeo(
+      redB,
+      new THREE.BoxGeometry(0.056 * s, 0.24 * s, 0.018 * s),
+      composeTransform(
+        cx + side * 0.056 * s,
+        cy - 0.135 * s,
+        cz + zPush * 0.5,
+        0,
+        0,
+        -side * 0.24,
+      ),
+      parentM,
+    );
+  }
+}
+
+/**
+ * Adds a festive evergreen pine wreath with golden ornament accents and a crimson velvet bow.
+ */
+function addFestiveWreath(
+  needleB: GeometryBucket,
+  redB: GeometryBucket,
+  goldB: GeometryBucket,
+  cx: number,
+  cy: number,
+  cz: number,
+  radius: number,
+  facingSign: 1 | -1 = 1,
+  parentM?: THREE.Matrix4,
+): void {
+  const puffs = 14;
+  for (let i = 0; i < puffs; i++) {
+    const a = (i / puffs) * Math.PI * 2;
+    const px = cx + Math.cos(a) * radius;
+    const py = cy + Math.sin(a) * radius;
+    const rPuff = radius * (i % 2 === 0 ? 0.34 : 0.29);
+    addBucketGeo(
+      needleB,
+      new THREE.SphereGeometry(rPuff, 6, 5),
+      composeTransform(px, py, cz, 0, 0, a, 1.0, 1.18, 0.72),
+      parentM,
+    );
+  }
+
+  // 6 tiny gleaming golden berries / bauble accents around the wreath ring
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + 0.28;
+    addBucketGeo(
+      goldB,
+      new THREE.SphereGeometry(radius * 0.125, 6, 5),
+      composeTransform(
+        cx + Math.cos(a) * (radius * 0.96),
+        cy + Math.sin(a) * (radius * 0.96),
+        cz + facingSign * radius * 0.22,
+      ),
+      parentM,
+    );
+  }
+
+  // Prominent crimson velvet bow crowning the top of the wreath
+  addCrimsonVelvetBow(
+    redB,
+    cx,
+    cy + radius * 0.84,
+    cz + facingSign * radius * 0.25,
+    radius / 0.23,
+    facingSign,
+    parentM,
+  );
+}
+
+/**
+ * Adds a lush 4-loop satin florist ribbon bow + trailing ends atop a wrapped gift crate.
+ */
+function addGiftRibbonBow(
+  bucket: GeometryBucket,
+  cx: number,
+  cy: number,
+  cz: number,
+  yaw: number,
+  scale = 1.0,
+): void {
+  const parentM = composeTransform(cx, cy, cz, 0, yaw, 0);
+  const s = scale;
+
+  // Central gathered satin knot
+  addBucketGeo(
+    bucket,
+    new THREE.SphereGeometry(0.032 * s, 7, 5),
+    composeTransform(0, 0.02 * s, 0, 0, 0, 0, 1.1, 0.8, 1.1),
+    parentM,
+  );
+
+  // 4 puffed satin loops radiating diagonally across the crate top
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
+    const lx = Math.cos(a) * 0.056 * s;
+    const lz = Math.sin(a) * 0.056 * s;
+    addBucketGeo(
+      bucket,
+      new THREE.TorusGeometry(0.048 * s, 0.018 * s, 5, 9),
+      composeTransform(lx, 0.042 * s, lz, 0.42, -a + Math.PI * 0.5, 0, 1.0, 0.85, 1.15),
+      parentM,
+    );
+  }
+
+  // Twin graceful satin ribbon tails resting across lid
+  for (const side of [-1, 1]) {
+    addBucketGeo(
+      bucket,
+      new THREE.BoxGeometry(0.038 * s, 0.01 * s, 0.14 * s),
+      composeTransform(side * 0.05 * s, 0.008 * s, 0.075 * s, 0.06, side * 0.42, 0),
+      parentM,
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1624,6 +1986,40 @@ function buildPerimeterFachwerkTown(
     // 1) Rusticated stone plinth base
     addLocal(plinthB, new THREE.BoxGeometry(b.width + 0.14, plinthH, b.depth + 0.14), bMat, 0, plinthH * 0.5 - 0.1, 0);
 
+    // 1b) Sculpted organic snowdrift banks hugging front stone plinth (parted at entry door, clear of track)
+    const frontPlinthZ = hd + 0.26;
+    const frontWorldX = b.x + Math.sin(b.yaw) * frontPlinthZ;
+    const frontWorldZ = b.z + Math.cos(b.yaw) * frontPlinthZ;
+    const plinthGroundY = sampleTerrainBase(frontWorldX, frontWorldZ).height;
+    addOrganicSnowbankLine(
+      snowB,
+      -hw + 0.15,
+      plinthGroundY + 0.04,
+      frontPlinthZ,
+      -1.08,
+      plinthGroundY + 0.04,
+      frontPlinthZ,
+      4,
+      0.56,
+      0.42,
+      rng,
+      bMat,
+    );
+    addOrganicSnowbankLine(
+      snowB,
+      1.08,
+      plinthGroundY + 0.04,
+      frontPlinthZ,
+      hw - 0.15,
+      plinthGroundY + 0.04,
+      frontPlinthZ,
+      4,
+      0.56,
+      0.42,
+      rng,
+      bMat,
+    );
+
     // 2) Multi-story Fachwerk walls with overhanging upper jetties
     let curY = plinthH - 0.1;
     let curDepth = b.depth;
@@ -1960,6 +2356,7 @@ function createBethlehemStarGeometry(): THREE.BufferGeometry {
 
 function buildHeroChristmasTree(
   shaders: TSLShaderBundle,
+  iceMat: THREE.MeshStandardNodeMaterial,
   colliders: StaticCollider[],
   interactables: InteractableTarget[],
 ): { group: THREE.Group; treeStarLight: THREE.PointLight } {
@@ -1976,8 +2373,9 @@ function buildHeroChristmasTree(
   const woodOrnB = new GeometryBucket();
   const ribbonRedB = new GeometryBucket();
   const ribbonGoldB = new GeometryBucket();
+  const iceB = new GeometryBucket();
 
-  // 1) Octagonal Timber Planter Fence (radius = 3.4m) with snow cap & interior mound
+  // 1) Octagonal Timber Planter Fence (radius = 3.4m) with snow cap, organic base snowbanks & interior mound
   const fenceR = 3.4;
   const fenceH = 0.94;
   const sides = 8;
@@ -2016,6 +2414,26 @@ function buildHeroChristmasTree(
 
     // Thick snow cap strip along top railing
     snowB.addBox(0.24, 0.13, segLen, mx, groundY + fenceH + 0.11, mz, 0, segAngle, 0);
+
+    // Sculpted organic snowdrift bank hugging exterior base of octagonal planter (r ≈ 3.48m)
+    const bankScale = 3.5 / fenceR;
+    const bx0 = x0 * bankScale;
+    const bz0 = z0 * bankScale;
+    const bx1 = x1 * bankScale;
+    const bz1 = z1 * bankScale;
+    const by0 = sampleTerrainBase(bx0, bz0).height;
+    const by1 = sampleTerrainBase(bx1, bz1).height;
+    if (i === 1) {
+      // South face behind Interact_Tree_Switchbox (0, 0, 3.6): part gently around switchbox
+      const lx1 = bx0 + (bx1 - bx0) * 0.34;
+      const lz1 = bz0 + (bz1 - bz0) * 0.34;
+      const rx0 = bx0 + (bx1 - bx0) * 0.66;
+      const rz0 = bz0 + (bz1 - bz0) * 0.66;
+      addOrganicSnowbankLine(snowB, bx0, by0, bz0, lx1, by0, lz1, 2, 0.38, 0.28, rng);
+      addOrganicSnowbankLine(snowB, rx0, by1, rz0, bx1, by1, bz1, 2, 0.38, 0.28, rng);
+    } else {
+      addOrganicSnowbankLine(snowB, bx0, by0, bz0, bx1, by1, bz1, 3, 0.44, 0.32, rng);
+    }
   }
 
   // Sculpted snow mound filling the inside of the planter
@@ -2134,30 +2552,94 @@ function buildHeroChristmasTree(
           baubleBuckets[colorIdx].addSphere(ornR, 9, 7, bx, hangY, bz);
           brassB.addCylinder(0.024, 0.032, 0.05, 6, bx, hangY + ornR + 0.015, bz);
         }
+
+        // Subtle hanging crystal icicle accents along outer drooping bough tips
+        if (t >= 1 && t <= tierCount - 3 && (b + t) % 3 === 0) {
+          const iceAngle = angle + 0.17;
+          const iceDist = boughLen * (0.88 + rng() * 0.12);
+          const iceLen = 0.2 + rng() * 0.16;
+          const iceR = 0.017 + rng() * 0.011;
+          const ix = Math.cos(iceAngle) * iceDist;
+          const iz = Math.sin(iceAngle) * iceDist;
+          const iy = tierY - iceDist * Math.tan(droopAngle) * 0.44 - 0.04;
+          iceB.addCone(iceR, iceLen, 5, ix, iy - iceLen * 0.5, iz, Math.PI, iceAngle, 0);
+          brassB.addCylinder(0.014, 0.018, 0.032, 5, ix, iy + 0.01, iz);
+        }
       }
     }
   }
 
-  // Festive crimson & gold garland swags spiraling gently around the tree
-  const ribbonSteps = 76;
-  for (let i = 0; i < ribbonSteps; i++) {
-    const f0 = i / ribbonSteps;
-    const f1 = (i + 1) / ribbonSteps;
-    const y0 = groundY + 1.9 + f0 * 10.9;
-    const y1 = groundY + 1.9 + f1 * 10.9;
-    const r0 = 3.4 * Math.pow(1 - f0, 0.88) + 0.25;
-    const r1 = 3.4 * Math.pow(1 - f1, 0.88) + 0.25;
-    const a0 = f0 * Math.PI * 2 * 4.5;
-    const a1 = f1 * Math.PI * 2 * 4.5;
-    const p0 = new THREE.Vector3(Math.cos(a0) * r0, y0, Math.sin(a0) * r0);
-    const p1 = new THREE.Vector3(Math.cos(a1) * r1, y1, Math.sin(a1) * r1);
-    const segMid = p0.clone().add(p1).multiplyScalar(0.5);
-    const segLen = p0.distanceTo(p1);
-    const dir = p1.clone().sub(p0).normalize();
-    const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
-    const m = new THREE.Matrix4().compose(segMid, quat, new THREE.Vector3(1, 1, 1));
-    const targetBucket = i % 2 === 0 ? ribbonRedB : ribbonGoldB;
-    targetBucket.add(new THREE.CylinderGeometry(0.045, 0.045, segLen + 0.02, 5), m, true);
+  // Festive spiraling golden satin ribbon swags + crimson velvet garland with brass rosette clasps
+  const ribbonSteps = 96;
+  const p0 = new THREE.Vector3();
+  const p1 = new THREE.Vector3();
+  const segMid = new THREE.Vector3();
+  const dirVec = new THREE.Vector3();
+  const radialOut = new THREE.Vector3();
+  const widthAxis = new THREE.Vector3();
+  const trueOut = new THREE.Vector3();
+
+  for (let strand = 0; strand < 2; strand++) {
+    const phaseOffset = strand * Math.PI;
+    const isGoldSwag = strand === 0;
+    const turns = isGoldSwag ? 5.4 : 4.4;
+    const ribbonW = isGoldSwag ? 0.135 : 0.095;
+    const ribbonThick = isGoldSwag ? 0.026 : 0.022;
+
+    for (let i = 0; i < ribbonSteps; i++) {
+      const f0 = i / ribbonSteps;
+      const f1 = (i + 1) / ribbonSteps;
+      const sag0 = Math.abs(Math.sin(f0 * turns * 6.0 * Math.PI)) * 0.22 * (1 - f0 * 0.55);
+      const sag1 = Math.abs(Math.sin(f1 * turns * 6.0 * Math.PI)) * 0.22 * (1 - f1 * 0.55);
+      const y0 = groundY + 1.85 + f0 * 11.15 - sag0;
+      const y1 = groundY + 1.85 + f1 * 11.15 - sag1;
+      const r0 = (isGoldSwag ? 3.52 : 3.38) * Math.pow(1 - f0, 0.88) + 0.26;
+      const r1 = (isGoldSwag ? 3.52 : 3.38) * Math.pow(1 - f1, 0.88) + 0.26;
+      const a0 = phaseOffset + f0 * Math.PI * 2 * turns;
+      const a1 = phaseOffset + f1 * Math.PI * 2 * turns;
+
+      p0.set(Math.cos(a0) * r0, y0, Math.sin(a0) * r0);
+      p1.set(Math.cos(a1) * r1, y1, Math.sin(a1) * r1);
+      segMid.copy(p0).add(p1).multiplyScalar(0.5);
+      const segLen = p0.distanceTo(p1);
+      if (segLen < 1e-4) continue;
+      dirVec.copy(p1).sub(p0).divideScalar(segLen);
+
+      // Orthonormal right-handed basis so the wide satin ribbon face always drapes flat facing outward
+      radialOut.set(segMid.x, 0, segMid.z);
+      if (radialOut.lengthSq() > 1e-6) {
+        radialOut.normalize();
+      } else {
+        radialOut.set(0, 0, 1);
+      }
+      widthAxis.crossVectors(dirVec, radialOut);
+      if (widthAxis.lengthSq() > 1e-6) {
+        widthAxis.normalize();
+      } else {
+        widthAxis.set(1, 0, 0);
+      }
+      trueOut.crossVectors(widthAxis, dirVec).normalize();
+
+      const m = new THREE.Matrix4().makeBasis(widthAxis, dirVec, trueOut);
+      m.setPosition(segMid);
+
+      const targetBucket = isGoldSwag ? ribbonGoldB : ribbonRedB;
+      targetBucket.add(
+        new THREE.BoxGeometry(ribbonW, segLen + 0.03, ribbonThick),
+        m,
+        true,
+      );
+
+      // Gleaming brushed-brass swag clasps & crimson accent bows along ribbon crests
+      if (isGoldSwag && i % 6 === 0 && f0 < 0.88) {
+        const claspScale = 1.0 - f0 * 0.45;
+        brassB.addSphere(0.068 * claspScale, 7, 5, p0.x, p0.y + 0.03, p0.z, 1.15, 0.85, 1.15);
+        if (i % 12 === 0 && f0 < 0.72) {
+          const bowM = composeTransform(p0.x, p0.y + 0.04, p0.z, 0, Math.atan2(p0.x, p0.z), 0);
+          addCrimsonVelvetBow(ribbonRedB, 0, 0, 0.05, 0.95 * claspScale, 1, bowM);
+        }
+      }
+    }
   }
 
   // 5) Wooden Tree Switchbox (`Interact_Tree_Switchbox`) at (0, 0, 3.6)
@@ -2172,9 +2654,10 @@ function buildHeroChristmasTree(
   // Pedestal timber post & bevelled vintage switch housing
   swTimber.addBox(0.16, 1.12, 0.16, 0, 0.56, 0);
   swTimber.addBox(0.42, 0.52, 0.28, 0, 1.18, 0.04);
-  // Sloped mini-roof hood + snow cap
+  // Sloped mini-roof hood + snow cap + soft ground collar snowbank
   swTimber.addBox(0.52, 0.08, 0.38, 0, 1.48, 0.06, 0.22, 0, 0);
   swSnow.addBox(0.5, 0.08, 0.34, 0, 1.54, 0.06, 0.22, 0, 0);
+  swSnow.addSphere(0.24, 7, 5, 0, 0.02, -0.04, 1.25, 0.42, 1.1);
   // Brass face plate, hinges, rotary switch lever & toggle guard
   swBrass.addBox(0.32, 0.38, 0.04, 0, 1.18, 0.19);
   swBrass.addCylinder(0.055, 0.055, 0.06, 10, 0, 1.18, 0.22, Math.PI * 0.5, 0, 0);
@@ -2228,6 +2711,7 @@ function buildHeroChristmasTree(
     woodOrnB.buildMesh(shaders.materials.woodCarved, 'TreeWoodenOrnaments', false, true),
     ribbonRedB.buildMesh(shaders.materials.fabricRed, 'TreeCrimsonRibbons', false, true),
     ribbonGoldB.buildMesh(shaders.materials.fabricGold, 'TreeGoldRibbons', false, true),
+    iceB.buildMesh(iceMat, 'TreeCrystalIcicles', false, true),
   ];
 
   // Merge all 5 static glass bauble color buckets into 1 vertex-colored TSL NodeMaterial draw call
@@ -2298,6 +2782,8 @@ interface StallBuildContext {
   goldB: GeometryBucket;
   woodB: GeometryBucket;
   windowB: GeometryBucket;
+  iceB: GeometryBucket;
+  glowB: GeometryBucket;
   width: number;
   depth: number;
   eaveY: number;
@@ -2328,6 +2814,12 @@ function createTimberStallShell(
   const goldB = new GeometryBucket();
   const woodB = new GeometryBucket();
   const windowB = new GeometryBucket();
+  const iceB = new GeometryBucket();
+  const glowB = new GeometryBucket();
+
+  const shellRng = createRng(
+    189831 + Math.round((spec.x + 30) * 17) + Math.round((spec.z + 30) * 31),
+  );
 
   const w = spec.width;
   const d = spec.depth;
@@ -2340,15 +2832,49 @@ function createTimberStallShell(
   // Heavy foundation plinth sills
   timberB.addBox(w + 0.14, 0.16, d + 0.14, 0, 0.06, 0);
 
-  // 4 Chamfered timber corner posts + top wall plates + diagonal knee braces
+  // Sculpted organic snowdrift banks hugging stall rear, side, and front-corner plinth bases
+  addOrganicSnowbankLine(snowB, -hw - 0.16, 0.0, -hd - 0.18, hw + 0.16, 0.0, -hd - 0.18, 5, 0.48, 0.34, shellRng);
+  addOrganicSnowbankLine(snowB, -hw - 0.18, 0.0, -hd - 0.1, -hw - 0.18, 0.0, hd - 0.12, 4, 0.42, 0.3, shellRng);
+  addOrganicSnowbankLine(snowB, hw + 0.18, 0.0, -hd - 0.1, hw + 0.18, 0.0, hd - 0.12, 4, 0.42, 0.3, shellRng);
+  // Subtle rounded snow pillows tucked around the two front corner posts (leaving counter front clear!)
+  for (const sx of [-1, 1]) {
+    snowB.addSphere(0.28, 7, 5, sx * (hw + 0.06), 0.04, hd - 0.02, 1.35, 0.62, 1.05);
+  }
+
+  // 4 Chamfered timber corner posts + top wall plates + full diagonal Alpine timber knee braces
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
       timberB.addBox(0.18, eaveY, 0.18, sx * (hw - 0.08), eaveY * 0.5, sz * (hd - 0.08));
+      // Longitudinal YZ-plane knee braces under side top beams & projecting roof eaves
+      timberB.addBox(
+        0.1,
+        0.54,
+        0.1,
+        sx * (hw - 0.08),
+        eaveY - 0.32,
+        sz * (hd - 0.28),
+        -sz * 0.76,
+        0,
+        0,
+      );
+      // Outward roof-overhang bracket corbels supporting deep gable & rear eaves
+      timberB.addBox(
+        0.11,
+        0.52,
+        0.11,
+        sx * (hw - 0.08),
+        eaveY - 0.22,
+        sz * (hd + 0.18),
+        sz * 0.78,
+        0,
+        0,
+      );
     }
     // Side top beams
     timberB.addBox(0.16, 0.18, d + 0.2, sx * (hw - 0.08), eaveY - 0.09, 0);
-    // Knee braces at front corners
-    timberB.addBox(0.11, 0.56, 0.11, sx * (hw - 0.28), eaveY - 0.34, hd - 0.08, 0, 0, sx * 0.78);
+    // Front & back XY-plane diagonal corner knee braces under header beams
+    timberB.addBox(0.11, 0.58, 0.11, sx * (hw - 0.29), eaveY - 0.35, hd - 0.08, 0, 0, sx * 0.78);
+    timberB.addBox(0.11, 0.56, 0.11, sx * (hw - 0.29), eaveY - 0.34, -hd + 0.08, 0, 0, sx * 0.78);
   }
   // Front & back header beams
   timberB.addBox(w + 0.24, 0.2, 0.18, 0, eaveY - 0.1, hd - 0.08);
@@ -2404,9 +2930,22 @@ function createTimberStallShell(
       ironB.addBox(0.28, 0.06, 0.09, sx * (hw + 0.04), shutterY - shutterH * 0.3, hd + 0.08, 0, -sx * 0.42, 0);
     }
 
-    // Propped overhead rain-hood awning shutter on diagonal struts
+    // Propped overhead rain-hood awning shutter on diagonal struts + delicate frost icicles
     timberB.addBox(w - 0.16, 0.06, 0.72, 0, eaveY - 0.16, hd + 0.34, 0.32, 0, 0);
     snowB.addBox(w - 0.24, 0.09, 0.66, 0, eaveY - 0.08, hd + 0.34, 0.32, 0, 0);
+    addIcicleClusterLine(
+      iceB,
+      -(hw - 0.25),
+      eaveY - 0.27,
+      hd + 0.66,
+      hw - 0.25,
+      eaveY - 0.27,
+      hd + 0.66,
+      4,
+      0.09,
+      0.19,
+      shellRng,
+    );
     for (const sx of [-1, 1]) {
       timberB.addBox(0.06, 0.72, 0.06, sx * (hw - 0.26), eaveY - 0.48, hd + 0.26, -0.68, 0, 0);
     }
@@ -2445,7 +2984,7 @@ function createTimberStallShell(
       0,
       -sx * slopeAngle,
     );
-    // Scalloped bargeboards along front gable eaves
+    // Carved scalloped Alpine chalet bargeboards along front & rear gable eaves
     timberB.addBox(
       slopeLen + 0.1,
       0.18,
@@ -2457,10 +2996,75 @@ function createTimberStallShell(
       0,
       -sx * slopeAngle,
     );
+    // Scalloped fascia pendant medallions marching down each front bargeboard
+    const scallopCount = 8;
+    for (let si = 0; si < scallopCount; si++) {
+      const f = (si + 0.5) / scallopCount;
+      const scX = sx * (f * halfSpanX);
+      const scY = peakY - f * roofRise - 0.17;
+      timberB.addCylinder(
+        0.062,
+        0.062,
+        0.055,
+        7,
+        scX,
+        scY,
+        hd + roofOverZ - 0.04,
+        Math.PI * 0.5,
+        0,
+        0,
+      );
+    }
+    // Crystalline hanging icicle clusters along front pitched gable snow eaves
+    addIcicleClusterLine(
+      iceB,
+      sx * 0.24,
+      peakY - 0.04,
+      hd + roofOverZ + 0.02,
+      sx * (halfSpanX + 0.04),
+      eaveY + 0.04,
+      hd + roofOverZ + 0.02,
+      4,
+      0.14,
+      0.34,
+      shellRng,
+    );
+    // Crystalline hanging icicle clusters along left & right side roof snow eaves
+    addIcicleClusterLine(
+      iceB,
+      sx * (halfSpanX + 0.05),
+      eaveY + 0.02,
+      -hd - roofOverZ + 0.12,
+      sx * (halfSpanX + 0.05),
+      eaveY + 0.02,
+      hd + roofOverZ - 0.12,
+      5,
+      0.15,
+      0.38,
+      shellRng,
+    );
   }
-  // Ridge beam + snow ridge cap
+  // Ridge beam, turned front gable spire finial & snow ridge cap
   timberB.addBox(0.18, 0.2, roofDepth + 0.16, 0, peakY + 0.02, 0);
+  timberB.addCylinder(0.032, 0.055, 0.36, 7, 0, peakY + 0.18, hd + roofOverZ - 0.02);
+  timberB.addSphere(0.068, 7, 5, 0, peakY + 0.38, hd + roofOverZ - 0.02);
   snowB.addBox(0.32, 0.2, roofDepth + 0.18, 0, peakY + 0.22, 0);
+
+  // Decorative gable king-post & angled half-timbering struts inside front gable overhang
+  timberB.addBox(0.12, roofRise * 0.72, 0.09, 0, eaveY + roofRise * 0.54, hd + 0.04);
+  for (const sx of [-1, 1]) {
+    timberB.addBox(
+      0.09,
+      roofRise * 0.56,
+      0.08,
+      sx * (hw * 0.24),
+      eaveY + roofRise * 0.58,
+      hd + 0.03,
+      0,
+      0,
+      -sx * 0.62,
+    );
+  }
 
   // Front & back gable triangular timber walls
   const gableShape = new THREE.Shape();
@@ -2472,6 +3076,29 @@ function createTimberStallShell(
   timberB.add(gableFront, composeTransform(0, eaveY, hd - 0.14), true);
   const gableBack = new THREE.ExtrudeGeometry(gableShape, { depth: 0.12, bevelEnabled: false });
   timberB.add(gableBack, composeTransform(0, eaveY, -hd + 0.02), true);
+
+  // Festive evergreen pine wreaths with crimson velvet bows crowning front & rear gables!
+  // Positioned forward at gable bargeboard apex (z = hd + roofOverZ - 0.02) strictly above eye-level sightlines to signboard
+  addFestiveWreath(
+    needleB,
+    redB,
+    goldB,
+    0,
+    peakY - 0.22,
+    hd + roofOverZ - 0.02,
+    0.22,
+    1,
+  );
+  addFestiveWreath(
+    needleB,
+    redB,
+    goldB,
+    0,
+    peakY - 0.34,
+    -hd - roofOverZ + 0.04,
+    0.23,
+    -1,
+  );
 
   // Painted vintage wooden signboard mounted on front gable
   const signW = Math.min(w * 0.78, 3.1);
@@ -2494,7 +3121,7 @@ function createTimberStallShell(
   signMesh.receiveShadow = true;
   group.add(signMesh);
 
-  // Lush evergreen pine garland trim draped across front fascia & gable with red velvet bows
+  // Lush evergreen pine garland trim draped across front fascia & gable with sculpted crimson velvet bows
   const garlandPts = 9;
   for (let gi = 0; gi < garlandPts; gi++) {
     const f = gi / (garlandPts - 1);
@@ -2502,23 +3129,14 @@ function createTimberStallShell(
     const sag = Math.sin(f * Math.PI) * 0.22;
     needleB.addSphere(0.16, 6, 5, gx, eaveY - 0.05 - sag, hd + 0.14, 1.35, 0.85, 0.9);
     if (gi === 1 || gi === 4 || gi === 7) {
-      redB.addBox(0.22, 0.12, 0.08, gx, eaveY - 0.06 - sag, hd + 0.24);
-      redB.addBox(0.08, 0.24, 0.05, gx - 0.05, eaveY - 0.2 - sag, hd + 0.23, 0, 0, 0.22);
-      redB.addBox(0.08, 0.24, 0.05, gx + 0.05, eaveY - 0.2 - sag, hd + 0.23, 0, 0, -0.22);
+      addCrimsonVelvetBow(redB, gx, eaveY - 0.06 - sag, hd + 0.25, 0.92, 1);
     }
   }
 
   // Hanging interior brass tungsten lamp fixture + warm interior PointLight
   brassB.addCylinder(0.02, 0.02, 0.42, 6, 0, eaveY - 0.28, 0.15);
   brassB.addCone(0.24, 0.16, 10, 0, eaveY - 0.5, 0.15);
-  const bulbMesh = new THREE.Mesh(
-    new THREE.SphereGeometry(0.085, 8, 8),
-    shaders.materials.goldStar,
-  );
-  bulbMesh.position.set(0, eaveY - 0.58, 0.15);
-  bulbMesh.castShadow = false;
-  bulbMesh.receiveShadow = false;
-  group.add(bulbMesh);
+  glowB.addSphere(0.085, 8, 8, 0, eaveY - 0.58, 0.15);
 
   const stallLight = new THREE.PointLight(0xffb45c, 16, 13.5, 1.65);
   stallLight.name = `${spec.id}_Light`;
@@ -2539,6 +3157,8 @@ function createTimberStallShell(
     goldB,
     woodB,
     windowB,
+    iceB,
+    glowB,
     width: w,
     depth: d,
     eaveY,
@@ -2549,10 +3169,11 @@ function createTimberStallShell(
 function finalizeStallBuckets(
   ctx: StallBuildContext,
   shaders: TSLShaderBundle,
+  iceMat: THREE.MeshStandardNodeMaterial,
 ): void {
   const prefix = ctx.group.name;
   // Hero shadows on stall timber shells, roofs, and heavy iron structures (Stall 4 brazier, Station iron);
-  // small props, snow caps, garlands, brass, fabrics, and glass skip shadow maps.
+  // small props, snow caps, icicles, garlands, brass, fabrics, and glass skip shadow maps.
   const castIronShadow =
     prefix === 'Stall_4_Bakery' || prefix === 'Stall_6_Winterbahn';
   const entries: Array<[GeometryBucket, THREE.Material, string, boolean, boolean]> = [
@@ -2566,6 +3187,8 @@ function finalizeStallBuckets(
     [ctx.goldB, shaders.materials.fabricGold, `${prefix}_GoldFabric`, false, true],
     [ctx.woodB, shaders.materials.woodCarved, `${prefix}_CarvedWood`, false, true],
     [ctx.windowB, shaders.materials.frostedWindow, `${prefix}_Glass`, false, false],
+    [ctx.iceB, iceMat, `${prefix}_Icicles`, false, true],
+    [ctx.glowB, shaders.materials.goldStar, `${prefix}_WarmGlow`, false, false],
   ];
   for (const [bucket, mat, name, cast, recv] of entries) {
     const m = bucket.buildMesh(mat, name, cast, recv);
@@ -2595,6 +3218,7 @@ function addRotatedStallColliders(
 
 function buildAllSixStalls(
   shaders: TSLShaderBundle,
+  iceMat: THREE.MeshStandardNodeMaterial,
   colliders: StaticCollider[],
   interactables: InteractableTarget[],
   stallLights: THREE.PointLight[],
@@ -2686,7 +3310,7 @@ function buildAllSixStalls(
     chalkBoard.receiveShadow = true;
     ctx.group.add(chalkBoard);
 
-    // 3 Hooped oak barrels outside as standing pub tables
+    // 3 Hooped oak barrels outside as standing pub tables with glowing brass tabletop storm lanterns
     const barrelLocals: [number, number][] = [
       [-2.85, 1.45],
       [-2.35, 2.75],
@@ -2698,8 +3322,37 @@ function buildAllSixStalls(
       ctx.ironB.addTorus(0.355, 0.018, 5, 14, bx, 0.2, bz, Math.PI * 0.5, 0, 0);
       ctx.ironB.addTorus(0.385, 0.018, 5, 14, bx, 0.47, bz, Math.PI * 0.5, 0, 0);
       ctx.ironB.addTorus(0.355, 0.018, 5, 14, bx, 0.78, bz, Math.PI * 0.5, 0, 0);
-      ctx.redB.addCylinder(0.055, 0.05, 0.12, 8, bx + 0.08, 1.0, bz - 0.06);
-      ctx.snowB.addSphere(0.14, 6, 5, bx - 0.12, 0.96, bz + 0.1, 1.2, 0.32, 1.0);
+      // Soft snow collar hugging oak barrel base + dusting on lid rim
+      ctx.snowB.addSphere(0.38, 7, 5, bx, 0.03, bz, 1.16, 0.26, 1.16);
+      ctx.redB.addCylinder(0.055, 0.05, 0.12, 8, bx + 0.14, 1.0, bz + 0.05);
+      ctx.snowB.addSphere(0.11, 6, 5, bx - 0.15, 0.96, bz + 0.13, 1.15, 0.3, 1.0);
+
+      // Ornate glowing brass tabletop storm lantern resting atop each pub barrel
+      const lx = bx - 0.05;
+      const lz = bz - 0.07;
+      const topY = 0.94;
+      // Flared brass oil reservoir base & foot rim
+      ctx.brassB.addCylinder(0.078, 0.102, 0.068, 10, lx, topY + 0.034, lz);
+      ctx.brassB.addTorus(0.088, 0.012, 5, 10, lx, topY + 0.072, lz, Math.PI * 0.5, 0, 0);
+      // Warm frosted glass hurricane chimney + incandescent golden flame core
+      ctx.windowB.addCylinder(0.058, 0.066, 0.17, 10, lx, topY + 0.16, lz);
+      ctx.glowB.addSphere(0.036, 7, 6, lx, topY + 0.15, lz, 0.85, 1.35, 0.85);
+      // 4 slender brass guard struts + domed ventilator crown + carrying bail ring
+      for (let gi = 0; gi < 4; gi++) {
+        const ga = (gi / 4) * Math.PI * 2 + Math.PI * 0.25;
+        ctx.brassB.addCylinder(
+          0.008,
+          0.008,
+          0.185,
+          4,
+          lx + Math.cos(ga) * 0.074,
+          topY + 0.165,
+          lz + Math.sin(ga) * 0.074,
+        );
+      }
+      ctx.brassB.addCone(0.095, 0.062, 10, lx, topY + 0.275, lz);
+      ctx.brassB.addCylinder(0.034, 0.044, 0.045, 8, lx, topY + 0.315, lz);
+      ctx.brassB.addTorus(0.045, 0.008, 4, 10, lx, topY + 0.355, lz);
 
       const worldPos = localToWorldPoint(spec.x, spec.z, spec.yaw, bx, sampleTerrainBase(spec.x, spec.z).height + 0.5, bz);
       colliders.push({
@@ -2711,7 +3364,15 @@ function buildAllSixStalls(
       });
     });
 
-    finalizeStallBuckets(ctx, shaders);
+    // Subtle warm tabletop lantern pool light illuminating Stall 1's outdoor barrel cluster
+    const barrelLanternLight = new THREE.PointLight(0xffbe62, 7.5, 8.5, 1.7);
+    barrelLanternLight.name = 'Stall1_BarrelLanternLight';
+    barrelLanternLight.position.set(-2.55, 1.38, 2.1);
+    barrelLanternLight.castShadow = false;
+    ctx.group.add(barrelLanternLight);
+    lanternLights.push(barrelLanternLight);
+
+    finalizeStallBuckets(ctx, shaders, iceMat);
     root.add(ctx.group);
     addRotatedStallColliders(spec, colliders);
 
@@ -2848,7 +3509,7 @@ function buildAllSixStalls(
       }
     }
 
-    finalizeStallBuckets(ctx, shaders);
+    finalizeStallBuckets(ctx, shaders, iceMat);
     root.add(ctx.group);
     addRotatedStallColliders(spec, colliders);
 
@@ -2989,7 +3650,7 @@ function buildAllSixStalls(
     ctx.woodB.addBox(0.16, 0.09, 0.09, 1.65, counterY + 0.05, 0.2, 0, 0.4, 0);
     ctx.woodB.addCylinder(0.018, 0.018, 0.3, 6, 1.5, counterY + 0.04, 0.28, Math.PI * 0.5, 0.4, 0);
 
-    finalizeStallBuckets(ctx, shaders);
+    finalizeStallBuckets(ctx, shaders, iceMat);
     root.add(ctx.group);
     addRotatedStallColliders(spec, colliders);
 
@@ -3110,7 +3771,7 @@ function buildAllSixStalls(
     brazierSocket.position.set(brX, 1.04, brZ);
     ctx.group.add(brazierSocket);
 
-    finalizeStallBuckets(ctx, shaders);
+    finalizeStallBuckets(ctx, shaders, iceMat);
     root.add(ctx.group);
     addRotatedStallColliders(spec, colliders);
 
@@ -3218,7 +3879,7 @@ function buildAllSixStalls(
     const flamesMesh = flameB.buildMesh(shaders.materials.goldStar, 'Stall5_CandleFlames', false, false);
     if (flamesMesh) ctx.group.add(flamesMesh);
 
-    finalizeStallBuckets(ctx, shaders);
+    finalizeStallBuckets(ctx, shaders, iceMat);
     root.add(ctx.group);
     addRotatedStallColliders(spec, colliders);
 
@@ -3296,6 +3957,16 @@ function buildAllSixStalls(
     ctx.snowB.addBox(0.45, 0.09, platD - 0.2, -4.72, platY + 0.04, platCenterZ);
     ctx.snowB.addBox(0.45, 0.09, platD - 0.2, 4.72, platY + 0.04, platCenterZ);
 
+    // Sculpted organic snowdrift banks hugging Winterbahn station platform ends & stair cheeks
+    // (leaves both wooden stairways & track-side boarding front 100% clear and walkable!)
+    addOrganicSnowbankLine(ctx.snowB, -5.12, -baseY + 0.04, 1.85, -5.12, -baseY + 0.04, 4.02, 4, 0.46, 0.32, rng);
+    addOrganicSnowbankLine(ctx.snowB, 5.12, -baseY + 0.04, 1.85, 5.12, -baseY + 0.04, 4.02, 4, 0.46, 0.32, rng);
+    for (const side of [-1, 1]) {
+      // Soft drifts flanking outer stair edges & inner kiosk cheek transitions
+      ctx.snowB.addSphere(0.32, 7, 5, side * 5.14, -baseY + 0.08, 1.38, 1.15, 0.55, 1.55);
+      ctx.snowB.addSphere(0.24, 6, 5, side * 2.26, -baseY + 0.08, 1.65, 0.95, 0.55, 1.25);
+    }
+
     // Wide wooden boarding ramps/steps on left & right of kiosk (z ∈ [14.55, 15.4] -> local z ∈ [1.05, 1.9])
     for (const side of [-1, 1]) {
       const rampX = side * 3.65;
@@ -3316,6 +3987,13 @@ function buildAllSixStalls(
     // Longitudinal canopy purlins & decorative scalloped valence fascia facing track
     ctx.timberB.addBox(10.3, 0.18, 0.16, 0, canopyEaveY - 0.08, 4.02);
     ctx.timberB.addBox(10.3, 0.18, 0.16, 0, canopyBackY - 0.08, 1.65);
+    for (let vi = 0; vi < 20; vi++) {
+      const vx = -4.85 + (vi / 19) * 9.7;
+      ctx.timberB.addCylinder(0.068, 0.068, 0.05, 7, vx, canopyEaveY - 0.19, 4.08, Math.PI * 0.5, 0, 0);
+    }
+    // Gleaming crystalline icicle clusters hanging from Winterbahn station canopy front & rear snow eaves
+    addIcicleClusterLine(ctx.iceB, -5.02, canopyEaveY + 0.02, 4.22, 5.02, canopyEaveY + 0.02, 4.22, 11, 0.16, 0.42, rng);
+    addIcicleClusterLine(ctx.iceB, -4.95, canopyBackY + 0.02, 1.44, 4.95, canopyBackY + 0.02, 1.44, 8, 0.13, 0.3, rng);
 
     // 4 Front canopy support columns along local z = 3.75 (world z = 17.25) + 2 rear columns
     const frontPostXs = [-4.6, -1.6, 1.6, 4.6];
@@ -3411,7 +4089,7 @@ function buildAllSixStalls(
     ctx.group.add(stationLight);
     lanternLights.push(stationLight);
 
-    finalizeStallBuckets(ctx, shaders);
+    finalizeStallBuckets(ctx, shaders, iceMat);
     root.add(ctx.group);
 
     // Axis-aligned tight box collider for Stall 6 ticket kiosk body ONLY (platform remains fully walkable!)
@@ -3897,6 +4575,293 @@ function buildStreetFurniture(
 }
 
 // ---------------------------------------------------------------------------
+// 6b. Ornate South Plaza Entrance Archway ("WINTERMARKT 1898")
+// ---------------------------------------------------------------------------
+
+function buildEntranceArchway(
+  shaders: TSLShaderBundle,
+  iceMat: THREE.MeshStandardNodeMaterial,
+  colliders: StaticCollider[],
+  lanternLights: THREE.PointLight[],
+): THREE.Group {
+  const group = new THREE.Group();
+  group.name = 'SouthEntranceArchway';
+
+  const archZ = 11.2;
+  const gy = sampleTerrainBase(0, archZ).height;
+  group.position.set(0, gy, archZ);
+
+  const rng = createRng(189899);
+  const timberB = new GeometryBucket();
+  const roofB = new GeometryBucket();
+  const plinthB = new GeometryBucket();
+  const snowB = new GeometryBucket();
+  const ironB = new GeometryBucket();
+  const brassB = new GeometryBucket();
+  const needleB = new GeometryBucket();
+  const redB = new GeometryBucket();
+  const goldB = new GeometryBucket();
+  const glassB = new GeometryBucket();
+  const glowB = new GeometryBucket();
+  const iceB = new GeometryBucket();
+
+  // Wide clear span x ∈ [-3.0, 3.0], vertical clearance >= 4.45m, 3.3m north of spawn (0, 0, 14.5)
+  const pierX = 3.48;
+  const beamBottomY = 4.82;
+  const beamCenterY = 5.0;
+  const upperBeamY = 5.82;
+
+  // 1) Twin Stone-Plinth & Paired Timber Pier Towers (x = ±3.48)
+  for (const sx of [-1, 1]) {
+    const px = sx * pierX;
+    const pierGy = sampleTerrainBase(px, archZ).height - gy;
+
+    // Rusticated stepped stone plinth base + beveled cap
+    plinthB.addBox(0.76, 0.78, 0.88, px, pierGy + 0.34, 0);
+    plinthB.addBox(0.84, 0.12, 0.96, px, pierGy + 0.76, 0);
+    // Snow cushion resting on plinth ledge & organic snowdrift collar around stone base
+    snowB.addBox(0.82, 0.08, 0.92, px, pierGy + 0.85, 0);
+    addOrganicSnowbankLine(snowB, px - 0.36, pierGy, 0.48, px + 0.36, pierGy, 0.48, 2, 0.36, 0.26, rng);
+    addOrganicSnowbankLine(snowB, px - 0.36, pierGy, -0.48, px + 0.36, pierGy, -0.48, 2, 0.36, 0.26, rng);
+    snowB.addSphere(0.32, 7, 5, px + sx * 0.44, pierGy + 0.06, 0, 1.05, 0.68, 1.55);
+
+    // Paired heavy chamfered spruce timber pier columns (front & rear at z = ±0.24)
+    for (const sz of [-0.24, 0.24]) {
+      timberB.addBox(0.24, upperBeamY - 0.72, 0.24, px, (upperBeamY + 0.72) * 0.5, sz);
+      // Forged wrought-iron strap collars with brass corner bosses
+      for (const strapY of [1.28, 2.75, 4.32]) {
+        ironB.addBox(0.28, 0.07, 0.28, px, strapY, sz);
+        brassB.addSphere(0.024, 5, 4, px, strapY, sz + (sz > 0 ? 0.145 : -0.145));
+      }
+    }
+    // Horizontal cross-ties & decorative diagonal timber lattice between front & rear pier posts
+    for (const ty of [1.85, 3.15, 4.45]) {
+      timberB.addBox(0.18, 0.16, 0.68, px, ty, 0);
+    }
+    timberB.addBox(0.11, 1.12, 0.11, px, 2.5, 0, 0.42, 0, 0);
+    timberB.addBox(0.11, 1.12, 0.11, px, 2.5, 0, -0.42, 0, 0);
+    timberB.addBox(0.11, 1.12, 0.11, px, 3.8, 0, 0.42, 0, 0);
+    timberB.addBox(0.11, 1.12, 0.11, px, 3.8, 0, -0.42, 0, 0);
+
+    // Upper corner timber knee-braces + wrought-iron arch scroll spandrels (strictly above y = 4.02m)
+    timberB.addBox(0.14, 0.76, 0.18, px - sx * 0.38, beamBottomY - 0.22, 0, 0, 0, sx * 0.86);
+    ironB.addTorus(0.19, 0.022, 5, 12, px - sx * 0.26, beamBottomY - 0.18, 0.14);
+    ironB.addTorus(0.19, 0.022, 5, 12, px - sx * 0.26, beamBottomY - 0.18, -0.14);
+
+    // Spiraling evergreen garlands wrapping upper pier shafts
+    for (let gi = 0; gi < 8; gi++) {
+      const f = gi / 7;
+      const a = f * Math.PI * 3.0 + (sx > 0 ? 0 : Math.PI);
+      const gyWrap = 1.45 + f * 2.85;
+      needleB.addSphere(0.12, 6, 5, px + Math.cos(a) * 0.24, gyWrap, Math.sin(a) * 0.36, 1.0, 0.8, 1.0);
+    }
+
+    // Twin Flanking Gable Wreaths with Crimson Velvet Bows mounted beside the main header sign
+    addFestiveWreath(needleB, redB, goldB, px, 5.4, 0.42, 0.24, 1);
+    addFestiveWreath(needleB, redB, goldB, px, 5.4, -0.42, 0.24, -1);
+
+    // Twin Wrought-Iron Side Lantern Globes mounted on scrolled brackets facing approaching visitors
+    const lanX = px - sx * 0.22; // x = ±3.26 (completely outside x ∈ [-3.0, 3.0] clear opening!)
+    const lanY = 3.38;
+    const lanZ = 0.58;
+    // Forged wrought-iron scrolled wall bracket
+    ironB.addBox(0.055, 0.62, 0.06, lanX, lanY + 0.12, 0.34);
+    ironB.addBox(0.05, 0.05, 0.42, lanX, lanY + 0.38, 0.48);
+    ironB.addBox(0.045, 0.46, 0.045, lanX, lanY + 0.16, 0.48, -0.68, 0, 0);
+    ironB.addTorus(0.1, 0.018, 5, 10, lanX, lanY + 0.26, 0.45, 0, Math.PI * 0.5, 0);
+    // Hexagonal iron-and-brass lantern globe + glowing warm core + snow-capped peaked roof
+    ironB.addCylinder(0.02, 0.02, 0.14, 6, lanX, lanY + 0.32, lanZ);
+    ironB.addCone(0.24, 0.18, 6, lanX, lanY + 0.2, lanZ);
+    snowB.addCone(0.21, 0.1, 6, lanX, lanY + 0.27, lanZ);
+    glassB.addCylinder(0.18, 0.12, 0.36, 6, lanX, lanY - 0.05, lanZ);
+    glowB.addSphere(0.082, 7, 6, lanX, lanY - 0.05, lanZ);
+    brassB.addTorus(0.19, 0.018, 5, 12, lanX, lanY + 0.12, lanZ, Math.PI * 0.5, 0, 0);
+    brassB.addTorus(0.13, 0.016, 5, 12, lanX, lanY - 0.23, lanZ, Math.PI * 0.5, 0, 0);
+    for (let m = 0; m < 6; m++) {
+      const ma = (m / 6) * Math.PI * 2;
+      ironB.addBox(0.018, 0.38, 0.018, lanX + Math.cos(ma) * 0.16, lanY - 0.05, lanZ + Math.sin(ma) * 0.16);
+    }
+
+    // Warm entrance lantern PointLight (harvested into virtual light pool by App.ts)
+    const archLight = new THREE.PointLight(0xffbd64, 13.5, 14.5, 1.6);
+    archLight.name = sx < 0 ? 'EntranceArchLantern_W' : 'EntranceArchLantern_E';
+    archLight.position.set(lanX, lanY - 0.06, lanZ + 0.08);
+    archLight.castShadow = false;
+    group.add(archLight);
+    lanternLights.push(archLight);
+
+    // Side post collider (inner face at |x| = 3.48 - 0.46 = 3.02m -> clear span x ∈ [-3.0, 3.0]!)
+    colliders.push({
+      id: sx < 0 ? 'UCX_EntranceArch_West' : 'UCX_EntranceArch_East',
+      kind: 'cylinder',
+      center: new THREE.Vector3(px, gy + 2.2, archZ),
+      radius: 0.46,
+      halfHeight: 2.4,
+    });
+  }
+
+  // 2) Grand Spanning Cross-Beams & Wrought-Iron Scrollwork Header Truss
+  timberB.addBox(8.05, 0.34, 0.72, 0, beamCenterY, 0);
+  timberB.addBox(8.2, 0.22, 0.68, 0, upperBeamY, 0);
+  // Decorative vertical header mullions & wrought-iron filigree flanking the wooden sign
+  for (const mx of [-2.55, 2.55]) {
+    timberB.addBox(0.16, upperBeamY - beamCenterY, 0.22, mx, (beamCenterY + upperBeamY) * 0.5, 0);
+    ironB.addTorus(0.16, 0.022, 5, 10, mx + (mx < 0 ? -0.35 : 0.35), (beamCenterY + upperBeamY) * 0.5, 0);
+  }
+  // Forged iron tie-rod accent across the beam face
+  ironB.addBox(7.8, 0.05, 0.05, 0, beamCenterY, 0.38);
+  ironB.addBox(7.8, 0.05, 0.05, 0, beamCenterY, -0.38);
+
+  // 3) Steeply Pitched Snow-Draped Alpine Beam Roof with Scalloped Eaves & Crystalline Icicles
+  const roofW = 8.65;
+  const halfRoofD = 0.98;
+  const roofEaveY = upperBeamY + 0.04;
+  const roofRise = 0.88;
+  const slopeLen = Math.hypot(halfRoofD, roofRise);
+  const slopeAngle = Math.atan2(roofRise, halfRoofD);
+
+  for (const sz of [-1, 1]) {
+    roofB.addBox(
+      roofW,
+      0.14,
+      slopeLen,
+      0,
+      roofEaveY + roofRise * 0.5,
+      sz * (halfRoofD * 0.5),
+      sz * slopeAngle,
+      0,
+      0,
+    );
+    snowB.addBox(
+      roofW + 0.14,
+      0.22,
+      slopeLen + 0.14,
+      0,
+      roofEaveY + roofRise * 0.5 + 0.15,
+      sz * (halfRoofD * 0.5 + 0.03),
+      sz * slopeAngle,
+      0,
+      0,
+    );
+    // Scalloped horizontal eave fascia & pendant trim
+    timberB.addBox(roofW + 0.06, 0.15, 0.08, 0, roofEaveY - 0.04, sz * (halfRoofD - 0.04));
+    for (let si = 0; si < 18; si++) {
+      const scX = -roofW * 0.46 + (si / 17) * (roofW * 0.92);
+      timberB.addCylinder(0.06, 0.06, 0.05, 7, scX, roofEaveY - 0.14, sz * (halfRoofD - 0.02), Math.PI * 0.5, 0, 0);
+    }
+    // Overhanging exposed timber rafter tails
+    for (let ri = 0; ri < 9; ri++) {
+      const rx = -roofW * 0.44 + (ri / 8) * (roofW * 0.88);
+      timberB.addBox(0.11, 0.14, 0.48, rx, roofEaveY - 0.02, sz * (halfRoofD - 0.18), sz * slopeAngle * 0.55, 0, 0);
+    }
+    // Crystalline hanging icicle clusters shimmering along both archway roof eaves
+    addIcicleClusterLine(
+      iceB,
+      -roofW * 0.47,
+      roofEaveY + 0.03,
+      sz * (halfRoofD + 0.04),
+      roofW * 0.47,
+      roofEaveY + 0.03,
+      sz * (halfRoofD + 0.04),
+      9,
+      0.15,
+      0.38,
+      rng,
+    );
+  }
+  // Ridge timber beam, snow crest & ornate wrought-iron finial spires
+  timberB.addBox(roofW + 0.18, 0.2, 0.2, 0, roofEaveY + roofRise + 0.03, 0);
+  snowB.addBox(roofW + 0.14, 0.2, 0.34, 0, roofEaveY + roofRise + 0.22, 0);
+  for (const fx of [-roofW * 0.48, 0, roofW * 0.48]) {
+    ironB.addCylinder(0.022, 0.042, 0.48, 7, fx, roofEaveY + roofRise + 0.46, 0);
+    brassB.addSphere(0.068, 7, 5, fx, roofEaveY + roofRise + 0.72, 0);
+  }
+  // Gable end triangular infills at x = ±(roofW/2 - 0.25)
+  const archGableShape = new THREE.Shape();
+  archGableShape.moveTo(-halfRoofD * 0.88, 0);
+  archGableShape.lineTo(halfRoofD * 0.88, 0);
+  archGableShape.lineTo(0, roofRise);
+  archGableShape.closePath();
+  for (const sx of [-1, 1]) {
+    const gGeo = new THREE.ExtrudeGeometry(archGableShape, { depth: 0.12, bevelEnabled: false });
+    gGeo.rotateY(Math.PI * 0.5);
+    timberB.add(gGeo, composeTransform(sx * (pierX + 0.34) - 0.06, roofEaveY, 0), true);
+  }
+
+  // 4) Vintage Painted "WINTERMARKT 1898" Wooden Header Sign (double-sided, 1 shared signMat!)
+  const signW = 4.6;
+  const signH = 0.88;
+  const signY = 5.4;
+  const signZ = 0.34;
+  timberB.addBox(signW + 0.2, signH + 0.18, 0.62, 0, signY, 0);
+  snowB.addBox(signW + 0.18, 0.08, 0.18, 0, signY + signH * 0.5 + 0.1, signZ);
+  snowB.addBox(signW + 0.18, 0.08, 0.18, 0, signY + signH * 0.5 + 0.1, -signZ);
+  for (const sx of [-1, 1]) {
+    for (const sy of [-1, 1]) {
+      brassB.addBox(0.12, 0.12, 0.72, sx * (signW * 0.5 + 0.05), signY + sy * (signH * 0.5 + 0.04), 0);
+    }
+  }
+  const archSignMat = shaders.createSignMaterial(
+    'WINTERMARKT 1898',
+    'Historischer Weihnachtsmarkt · Willkommen',
+  );
+  const frontSign = new THREE.Mesh(new THREE.PlaneGeometry(signW, signH), archSignMat);
+  frontSign.name = 'EntranceArch_Sign_Front';
+  frontSign.position.set(0, signY, signZ + 0.015);
+  frontSign.castShadow = false;
+  frontSign.receiveShadow = true;
+  group.add(frontSign);
+
+  const backSign = new THREE.Mesh(new THREE.PlaneGeometry(signW, signH), archSignMat);
+  backSign.name = 'EntranceArch_Sign_Back';
+  backSign.position.set(0, signY, -(signZ + 0.015));
+  backSign.rotation.y = Math.PI;
+  backSign.castShadow = false;
+  backSign.receiveShadow = true;
+  group.add(backSign);
+
+  // 5) Hanging Evergreen Swags & Crimson Velvet Bows along Archway Header (clears >= 4.44m!)
+  for (const sz of [-1, 1] as const) {
+    const swagPts = 17;
+    for (let gi = 0; gi < swagPts; gi++) {
+      const f = gi / (swagPts - 1);
+      const gx = -3.28 + f * 6.56;
+      // Triple festive scalloped catenary swag staying >= 4.44m above ground
+      const sag = Math.abs(Math.sin(f * Math.PI * 3.0)) * 0.15;
+      const gySwag = beamCenterY - 0.12 - sag;
+      needleB.addSphere(0.16, 6, 5, gx, gySwag, sz * 0.39, 1.32, 0.85, 0.88);
+      if (gi % 2 === 1) {
+        goldB.addSphere(0.055, 6, 5, gx, gySwag - 0.06, sz * 0.49);
+      }
+      if (gi === 0 || gi === 5 || gi === 11 || gi === 16) {
+        addCrimsonVelvetBow(redB, gx, gySwag + 0.02, sz * 0.5, 1.05, sz);
+      }
+    }
+  }
+
+  // Finalize archway meshes (all merge cleanly into existing global material batches!)
+  const archParts: Array<THREE.Mesh | null> = [
+    timberB.buildMesh(shaders.materials.spruceTimber, 'EntranceArch_Timber', true, true),
+    roofB.buildMesh(shaders.materials.shingleRoof, 'EntranceArch_Roof', true, true),
+    plinthB.buildMesh(shaders.materials.gravelBallast, 'EntranceArch_Plinths', false, true),
+    snowB.buildMesh(shaders.materials.snow, 'EntranceArch_Snow', false, true),
+    ironB.buildMesh(shaders.materials.castIron, 'EntranceArch_Iron', false, true),
+    brassB.buildMesh(shaders.materials.brushedBrass, 'EntranceArch_Brass', false, true),
+    needleB.buildMesh(shaders.materials.firNeedles, 'EntranceArch_Garlands', false, true),
+    redB.buildMesh(shaders.materials.fabricRed, 'EntranceArch_Bows', false, true),
+    goldB.buildMesh(shaders.materials.fabricGold, 'EntranceArch_GoldTrim', false, true),
+    glassB.buildMesh(shaders.materials.frostedWindow, 'EntranceArch_LanternGlass', false, false),
+    glowB.buildMesh(shaders.materials.goldStar, 'EntranceArch_LanternGlow', false, false),
+    iceB.buildMesh(iceMat, 'EntranceArch_Icicles', false, true),
+  ];
+  for (const p of archParts) {
+    if (p) group.add(p);
+  }
+
+  return group;
+}
+
+// ---------------------------------------------------------------------------
 // 7. Procedural Vintage Steam Train (0-4-0T Locomotive + Tender + Carriage)
 // ---------------------------------------------------------------------------
 
@@ -3987,6 +4952,7 @@ export function buildProceduralTrain(shaders: TSLShaderBundle): TrainSockets {
   root.add(locomotive);
 
   const ironB = new GeometryBucket();
+  const steelB = new GeometryBucket();
   const greenB = new GeometryBucket();
   const crimsonB = new GeometryBucket();
   const brassB = new GeometryBucket();
@@ -4001,15 +4967,25 @@ export function buildProceduralTrain(shaders: TSLShaderBundle): TrainSockets {
   ironB.addBox(0.84, 0.28, 4.05, 0, 0.62, 0.02);
   ironB.addBox(1.44, 0.08, 4.18, 0, 0.88, 0.02);
 
-  // Crimson front & rear buffer beams with twin spring buffers & coupler hooks
+  // Crimson front & rear buffer beams with twin spring-loaded polished steel buffers & front coupler hook
   crimsonB.addBox(1.52, 0.28, 0.16, 0, 0.68, 2.04);
   crimsonB.addBox(1.52, 0.28, 0.16, 0, 0.68, -2.02);
   for (const sx of [-0.52, 0.52]) {
-    ironB.addCylinder(0.055, 0.075, 0.22, 8, sx, 0.68, 2.2, Math.PI * 0.5, 0, 0);
-    ironB.addCylinder(0.11, 0.11, 0.03, 10, sx, 0.68, 2.31, Math.PI * 0.5, 0, 0);
-    ironB.addCylinder(0.055, 0.075, 0.2, 8, sx, 0.68, -2.18, Math.PI * 0.5, 0, 0);
-    ironB.addCylinder(0.11, 0.11, 0.03, 10, sx, 0.68, -2.28, Math.PI * 0.5, 0, 0);
+    // Front twin steel buffers: bolted cast-iron housing sleeve + steel plunger + spring collar + domed steel head plate
+    ironB.addCylinder(0.068, 0.088, 0.11, 10, sx, 0.68, 2.16, Math.PI * 0.5, 0, 0);
+    steelB.addCylinder(0.044, 0.048, 0.16, 10, sx, 0.68, 2.26, Math.PI * 0.5, 0, 0);
+    steelB.addTorus(0.056, 0.012, 5, 10, sx, 0.68, 2.22);
+    steelB.addCylinder(0.118, 0.112, 0.036, 14, sx, 0.68, 2.345, Math.PI * 0.5, 0, 0);
+    steelB.addSphere(0.112, 10, 6, sx, 0.68, 2.355, 1.0, 1.0, 0.24);
+    // Rear twin steel buffers
+    ironB.addCylinder(0.062, 0.082, 0.1, 10, sx, 0.68, -2.14, Math.PI * 0.5, 0, 0);
+    steelB.addCylinder(0.042, 0.045, 0.14, 10, sx, 0.68, -2.23, Math.PI * 0.5, 0, 0);
+    steelB.addCylinder(0.11, 0.106, 0.032, 12, sx, 0.68, -2.3, Math.PI * 0.5, 0, 0);
   }
+  // Center front polished steel draw-hook & hanging coupling chain links
+  steelB.addBox(0.06, 0.12, 0.16, 0, 0.68, 2.18);
+  steelB.addTorus(0.052, 0.014, 5, 10, 0, 0.6, 2.24, 0, Math.PI * 0.5, 0);
+  steelB.addTorus(0.045, 0.012, 5, 10, 0, 0.53, 2.24);
   // Coupling link bar at rear
   ironB.addBox(0.1, 0.08, 0.42, 0, 0.62, -2.22);
 
@@ -4063,23 +5039,42 @@ export function buildProceduralTrain(shaders: TSLShaderBundle): TrainSockets {
   chimney.position.set(0, 2.9, 1.62);
   locomotive.add(chimney);
 
-  // Brushed brass Steam Dome + painted Sand Dome + dual brass whistles
+  // Brushed brass Steam Dome + painted Sand Dome + ornate Ramsbottom brass boiler safety valves & whistle
   brassB.addCylinder(0.22, 0.24, 0.38, 14, 0, 2.04, 0.62);
   brassB.addSphere(0.22, 12, 8, 0, 2.23, 0.62);
   greenB.addCylinder(0.21, 0.24, 0.3, 14, 0, 2.01, -0.08);
   brassB.addSphere(0.2, 10, 6, 0, 2.16, -0.08, 1.0, 0.45, 1.0);
-  // Twin brass whistles & safety valves
-  brassB.addCylinder(0.032, 0.032, 0.3, 8, -0.1, 2.14, -0.52);
-  brassB.addCylinder(0.026, 0.026, 0.24, 8, 0.1, 2.11, -0.52);
+  // Flanged brass safety valve pedestal + twin Ramsbottom relief columns + coiled spring collars + balance lever
+  brassB.addCylinder(0.13, 0.16, 0.09, 12, 0, 1.98, -0.44);
+  brassB.addTorus(0.145, 0.016, 6, 14, 0, 1.95, -0.44, Math.PI * 0.5, 0, 0);
+  for (const sx of [-0.072, 0.072]) {
+    brassB.addCylinder(0.036, 0.044, 0.32, 10, sx, 2.16, -0.44);
+    brassB.addTorus(0.045, 0.011, 5, 10, sx, 2.11, -0.44, Math.PI * 0.5, 0, 0);
+    brassB.addTorus(0.042, 0.011, 5, 10, sx, 2.21, -0.44, Math.PI * 0.5, 0, 0);
+    brassB.addSphere(0.04, 8, 6, sx, 2.33, -0.44);
+  }
+  // Central brass balance lever bar & vertical tension spring column linking both safety valves
+  brassB.addBox(0.24, 0.024, 0.028, 0, 2.35, -0.44);
+  steelB.addCylinder(0.018, 0.018, 0.28, 8, 0, 2.18, -0.44);
+  // Flared brass heritage steam whistle mounted just ahead of cab spectacle plate
+  brassB.addCylinder(0.024, 0.028, 0.24, 8, -0.18, 2.12, -0.56);
+  brassB.addSphere(0.028, 7, 5, -0.18, 2.25, -0.56);
 
-  // Large Warm Brass Headlamp (`Socket_Headlamp`) atop front smokebox
-  brassB.addBox(0.22, 0.14, 0.24, 0, 1.98, 1.98);
-  brassB.addCylinder(0.18, 0.16, 0.26, 14, 0, 2.14, 2.0, Math.PI * 0.5, 0, 0);
-  brassB.addTorus(0.175, 0.026, 6, 14, 0, 2.14, 2.13);
-  glowB.addCylinder(0.15, 0.15, 0.04, 12, 0, 2.14, 2.13, Math.PI * 0.5, 0, 0);
+  // Large Warm Brass Parabolic Headlamp (`Socket_Headlamp`) with convex glowing lens glass atop front smokebox
+  brassB.addBox(0.24, 0.14, 0.26, 0, 1.98, 1.98);
+  brassB.addCylinder(0.19, 0.165, 0.28, 16, 0, 2.14, 2.0, Math.PI * 0.5, 0, 0);
+  // Vented brass lamp chimney crown atop headlamp barrel
+  brassB.addCylinder(0.055, 0.065, 0.09, 10, 0, 2.35, 2.0);
+  brassB.addCone(0.082, 0.055, 10, 0, 2.41, 2.0);
+  // Heavy brushed-brass front bezel ring & recessed parabolic reflector lip
+  brassB.addTorus(0.184, 0.026, 7, 18, 0, 2.14, 2.135);
+  brassB.addTorus(0.165, 0.014, 5, 16, 0, 2.14, 2.155);
+  // Glowing convex parabolic headlamp lens glass dome (scale local Y dome depth 0.48, then tilt +Y -> +Z!)
+  const lensDomeGeo = new THREE.SphereGeometry(0.164, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.46);
+  glowB.add(lensDomeGeo, composeTransform(0, 2.14, 2.115, Math.PI * 0.5, 0, 0, 1.0, 0.48, 1.0), true);
   const headlamp = new THREE.Object3D();
   headlamp.name = 'Socket_Headlamp';
-  headlamp.position.set(0, 2.14, 2.16);
+  headlamp.position.set(0, 2.14, 2.2);
   locomotive.add(headlamp);
 
   // Open Engineer's Cab (z = -0.64 to -1.94) with spectacle windows & arched roof
@@ -4138,8 +5133,10 @@ export function buildProceduralTrain(shaders: TSLShaderBundle): TrainSockets {
   locomotive.add(cylinderR);
 
   // Finalize static locomotive body meshes (main boiler/chassis/cab cast shadows; small trim/wreath/brass skip)
+  const headlampLensMat = createParabolicHeadlampLensMaterial(shaders);
   const locoParts: Array<THREE.Mesh | null> = [
     ironB.buildMesh(shaders.materials.castIron, 'LocoIronBody', true, true),
+    steelB.buildMesh(shaders.materials.steelRail, 'LocoSteelBuffers', false, true),
     greenB.buildMesh(locoGreenMat, 'LocoGreenBoiler', true, true),
     crimsonB.buildMesh(locoCrimsonMat, 'LocoCrimsonTrim', false, true),
     brassB.buildMesh(shaders.materials.brushedBrass, 'LocoBrassFittings', false, true),
@@ -4148,7 +5145,7 @@ export function buildProceduralTrain(shaders: TSLShaderBundle): TrainSockets {
     redB.buildMesh(shaders.materials.fabricRed, 'LocoWreathBow', false, true),
     snowB.buildMesh(shaders.materials.snow, 'LocoRoofSnow', false, true),
     windowB.buildMesh(shaders.materials.frostedWindow, 'LocoCabWindows', false, false),
-    glowB.buildMesh(shaders.materials.goldStar, 'LocoHeadlampLens', false, false),
+    glowB.buildMesh(headlampLensMat, 'LocoHeadlampLens', false, false),
   ];
   for (const p of locoParts) {
     if (p) {
@@ -4353,16 +5350,26 @@ export function buildProceduralTrain(shaders: TSLShaderBundle): TrainSockets {
   const palette = shaders.materials.giftWrapPalette;
   giftSpecs.forEach(([gx, gy, gz, gw, gh, gd], gi) => {
     const giftMat = palette[gi % Math.max(1, palette.length)] ?? shaders.materials.fabricRed;
+    const giftYaw = (gi - 2) * 0.18;
     const giftMesh = new THREE.Mesh(new THREE.BoxGeometry(gw, gh, gd), giftMat);
     giftMesh.name = `CarriageGiftCrate_${gi + 1}`;
     giftMesh.position.set(gx, gy, gz);
-    giftMesh.rotation.y = (gi - 2) * 0.18;
+    giftMesh.rotation.y = giftYaw;
     giftMesh.castShadow = false;
     giftMesh.receiveShadow = true;
     carriage.add(giftMesh);
-    // Ribbon cross-bands
-    cGoldB.addBox(gw + 0.02, gh + 0.02, 0.05, gx, gy, gz, 0, (gi - 2) * 0.18, 0);
-    cGoldB.addBox(0.05, gh + 0.02, gd + 0.02, gx, gy, gz, 0, (gi - 2) * 0.18, 0);
+    // Satin ribbon cross-bands + lush 4-loop volumetric gift bow crowning every crate
+    const ribbonBucket = gi === 3 ? cRedB : cGoldB;
+    ribbonBucket.addBox(gw + 0.02, gh + 0.02, 0.05, gx, gy, gz, 0, giftYaw, 0);
+    ribbonBucket.addBox(0.05, gh + 0.02, gd + 0.02, gx, gy, gz, 0, giftYaw, 0);
+    addGiftRibbonBow(
+      ribbonBucket,
+      gx,
+      gy + gh * 0.5 + 0.012,
+      gz,
+      giftYaw,
+      clamp(Math.min(gw, gd) / 0.34, 0.85, 1.2),
+    );
   });
 
   // Rideable Player Seat Attachment (`Socket_PassengerSeat`) at exact y = 0.72m
@@ -4462,25 +5469,30 @@ export function buildProceduralMarket(
   const lanternLights: THREE.PointLight[] = [];
   const ornamentMeshes: THREE.Mesh[] = [];
 
+  // Shared glossy crystalline ice NodeMaterial merged across all stalls, canopy, tree & archway (1 draw call!)
+  const iceMat = createCrystallineIceMaterial(shaders);
+
   // 1) Sculpted 60m x 60m Plaza Ground
   const plazaGround = buildPlazaGround(shaders);
   marketGroup.add(plazaGround);
 
-  // 2) Enclosing 18 Half-Timbered Alpine Town Square Facades
+  // 2) Enclosing 18 Half-Timbered Alpine Town Square Facades (with sculpted plinth snowbanks)
   const townSquare = buildPerimeterFachwerkTown(shaders, colliders);
   marketGroup.add(townSquare);
 
-  // 3) 14m Hero Christmas Tree + Octagonal Planter Fence + Switchbox + Bethlehem Star
+  // 3) 14m Hero Christmas Tree + Octagonal Planter Snowbanks + Golden Ribbon Swags + Crystal Icicles
   const { group: treeGroup, treeStarLight } = buildHeroChristmasTree(
     shaders,
+    iceMat,
     colliders,
     interactables,
   );
   marketGroup.add(treeGroup);
 
-  // 4) 6 Distinct Wooden Christmas Market Stalls + Station Platform
+  // 4) 6 Distinct Wooden Christmas Market Stalls + Station Platform (with snowbanks, icicles & wreaths)
   const { group: stallsGroup, toyCarouselPivot } = buildAllSixStalls(
     shaders,
+    iceMat,
     colliders,
     interactables,
     stallLights,
@@ -4504,6 +5516,15 @@ export function buildProceduralMarket(
     firePitPositions,
   );
   marketGroup.add(furnitureGroup);
+
+  // 6b) Ornate South Plaza Entrance Archway ("WINTERMARKT 1898") framing the Hero Tree from spawn
+  const archwayGroup = buildEntranceArchway(
+    shaders,
+    iceMat,
+    colliders,
+    lanternLights,
+  );
+  marketGroup.add(archwayGroup);
 
   // 7) ~1,500 Instanced Twinkling Fairy-Light Bulbs + Dark Festoon Cables
   const treePosition = new THREE.Vector3(0, sampleTerrainBase(0, 0).height, 0);

@@ -24,6 +24,8 @@ export interface ProceduralTextureLibrary {
   fabric: PBRTextureSet;
   frostedWindow: PBRTextureSet;
   chalkboard: PBRTextureSet;
+  /** Baked 512x512 linear data texture covering [-30, 30]m plaza: RGB = warm bounce GI, A = contact AO. */
+  plazaLightAO: THREE.DataTexture;
   dispose: () => void;
 }
 
@@ -98,17 +100,27 @@ function periodicValueNoise(
   const sx = fx * fx * (3 - 2 * fx);
   const sy = fy * fy * (3 - 2 * fy);
 
-  let ix0 = x0;
-  if (ix0 < 0 || ix0 >= periodX) {
-    ix0 = modInt(ix0, periodX);
+  let ix0: number;
+  let ix1: number;
+  if ((periodX & (periodX - 1)) === 0) {
+    const maskX = periodX - 1;
+    ix0 = x0 & maskX;
+    ix1 = (ix0 + 1) & maskX;
+  } else {
+    ix0 = x0 >= 0 && x0 < periodX ? x0 : modInt(x0, periodX);
+    ix1 = ix0 + 1 === periodX ? 0 : ix0 + 1;
   }
-  const ix1 = ix0 + 1 === periodX ? 0 : ix0 + 1;
 
-  let iy0 = y0;
-  if (iy0 < 0 || iy0 >= periodY) {
-    iy0 = modInt(iy0, periodY);
+  let iy0: number;
+  let iy1: number;
+  if ((periodY & (periodY - 1)) === 0) {
+    const maskY = periodY - 1;
+    iy0 = y0 & maskY;
+    iy1 = (iy0 + 1) & maskY;
+  } else {
+    iy0 = y0 >= 0 && y0 < periodY ? y0 : modInt(y0, periodY);
+    iy1 = iy0 + 1 === periodY ? 0 : iy0 + 1;
   }
-  const iy1 = iy0 + 1 === periodY ? 0 : iy0 + 1;
 
   const n00 = hash2i(ix0, iy0, seed);
   const n10 = hash2i(ix1, iy0, seed);
@@ -317,34 +329,37 @@ function createSobelNormalTexture(
   return finalizeTexture(canvas, false, wrapping);
 }
 
-/** 1. Wet Dark Granite Cobblestones (512x512) — Seamless European Bogenpflaster arched fan paving. */
+/**
+ * 1. Wet Dark Granite & Basalt Cobblestones (1024x1024) — Seamless European Bogenpflaster
+ * arched-fan paving with hand-chipped bevels, quartz/mica mineral grain, deep damp mortar & subtle rime.
+ */
 function buildCobblestoneTextures(
   height: Float32Array,
   roughness: Float32Array,
 ): PBRTextureSet {
-  const size = 512;
+  const size = 1024;
   const { canvas: albedoCanvas, ctx: albedoCtx } = createCanvas(size, size);
   const albedoImg = albedoCtx.createImageData(size, size);
   const albedo = albedoImg.data;
 
-  // Staggered fan-arch lattice on a 512x512 torus (4 staggered rows, 2 arches per row).
+  // Staggered fan-arch lattice on a 1024x1024 torus (4 staggered rows, 2 arches per row).
   const fanCenters: ReadonlyArray<{ cx: number; cy: number; id: number }> = [
     { cx: 0, cy: 0, id: 1 },
-    { cx: 256, cy: 0, id: 2 },
-    { cx: 128, cy: 128, id: 3 },
-    { cx: 384, cy: 128, id: 4 },
-    { cx: 0, cy: 256, id: 5 },
-    { cx: 256, cy: 256, id: 6 },
-    { cx: 128, cy: 384, id: 7 },
-    { cx: 384, cy: 384, id: 8 },
+    { cx: 512, cy: 0, id: 2 },
+    { cx: 256, cy: 256, id: 3 },
+    { cx: 768, cy: 256, id: 4 },
+    { cx: 0, cy: 512, id: 5 },
+    { cx: 512, cy: 512, id: 6 },
+    { cx: 256, cy: 768, id: 7 },
+    { cx: 768, cy: 768, id: 8 },
   ];
 
-  const archRadius = 160;
+  const archRadius = 320;
   const archRadiusSq = archRadius * archRadius;
   const ringCount = 6;
   const dr = archRadius / ringCount;
   const invDr = 1 / dr;
-  const mortarPx = 3.2;
+  const mortarPx = 6.0;
   const halfSize = size * 0.5;
   const invSize = 1 / size;
 
@@ -353,7 +368,7 @@ function buildCobblestoneTextures(
   const stoneArcWidthLut = new Float32Array(ringCount);
   for (let r = 0; r < ringCount; r++) {
     const rMid = (r + 0.5) * dr;
-    const count = Math.max(3, Math.round((Math.PI * rMid) / 27));
+    const count = Math.max(3, Math.round((Math.PI * rMid) / 54));
     stonesInRingLut[r] = count;
     stoneArcWidthLut[r] = (Math.PI * rMid) / count;
   }
@@ -365,9 +380,9 @@ function buildCobblestoneTextures(
       const u = x * invSize;
       const pIdx = rowOff + x;
 
-      // Subtle organic edge warp so hand-dressed granite cobbles aren't mathematically rigid.
-      const warpX = (periodicFbm(u, v, 16, 16, 3, 17) - 0.5) * 4.2;
-      const warpY = (periodicFbm(u, v, 16, 16, 3, 41) - 0.5) * 4.2;
+      // Multi-scale organic warp + hand-split edge chipping so dressed setts look hand-hewn
+      const warpX = (periodicFbm(u, v, 16, 16, 2, 17) - 0.5) * 7.8;
+      const warpY = (periodicFbm(u, v, 16, 16, 2, 41) - 0.5) * 7.8;
       const wx = x + warpX;
       const wy = y + warpY;
 
@@ -403,7 +418,7 @@ function buildCobblestoneTextures(
       const ringIdx = ringFloat | 0;
       const ringFrac = ringFloat - ringIdx;
 
-      // Roughly square ~27px granite setts along each concentric arch ring.
+      // Roughly square ~54px hand-dressed granite/basalt setts along each arch ring
       const stonesInRing = stonesInRingLut[ringIdx];
       const stagger = (ringIdx & 1) * 0.5;
       const arcCoord = (theta / Math.PI + 0.5) * stonesInRing + stagger;
@@ -414,91 +429,145 @@ function buildCobblestoneTextures(
       const distEdgeR = (ringFrac < 1 - ringFrac ? ringFrac : 1 - ringFrac) * dr;
       const distEdgeA = (stoneFrac < 1 - stoneFrac ? stoneFrac : 1 - stoneFrac) * stoneArcWidth;
 
-      // Rounded cobble corner distance (skip hypot when well inside stone)
-      const cornerR = mortarPx + 4.5 - distEdgeR;
-      const cornerA = mortarPx + 4.5 - distEdgeA;
+      // Micro-chipping along dressed sett bevels (skip deep inside smooth cobble crowns)
+      const nearBevel = distEdgeR < mortarPx + 17.5 || distEdgeA < mortarPx + 17.5;
+      let chipNoise = 0.5;
+      let effEdgeR = distEdgeR;
+      let effEdgeA = distEdgeA;
+      if (nearBevel) {
+        chipNoise = periodicFbm(u, v, 48, 48, 2, 59);
+        const chipJitter = (chipNoise - 0.5) * 4.4;
+        effEdgeR = distEdgeR + chipJitter;
+        effEdgeA = distEdgeA - chipJitter * 0.85;
+      }
+
+      // Rounded & chipped cobble corner distance
+      const cornerR = mortarPx + 8.5 - effEdgeR;
+      const cornerA = mortarPx + 8.5 - effEdgeA;
       let cornerCut = 0;
       if (cornerR > 0 || cornerA > 0) {
         const cr = cornerR > 0 ? cornerR : 0;
         const ca = cornerA > 0 ? cornerA : 0;
         cornerCut = Math.sqrt(cr * cr + ca * ca);
       }
-      const edgeDist = distEdgeR < distEdgeA ? distEdgeR : distEdgeA;
+      const edgeDist = effEdgeR < effEdgeA ? effEdgeR : effEdgeA;
       const stoneMask =
-        smoothstep(mortarPx * 0.55, mortarPx + 2.6, edgeDist) *
-        (1 - smoothstep(4.2, 7.6, cornerCut));
+        smoothstep(mortarPx * 0.52, mortarPx + 4.8, edgeDist) *
+        (1 - smoothstep(7.8, 14.5, cornerCut));
 
       const stoneSeed = hash3i(bestFanId, ringIdx, stoneIdx, 911);
       const stoneHue = hash3i(bestFanId, ringIdx, stoneIdx, 313);
       const stoneWet = hash3i(bestFanId, ringIdx, stoneIdx, 709);
 
-      // Granite mineral grain & micro-chipping
-      const graniteFbm = periodicFbm(u, v, 24, 24, 4, 193);
-      const quartzSpeck = periodicValueNoise(u, v, 96, 96, 547);
-      const moistureMacro = periodicFbm(u, v, 4, 4, 3, 811);
-      const wetness = clamp01(0.35 + moistureMacro * 0.45 + (stoneWet - 0.5) * 0.25);
+      // Multi-scale mineral grain, quartz/mica flecks & wet surface variation
+      const graniteFbm = periodicFbm(u, v, 32, 32, 3, 193);
+      const feldsparSpeck = periodicValueNoise(u, v, 128, 128, 547);
+      const quartzPin = periodicValueNoise(u, v, 256, 256, 607);
+      const moistureMacro = periodicFbm(u, v, 4, 4, 2, 811);
+      const wetness = clamp01(0.38 + moistureMacro * 0.44 + (stoneWet - 0.5) * 0.24);
 
-      // Subtle domed sett profile with per-stone tilt & height variation
+      // Steep chipped bevel shoulder + domed worn sett crown + subtle per-stone tilt
       const domeR = Math.sin(ringFrac * Math.PI);
       const domeA = Math.sin(stoneFrac * Math.PI);
-      const dome = Math.pow(clamp01(domeR * domeA), 0.42);
-      const tilt = ((stoneSeed - 0.5) * (stoneFrac - 0.5) + (stoneHue - 0.5) * (ringFrac - 0.5)) * 0.14;
-      const stoneCrownH = clamp01(0.56 + dome * 0.34 + tilt + (graniteFbm - 0.5) * 0.16);
-      const mortarH = 0.06 + graniteFbm * 0.08;
+      const domeRaw = clamp01(domeR * domeA);
+      const dome = Math.sqrt(domeRaw); // fast crisp rounded bevel shoulder (approx pow 0.5)
+      const bevelBand = smoothstep(mortarPx * 0.65, mortarPx + 6.5, edgeDist) *
+        (1 - smoothstep(mortarPx + 5.5, mortarPx + 14.5, edgeDist));
+      const tilt =
+        ((stoneSeed - 0.5) * (stoneFrac - 0.5) + (stoneHue - 0.5) * (ringFrac - 0.5)) * 0.14;
+      const microChisel = (graniteFbm - 0.5) * 0.14 + (feldsparSpeck - 0.5) * 0.055;
+      const chipDivot = bevelBand * smoothstep(0.62, 0.92, chipNoise) * 0.11;
+      const stoneCrownH = clamp01(0.54 + dome * 0.37 + tilt + microChisel - chipDivot);
+      const mortarH = 0.03 + graniteFbm * 0.075 + feldsparSpeck * 0.025;
       height[pIdx] = lerp(mortarH, stoneCrownH, stoneMask);
 
-      // European dark alpine granite / porphyry tonal palette
+      // Authentic European dark Alpine basalt / blue-grey granite / charcoal slate / iron porphyry
       let sr: number;
       let sg: number;
       let sb: number;
-      if (stoneHue < 0.35) {
-        // Cool dark blue-grey granite
-        sr = 52 + stoneSeed * 20;
+      if (stoneHue < 0.28) {
+        // Wet blue-grey Alpine basalt
+        sr = 46 + stoneSeed * 20;
+        sg = 54 + stoneSeed * 22;
+        sb = 66 + stoneSeed * 25;
+      } else if (stoneHue < 0.58) {
+        // Deep charcoal slate
+        sr = 39 + stoneSeed * 20;
+        sg = 42 + stoneSeed * 20;
+        sb = 48 + stoneSeed * 22;
+      } else if (stoneHue < 0.8) {
+        // Classic speckled grey granite
+        sr = 56 + stoneSeed * 22;
         sg = 58 + stoneSeed * 22;
-        sb = 68 + stoneSeed * 24;
-      } else if (stoneHue < 0.72) {
-        // Charcoal alpine basalt
-        sr = 44 + stoneSeed * 22;
-        sg = 47 + stoneSeed * 22;
-        sb = 52 + stoneSeed * 23;
+        sb = 62 + stoneSeed * 23;
       } else {
-        // Warm dark reddish-grey porphyry sett
-        sr = 64 + stoneSeed * 20;
-        sg = 56 + stoneSeed * 18;
-        sb = 55 + stoneSeed * 18;
+        // Warm iron-tinted Alpine porphyry granite
+        sr = 68 + stoneSeed * 22;
+        sg = 56 + stoneSeed * 19;
+        sb = 52 + stoneSeed * 18;
       }
 
-      // Mineral grain + faint mica sparkle + wetness darkening
-      const grainMod = 0.8 + graniteFbm * 0.38;
-      const mica = smoothstep(0.84, 0.98, quartzSpeck) * 26;
-      const wetDark = lerp(1.0, 0.64, wetness);
-      const crownAO = 0.76 + dome * 0.28;
-      sr = (sr * grainMod + mica) * wetDark * crownAO;
-      sg = (sg * grainMod + mica) * wetDark * crownAO;
-      sb = (sb * grainMod + mica * 1.08) * wetDark * crownAO;
+      // Mineral grain + feldspar flecks + pinpoint quartz/mica sparkle + biotite dark specks
+      const grainMod = 0.78 + graniteFbm * 0.36 + (feldsparSpeck - 0.5) * 0.14;
+      const biotiteDark = 1 - smoothstep(0.16, 0.03, feldsparSpeck) * 0.28;
+      const mica =
+        smoothstep(0.84, 0.98, feldsparSpeck) * 20 +
+        smoothstep(0.87, 0.99, quartzPin) * 38;
+      const wetDark = lerp(1.0, 0.62, wetness);
+      const crownAO = 0.72 + dome * 0.32;
+      // Subtle pale fracture edge highlight on chipped bevels
+      const chipHighlight = chipDivot * 115;
+      sr = (sr * grainMod * biotiteDark + mica + chipHighlight) * wetDark * crownAO;
+      sg = (sg * grainMod * biotiteDark + mica + chipHighlight * 1.02) * wetDark * crownAO;
+      sb = (sb * grainMod * biotiteDark + mica * 1.1 + chipHighlight * 1.06) * wetDark * crownAO;
 
-      // Dark damp sandy mortar between stones
-      const mr = (22 + graniteFbm * 14) * lerp(1.0, 0.75, wetness);
-      const mg = (24 + graniteFbm * 14) * lerp(1.0, 0.75, wetness);
-      const mb = (29 + graniteFbm * 16) * lerp(1.0, 0.78, wetness);
+      // Deeply recessed dark damp sandy mortar crevices
+      const mortarCreviceAO = 0.68 + smoothstep(0, mortarPx + 2.5, edgeDist) * 0.32;
+      const mortarWet = lerp(1.0, 0.72, wetness);
+      const mr = (17 + graniteFbm * 13 + feldsparSpeck * 4) * mortarWet * mortarCreviceAO;
+      const mg = (19 + graniteFbm * 13 + feldsparSpeck * 4) * mortarWet * mortarCreviceAO;
+      const mb = (24 + graniteFbm * 15 + feldsparSpeck * 5) * mortarWet * mortarCreviceAO;
+
+      let outR = lerp(mr, sr, stoneMask);
+      let outG = lerp(mg, sg, stoneMask);
+      let outB = lerp(mb, sb, stoneMask);
+
+      // Subtle crystalline frosty rime clinging selectively along cool stone bevel edges
+      let rimeMask = 0;
+      if (bevelBand > 0.02) {
+        const rimeNoise = periodicFbm(u, v, 24, 24, 2, 739);
+        rimeMask =
+          bevelBand *
+          smoothstep(0.46, 0.84, rimeNoise + (quartzPin - 0.5) * 0.22) *
+          (1 - wetness * 0.65) *
+          0.55;
+        outR = lerp(outR, 198 + quartzPin * 34, rimeMask);
+        outG = lerp(outG, 214 + quartzPin * 28, rimeMask);
+        outB = lerp(outB, 234 + quartzPin * 18, rimeMask);
+      }
 
       const o = pIdx * 4;
-      albedo[o] = (clamp(lerp(mr, sr, stoneMask), 0, 255) + 0.5) | 0;
-      albedo[o + 1] = (clamp(lerp(mg, sg, stoneMask), 0, 255) + 0.5) | 0;
-      albedo[o + 2] = (clamp(lerp(mb, sb, stoneMask), 0, 255) + 0.5) | 0;
+      albedo[o] = (clamp(outR, 0, 255) + 0.5) | 0;
+      albedo[o + 1] = (clamp(outG, 0, 255) + 0.5) | 0;
+      albedo[o + 2] = (clamp(outB, 0, 255) + 0.5) | 0;
       albedo[o + 3] = 255;
 
-      // Specular roughness: damp cobble crowns 0.24..0.52, wet recessed mortar 0.16..0.30
-      const stoneRough = lerp(0.54, 0.22, wetness) + (graniteFbm - 0.5) * 0.12 - dome * 0.05;
-      const mortarRough = lerp(0.34, 0.15, wetness);
-      roughness[pIdx] = clamp(lerp(mortarRough, stoneRough, stoneMask), 0.12, 0.72);
+      // Specular roughness: traffic-polished wet crowns 0.18..0.46, crisp rime edges, wet damp mortar 0.14..0.28
+      const stoneRough =
+        lerp(0.5, 0.18, wetness) +
+        (graniteFbm - 0.5) * 0.12 -
+        dome * 0.06 +
+        chipDivot * 0.35;
+      const mortarRough = lerp(0.32, 0.14, wetness);
+      const baseRough = lerp(mortarRough, stoneRough, stoneMask);
+      roughness[pIdx] = clamp(lerp(baseRough, 0.62, rimeMask), 0.12, 0.74);
     }
   }
 
   albedoCtx.putImageData(albedoImg, 0, 0);
   return {
     albedo: finalizeTexture(albedoCanvas, true),
-    normal: createSobelNormalTexture(height, size, size, 3.6),
+    normal: createSobelNormalTexture(height, size, size, 5.2),
     roughness: createGrayscaleTexture(roughness, size, size),
     height: createGrayscaleTexture(height, size, size),
   };
@@ -569,12 +638,15 @@ function buildSnowTextures(
   };
 }
 
-/** 3. Aged Rough-Hewn Spruce Timber (512x512) — Chalet planks, knots, grain & crevice frost. */
+/**
+ * 3. Aged Rough-Hewn Alpine Spruce/Larch Timber (1024x1024) — Weathered chalet planks with organic
+ * growth rings, amber/walnut stain variation, wrought-iron nail heads, tongue-and-groove seams & ledge frost.
+ */
 function buildSpruceTimberTextures(
   height: Float32Array,
   roughness: Float32Array,
 ): PBRTextureSet {
-  const size = 512;
+  const size = 1024;
   const invSize = 1 / size;
   const { canvas: albedoCanvas, ctx: albedoCtx } = createCanvas(size, size);
   const albedoImg = albedoCtx.createImageData(size, size);
@@ -582,12 +654,20 @@ function buildSpruceTimberTextures(
 
   const plankCount = 6;
   const knots: ReadonlyArray<{ u: number; v: number; invRu: number; invRv: number }> = [
-    { u: 0.22, v: 0.09, invRu: 1 / 0.055, invRv: 1 / 0.022 },
-    { u: 0.74, v: 0.26, invRu: 1 / 0.048, invRv: 1 / 0.02 },
-    { u: 0.41, v: 0.58, invRu: 1 / 0.06, invRv: 1 / 0.024 },
-    { u: 0.85, v: 0.75, invRu: 1 / 0.044, invRv: 1 / 0.019 },
-    { u: 0.16, v: 0.91, invRu: 1 / 0.05, invRv: 1 / 0.021 },
+    { u: 0.22, v: 0.085, invRu: 1 / 0.052, invRv: 1 / 0.021 },
+    { u: 0.74, v: 0.255, invRu: 1 / 0.046, invRv: 1 / 0.019 },
+    { u: 0.41, v: 0.425, invRu: 1 / 0.042, invRv: 1 / 0.018 },
+    { u: 0.58, v: 0.585, invRu: 1 / 0.058, invRv: 1 / 0.023 },
+    { u: 0.85, v: 0.745, invRu: 1 / 0.044, invRv: 1 / 0.019 },
+    { u: 0.16, v: 0.915, invRu: 1 / 0.05, invRv: 1 / 0.02 },
+    { u: 0.64, v: 0.092, invRu: 1 / 0.036, invRv: 1 / 0.015 },
   ];
+
+  // Nail parameters in UV space (radius ~0.0046 horizontally, scaled vertically by plankCount)
+  const nailRu = 0.0048;
+  const nailRv = 0.028; // in plankV [0..1]
+  const invNailRu = 1 / nailRu;
+  const invNailRv = 1 / nailRv;
 
   for (let y = 0; y < size; y++) {
     const v = y * invSize;
@@ -596,24 +676,86 @@ function buildSpruceTimberTextures(
     const plankIdx = plankFloat | 0;
     const plankV = plankFloat - plankIdx;
     const plankRand = hash2i(plankIdx, 19, 307);
+    const plankWarmth = hash2i(plankIdx, 47, 317);
     const buttU = hash2i(plankIdx, 73, 311);
+    const midStudU = buttU >= 0.5 ? buttU - 0.5 : buttU + 0.5;
+
+    // Tongue-and-groove horizontal bevel seam (deep recessed shadow + crisp upper bevel highlight)
     const horizEdge = plankV < 1 - plankV ? plankV : 1 - plankV;
-    const plankGap = smoothstep(0.018, 0.075, horizEdge);
-    const frostCreviceEdge = smoothstep(0.07, 0.012, horizEdge);
-    const upperLedgeBias = plankV < 0.14 ? 0.2 : 0.0;
-    const plankShade = 0.84 + plankRand * 0.32;
+    const plankGap = smoothstep(0.014, 0.068, horizEdge);
+    const upperBevelLift = smoothstep(0.03, 0.075, plankV) * (1 - smoothstep(0.075, 0.13, plankV));
+    const frostCreviceEdge = smoothstep(0.115, 0.012, plankV) * 0.92 + smoothstep(0.045, 0.01, 1 - plankV) * 0.45;
+    const upperLedgeBias = plankV < 0.13 ? 0.24 : 0.0;
+
+    // Plank-to-plank warm honey-amber / aged spruce / rich smoked walnut variation
+    const plankShade = 0.78 + plankRand * 0.38;
+    const amberShiftR = lerp(0.92, 1.14, plankWarmth);
+    const amberShiftG = lerp(0.88, 1.06, plankWarmth);
+    const amberShiftB = lerp(0.84, 0.96, plankWarmth);
+
+    // Precompute vertical proximity to the two nail rows per plank (plankV = 0.24 and 0.76)
+    const dvNailTop = (plankV - 0.24) * invNailRv;
+    const dvNailBot = (plankV - 0.76) * invNailRv;
+    const dvNailTopSq = dvNailTop * dvNailTop;
+    const dvNailBotSq = dvNailBot * dvNailBot;
+    const nearNailRow = dvNailTopSq < 2.25 || dvNailBotSq < 2.25;
+    // Iron-oxide weather drip streak subtly trailing below each nail head
+    const dripTop = plankV > 0.24 && plankV < 0.44 ? 1 - (plankV - 0.24) * 5.0 : 0;
+    const dripBot = plankV > 0.76 && plankV < 0.96 ? 1 - (plankV - 0.76) * 5.0 : 0;
+    const nailDripV = dripTop > dripBot ? dripTop : dripBot;
 
     for (let x = 0; x < size; x++) {
       const u = x * invSize;
       const pIdx = rowOff + x;
 
-      // Horizontal plank bevel seam & staggered vertical butt joint
+      // Staggered vertical butt joint seam
       let buttDist = Math.abs(u - buttU);
       if (1 - buttDist < buttDist) buttDist = 1 - buttDist;
-      const seamMask = plankGap * smoothstep(0.003, 0.011, buttDist);
+      const buttSeam = smoothstep(0.0022, 0.0085, buttDist);
+      const seamMask = plankGap * buttSeam;
 
-      // Deflect wood fibers organically around knots (squared-distance early reject before sqrt)
+      // Wrought-iron nail heads flanking vertical butt joints & mid-span stud
+      let nailMask = 0;
+      let nailDimple = 0;
+      let nailStreak = 0;
+      if (nearNailRow || nailDripV > 0) {
+        // 3 nail columns per plank: left of butt joint, right of butt joint, and mid-span stud
+        let minDu = 1.0;
+        const nU0 = buttU - 0.017;
+        const nU1 = buttU + 0.017;
+        const nU2 = midStudU;
+        let du0 = Math.abs(u - (nU0 < 0 ? nU0 + 1 : nU0));
+        if (1 - du0 < du0) du0 = 1 - du0;
+        if (du0 < minDu) minDu = du0;
+        let du1 = Math.abs(u - (nU1 >= 1 ? nU1 - 1 : nU1));
+        if (1 - du1 < du1) du1 = 1 - du1;
+        if (du1 < minDu) minDu = du1;
+        let du2 = Math.abs(u - nU2);
+        if (1 - du2 < du2) du2 = 1 - du2;
+        if (du2 < minDu) minDu = du2;
+
+        if (minDu < nailRu * 2.2) {
+          const sdu = minDu * invNailRu;
+          const sduSq = sdu * sdu;
+          if (nearNailRow) {
+            const bestDvSq = dvNailTopSq < dvNailBotSq ? dvNailTopSq : dvNailBotSq;
+            const nDistSq = sduSq + bestDvSq;
+            if (nDistSq < 2.25) {
+              const nDist = Math.sqrt(nDistSq);
+              // Forged slightly squarish iron nail head + hammered wood dimple around collar
+              nailMask = 1 - smoothstep(0.62, 0.96, nDist);
+              nailDimple = (1 - smoothstep(0.7, 1.5, nDist)) * (1 - nailMask);
+            }
+          }
+          if (nailDripV > 0 && sdu < 0.95) {
+            nailStreak = nailDripV * (1 - sdu / 0.95) * 0.28;
+          }
+        }
+      }
+
+      // Deflect wood fibers organically around timber knots
       let knotDark = 0;
+      let knotRing = 0;
       let knotDeflect = 0;
       for (let k = 0; k < knots.length; k++) {
         const kn = knots[k];
@@ -630,55 +772,85 @@ function buildSpruceTimberTextures(
         const sdu = du * kn.invRu;
         const nrSq = sdu * sdu + sdvSq;
         if (nrSq < 4.84) {
-          knotDeflect += Math.exp(-nrSq * 1.4) * (dv >= 0 ? 1 : -1) * 0.08;
-          if (nrSq < 1.1025) {
-            const kMask = 1 - smoothstep(0.2, 1.0, Math.sqrt(nrSq));
-            if (kMask > knotDark) knotDark = kMask;
+          knotDeflect += Math.exp(-nrSq * 1.4) * (dv >= 0 ? 1 : -1) * 0.085;
+          if (nrSq < 1.15) {
+            const nr = Math.sqrt(nrSq);
+            const kMask = 1 - smoothstep(0.18, 1.0, nr);
+            if (kMask > knotDark) {
+              knotDark = kMask;
+              knotRing = Math.sin(nr * 19.0) * 0.5 + 0.5;
+            }
           }
         }
       }
 
-      // Anisotropic stretched spruce fibers & cathedral growth rings
+      // Anisotropic stretched spruce fibers, cathedral growth rings & fine longitudinal checks
       const grainWarp = periodicFbm(u + plankRand * 0.37, v, 4, 16, 3, 331);
-      const ringCoord =
-        (v + knotDeflect) * 28 + grainWarp * 3.8 + plankRand * 7.0;
-      const rings = Math.sin(ringCoord * Math.PI * 2) * 0.5 + 0.5;
-      const fineFiber = periodicFbm(u, v, 6, 64, 3, 353);
-      const weatherPatch = periodicFbm(u, v, 8, 8, 3, 379);
+      const ringCoord = (v + knotDeflect) * 30 + grainWarp * 4.1 + plankRand * 7.0;
+      const ringSin = Math.sin(ringCoord * Math.PI * 2);
+      const rings = ringSin * 0.5 + 0.5;
+      // Sharp latewood growth band ridges
+      const latewood = smoothstep(0.68, 0.95, rings);
+      const fineFiber = periodicFbm(u, v, 8, 96, 3, 353);
+      const microFiber = periodicValueNoise(u, v, 16, 256, 367);
+      const weatherPatch = periodicFbm(u, v, 8, 8, 2, 379);
+      const checkCrack = smoothstep(0.91, 0.99, periodicValueNoise(u, v, 4, 128, 389)) * 0.55;
 
-      // Snow frost settled into horizontal plank crevices & upper plank ledges
+      // Crystalline snow frost settled along horizontal plank ledges & tongue-and-groove crevices
       let creviceFrost = 0;
-      if (frostCreviceEdge > 0) {
-        const frostNoise = periodicFbm(u, v, 14, 14, 3, 401);
+      let frostSpark = 0;
+      if (frostCreviceEdge > 0.01) {
+        const frostNoise = periodicFbm(u, v, 16, 16, 2, 401);
+        frostSpark = periodicValueNoise(u, v, 192, 192, 419);
         creviceFrost =
-          frostCreviceEdge * smoothstep(0.32, 0.72, frostNoise + upperLedgeBias);
+          clamp01(frostCreviceEdge) *
+          smoothstep(0.3, 0.72, frostNoise + upperLedgeBias + (frostSpark - 0.5) * 0.2);
       }
 
       const woodH =
-        0.58 +
-        rings * 0.16 +
-        (fineFiber - 0.5) * 0.18 -
-        knotDark * 0.12 +
-        (plankRand - 0.5) * 0.08;
-      height[pIdx] = clamp01(lerp(0.12 + creviceFrost * 0.25, woodH, seamMask));
+        0.56 +
+        rings * 0.14 -
+        latewood * 0.04 +
+        (fineFiber - 0.5) * 0.16 +
+        (microFiber - 0.5) * 0.065 +
+        upperBevelLift * 0.055 -
+        knotDark * (0.14 - knotRing * 0.05) -
+        checkCrack * 0.12 -
+        nailDimple * 0.1 +
+        (plankRand - 0.5) * 0.07;
+      let finalH = lerp(0.08 + creviceFrost * 0.24, woodH, seamMask);
+      if (nailMask > 0) {
+        finalH = lerp(finalH, 0.74 + (microFiber - 0.5) * 0.04, nailMask);
+      }
+      height[pIdx] = clamp01(finalH);
 
-      // Aged warm-brown weathered alpine chalet spruce palette
-      const grainMix = rings * 0.65 + fineFiber * 0.35;
-      let r = lerp(74, 118, grainMix) * plankShade;
-      let g = lerp(50, 82, grainMix) * plankShade;
-      let b = lerp(33, 56, grainMix) * plankShade;
+      // Aged Alpine larch / weathered chalet spruce palette with plank-to-plank amber & walnut stain
+      const grainMix = rings * 0.54 + fineFiber * 0.34 + microFiber * 0.12;
+      let r = lerp(66, 122, grainMix) * plankShade * amberShiftR * (1 - latewood * 0.14);
+      let g = lerp(43, 83, grainMix) * plankShade * amberShiftG * (1 - latewood * 0.16);
+      let b = lerp(27, 54, grainMix) * plankShade * amberShiftB * (1 - latewood * 0.18);
 
-      // Subtle weathered grey patina & darker knots
-      const patina = smoothstep(0.55, 0.9, weatherPatch) * 0.22;
-      r = lerp(r, 98, patina) * (1 - knotDark * 0.52);
-      g = lerp(g, 92, patina) * (1 - knotDark * 0.56);
-      b = lerp(b, 88, patina) * (1 - knotDark * 0.58);
+      // Weathered silver-grey alpine patina, dark checking cracks, iron drip & ringed knots
+      const patina = smoothstep(0.56, 0.9, weatherPatch) * 0.24;
+      const knotFactor = 1 - knotDark * (0.56 - knotRing * 0.18);
+      const crackDark = 1 - checkCrack * 0.45 - nailStreak - nailDimple * 0.22;
+      r = lerp(r, 102, patina) * knotFactor * crackDark;
+      g = lerp(g, 95, patina) * knotFactor * crackDark;
+      b = lerp(b, 90, patina) * knotFactor * crackDark;
 
-      // Recessed dark crevice shadow, then rime frost
-      const creviceAO = lerp(0.34, 1.0, seamMask);
-      r = lerp(r * creviceAO, 232, creviceFrost * 0.88);
-      g = lerp(g * creviceAO, 240, creviceFrost * 0.9);
-      b = lerp(b * creviceAO, 250, creviceFrost * 0.94);
+      // Dark forged wrought-iron nail heads
+      if (nailMask > 0) {
+        const ironHi = 0.85 + microFiber * 0.3;
+        r = lerp(r, 34 * ironHi, nailMask);
+        g = lerp(g, 36 * ironHi, nailMask);
+        b = lerp(b, 41 * ironHi, nailMask);
+      }
+
+      // Recessed dark tongue-and-groove shadow + crisp crystalline ledge frost
+      const creviceAO = lerp(0.26, 1.0, seamMask);
+      r = lerp(r * creviceAO, 228 + frostSpark * 22, creviceFrost * 0.9);
+      g = lerp(g * creviceAO, 238 + frostSpark * 16, creviceFrost * 0.92);
+      b = lerp(b * creviceAO, 250 + frostSpark * 5, creviceFrost * 0.95);
 
       const o = pIdx * 4;
       albedo[o] = (clamp(r, 0, 255) + 0.5) | 0;
@@ -686,25 +858,32 @@ function buildSpruceTimberTextures(
       albedo[o + 2] = (clamp(b, 0, 255) + 0.5) | 0;
       albedo[o + 3] = 255;
 
-      const woodRough = 0.78 - rings * 0.1 + (fineFiber - 0.5) * 0.14 + patina * 0.08;
-      roughness[pIdx] = clamp(lerp(woodRough, 0.58, creviceFrost), 0.48, 0.95);
+      let woodRough =
+        0.79 - rings * 0.11 + (fineFiber - 0.5) * 0.14 + patina * 0.09 + checkCrack * 0.14;
+      if (nailMask > 0) {
+        woodRough = lerp(woodRough, 0.42, nailMask);
+      }
+      roughness[pIdx] = clamp(lerp(woodRough, 0.54 - frostSpark * 0.1, creviceFrost), 0.36, 0.96);
     }
   }
 
   albedoCtx.putImageData(albedoImg, 0, 0);
   return {
     albedo: finalizeTexture(albedoCanvas, true),
-    normal: createSobelNormalTexture(height, size, size, 3.0),
+    normal: createSobelNormalTexture(height, size, size, 4.6),
     roughness: createGrayscaleTexture(roughness, size, size),
   };
 }
 
-/** 4. Snow-Laden Roof Shingles (512x512) — Overlapping Alpine wood shingles with frost edges. */
+/**
+ * 4. Snow-Laden Roof Shingles (1024x1024) — Hand-split Alpine cedar shakes with deeper overlap
+ * shadow relief, silver-brown weathered fibers, icy glaze drip edges & crisp drifted snow ridges.
+ */
 function buildShingleRoofTextures(
   height: Float32Array,
   roughness: Float32Array,
 ): PBRTextureSet {
-  const size = 512;
+  const size = 1024;
   const invSize = 1 / size;
   const { canvas: albedoCanvas, ctx: albedoCtx } = createCanvas(size, size);
   const albedoImg = albedoCtx.createImageData(size, size);
@@ -718,11 +897,12 @@ function buildShingleRoofTextures(
     const rowOff = y * size;
     const rowFloat = v * rows;
     const rowIdx = rowFloat | 0;
-    const rowV = rowFloat - rowIdx; // 0 = top tucked under upper row, 1 = bottom drip lip
+    const rowV = rowFloat - rowIdx; // 0 = top tucked under upper course, 1 = bottom drip lip
     const rowStagger = (rowIdx & 1) * 0.5;
-    const bottomStep = smoothstep(0.99, 0.92, rowV);
-    const topShadow = smoothstep(0.0, 0.22, rowV);
-    const tuckFactor = smoothstep(0.24, 0.04, rowV);
+    const bottomStep = smoothstep(0.992, 0.915, rowV);
+    // Deeper cast shadow relief directly beneath the overlapping shake course above
+    const topShadow = smoothstep(0.0, 0.28, rowV);
+    const tuckFactor = smoothstep(0.26, 0.04, rowV);
 
     for (let x = 0; x < size; x++) {
       const u = x * invSize;
@@ -735,44 +915,71 @@ function buildShingleRoofTextures(
 
       const shingleRand = hash2i(colIdx, rowIdx, 439);
       const shingleTone = hash2i(colIdx, rowIdx, 461);
+      const shingleSilver = hash2i(colIdx, rowIdx, 467);
 
-      // Slight organic variation in bottom lip length
-      const lipOffset = (shingleRand - 0.5) * 0.09;
+      // Slight organic hand-split bottom lip variation + split edge roughness
+      const lipOffset = (shingleRand - 0.5) * 0.1;
       const localV = clamp01(rowV + lipOffset);
 
-      // Crisp side gap between shingles and deep shadow overlap under bottom lip
+      // Crisp dark side gap between hand-split cedar shakes
       const sideEdge = colU < 1 - colU ? colU : 1 - colU;
-      const sideGap = smoothstep(0.025, 0.08, sideEdge);
+      const sideGap = smoothstep(0.02, 0.072, sideEdge);
 
-      // Vertical split cedar/spruce grain
-      const splitGrain = periodicFbm(u + shingleRand * 0.2, v, 48, 8, 3, 479);
-      const frostBreakup = periodicFbm(u, v, 10, 10, 3, 491);
+      // Hand-split vertical cedar shake ridges & fibrous splinters
+      const splitGrain = periodicFbm(u + shingleRand * 0.23, v, 64, 10, 3, 479);
+      const splitCleft = periodicValueNoise(u + shingleTone * 0.17, v, 128, 16, 487);
+      const frostBreakup = periodicFbm(u, v, 12, 12, 3, 491);
+      const snowCrystal = periodicValueNoise(u, v, 256, 256, 509);
 
-      // Packed snow & rime frost clinging to the exposed shingle lips and tucked upper ledges
+      // Crisp drifted pillow snow ridges clinging to shake drip ledges & tucked upper overlaps
       const lipSnow =
-        smoothstep(0.68, 0.94, localV) *
-        smoothstep(0.28, 0.65, frostBreakup + (shingleRand - 0.5) * 0.25);
-      const tuckFrost = tuckFactor * smoothstep(0.36, 0.72, frostBreakup);
+        smoothstep(0.64, 0.91, localV) *
+        smoothstep(0.28, 0.64, frostBreakup + (shingleRand - 0.5) * 0.26);
+      const tuckFrost = tuckFactor * smoothstep(0.34, 0.72, frostBreakup);
       const snowMask = clamp01(
-        lipSnow * 0.92 > tuckFrost * 0.78 ? lipSnow * 0.92 : tuckFrost * 0.78,
+        lipSnow * 0.94 > tuckFrost * 0.8 ? lipSnow * 0.94 : tuckFrost * 0.8,
       );
 
-      // Shingle slopes outward toward the bottom lip (higher height near rowV = 0.92)
-      const slopeH = 0.28 + rowV * 0.56 + (splitGrain - 0.5) * 0.14;
+      // Translucent refrozen icy glaze band along exposed bottom drip edges
+      const iceGlaze =
+        smoothstep(0.8, 0.96, localV) *
+        (1 - snowMask * 0.75) *
+        smoothstep(0.25, 0.7, frostBreakup + 0.12);
+
+      // Overlapping sloped shake heightfield with hand-split fibrous relief & pillowed snow ridges
+      const splitRidge = (splitGrain - 0.5) * 0.16 + (splitCleft - 0.5) * 0.075;
+      const slopeH = 0.22 + rowV * 0.6 + splitRidge;
+      const snowPillow = snowMask * (0.14 + snowCrystal * 0.035);
       height[pIdx] = clamp01(
-        slopeH * lerp(0.45, 1.0, sideGap) * lerp(0.55, 1.0, bottomStep) + snowMask * 0.12,
+        slopeH * lerp(0.32, 1.0, sideGap) * lerp(0.45, 1.0, bottomStep) + snowPillow,
       );
 
-      // Dark weathered Alpine larch/spruce shingle color
-      const shade = (0.76 + shingleTone * 0.38) * lerp(0.56, 1.0, topShadow) * lerp(0.52, 1.0, sideGap);
-      let r = lerp(56, 86, splitGrain) * shade;
-      let g = lerp(44, 66, splitGrain) * shade;
-      let b = lerp(38, 56, splitGrain) * shade;
+      // Weathered Alpine silver-brown hand-split cedar shakes
+      const shade =
+        (0.72 + shingleTone * 0.4) *
+        lerp(0.44, 1.0, topShadow) *
+        lerp(0.42, 1.0, sideGap);
+      const fiberMix = splitGrain * 0.72 + splitCleft * 0.28;
+      let r = lerp(52, 88, fiberMix) * shade;
+      let g = lerp(40, 68, fiberMix) * shade;
+      let b = lerp(34, 58, fiberMix) * shade;
 
-      // Blend snow/frost edging
-      r = lerp(r, 234 + frostBreakup * 16, snowMask);
-      g = lerp(g, 241 + frostBreakup * 12, snowMask);
-      b = lerp(b, 250 + frostBreakup * 5, snowMask);
+      // High-altitude weathered silver-grey cedar ridge fibers
+      const silverMix = smoothstep(0.48, 0.88, fiberMix) * (0.18 + shingleSilver * 0.28);
+      r = lerp(r, 114 * shade, silverMix);
+      g = lerp(g, 112 * shade, silverMix);
+      b = lerp(b, 110 * shade, silverMix);
+
+      // Darken slightly with icy blue tint under refrozen drip-edge glaze
+      r = lerp(r, r * 0.76 + 22, iceGlaze * 0.72);
+      g = lerp(g, g * 0.82 + 34, iceGlaze * 0.72);
+      b = lerp(b, b * 0.9 + 52, iceGlaze * 0.72);
+
+      // Blend crisp drifted snow ridges with subtle cool shadow depth & crystal sparkle
+      const snowShade = 0.92 + snowMask * 0.08;
+      r = lerp(r, (230 + frostBreakup * 16 + (snowCrystal - 0.5) * 10) * snowShade, snowMask);
+      g = lerp(g, (238 + frostBreakup * 12 + (snowCrystal - 0.5) * 8) * snowShade, snowMask);
+      b = lerp(b, (249 + frostBreakup * 6 + (snowCrystal - 0.5) * 5) * snowShade, snowMask);
 
       const o = pIdx * 4;
       albedo[o] = (clamp(r, 0, 255) + 0.5) | 0;
@@ -780,24 +987,34 @@ function buildShingleRoofTextures(
       albedo[o + 2] = (clamp(b, 0, 255) + 0.5) | 0;
       albedo[o + 3] = 255;
 
-      roughness[pIdx] = clamp(lerp(0.82 - splitGrain * 0.12, 0.62, snowMask), 0.45, 0.94);
+      // Hand-split cedar 0.72..0.92, icy glaze edges glossy 0.18..0.28, crisp snow 0.58
+      const woodRough = 0.84 - fiberMix * 0.14;
+      const glazeRough = lerp(woodRough, 0.2, iceGlaze);
+      roughness[pIdx] = clamp(
+        lerp(glazeRough, 0.58 - smoothstep(0.84, 0.98, snowCrystal) * 0.18, snowMask),
+        0.16,
+        0.95,
+      );
     }
   }
 
   albedoCtx.putImageData(albedoImg, 0, 0);
   return {
     albedo: finalizeTexture(albedoCanvas, true),
-    normal: createSobelNormalTexture(height, size, size, 3.4),
+    normal: createSobelNormalTexture(height, size, size, 5.0),
     roughness: createGrayscaleTexture(roughness, size, size),
   };
 }
 
-/** 5. Half-Timbered Fachwerk Plaster & Dark Oak Framing (512x512). */
+/**
+ * 5. Half-Timbered Fachwerk (1024x1024) — Bavarian hand-troweled lime plaster with trowel arcs,
+ * under-beam weather staining & dark chamfered cross-braced oak timbers with mortise pegs.
+ */
 function buildFachwerkTextures(
   height: Float32Array,
   roughness: Float32Array,
 ): PBRTextureSet {
-  const size = 512;
+  const size = 1024;
   const invSize = 1 / size;
   const { canvas: albedoCanvas, ctx: albedoCtx } = createCanvas(size, size);
   const albedoImg = albedoCtx.createImageData(size, size);
@@ -806,6 +1023,8 @@ function buildFachwerkTextures(
   const beamHalfW = 0.056;
   const diagHalfW = 0.036;
   const invSqrt2 = Math.SQRT1_2;
+  const pegR = 0.0095;
+  const pegRSq = pegR * pegR;
 
   for (let y = 0; y < size; y++) {
     const v = y * invSize;
@@ -813,10 +1032,17 @@ function buildFachwerkTextures(
     const distH0 = v < 1 - v ? v : 1 - v;
     const distH1 = Math.abs(v - 0.5);
     const horizBeamDist = distH0 < distH1 ? distH0 : distH1;
-    const beamFactorH = 1 - smoothstep(beamHalfW - 0.008, beamHalfW + 0.004, horizBeamDist);
+    const beamFactorH = 1 - smoothstep(beamHalfW - 0.005, beamHalfW + 0.003, horizBeamDist);
+    // 45-degree chamfer bevel along horizontal beam edges
+    const chamferH = smoothstep(beamHalfW - 0.014, beamHalfW - 0.002, horizBeamDist) * beamFactorH;
     const bayV = (v * 2) % 1;
     const bayRow = (v * 2) | 0;
     const hBeamDelta = horizBeamDist - beamHalfW;
+    // Rain-wash weather staining & overhang drip directly beneath horizontal oak beams
+    const underBeamZone =
+      bayV > beamHalfW * 2 && bayV < 0.36
+        ? smoothstep(0.36, beamHalfW * 2 + 0.015, bayV)
+        : 0;
 
     for (let x = 0; x < size; x++) {
       const u = x * invSize;
@@ -830,14 +1056,17 @@ function buildFachwerkTextures(
       // Classic German diagonal braces (Streben) in each 0.5x0.5 bay
       const bayU = (u * 2) % 1;
       const bayCol = (u * 2) | 0;
-      const diagCoord =
-        ((bayCol + bayRow) & 1) === 0
-          ? Math.abs(bayU - bayV) * invSqrt2
-          : Math.abs(bayU + bayV - 1) * invSqrt2;
+      const isDiagPos = ((bayCol + bayRow) & 1) === 0;
+      const diagCoord = isDiagPos
+        ? Math.abs(bayU - bayV) * invSqrt2
+        : Math.abs(bayU + bayV - 1) * invSqrt2;
       const diagBeamDist = diagCoord * 0.5;
 
-      const beamFactorV = 1 - smoothstep(beamHalfW - 0.008, beamHalfW + 0.004, vertBeamDist);
-      const beamFactorD = 1 - smoothstep(diagHalfW - 0.007, diagHalfW + 0.004, diagBeamDist);
+      const beamFactorV = 1 - smoothstep(beamHalfW - 0.005, beamHalfW + 0.003, vertBeamDist);
+      const beamFactorD = 1 - smoothstep(diagHalfW - 0.0045, diagHalfW + 0.003, diagBeamDist);
+      const chamferV = smoothstep(beamHalfW - 0.014, beamHalfW - 0.002, vertBeamDist) * beamFactorV;
+      const chamferD = smoothstep(diagHalfW - 0.011, diagHalfW - 0.002, diagBeamDist) * beamFactorD;
+
       let timberMask = beamFactorH > beamFactorV ? beamFactorH : beamFactorV;
       if (beamFactorD > timberMask) timberMask = beamFactorD;
 
@@ -851,40 +1080,96 @@ function buildFachwerkTextures(
         const dBeamDelta = diagBeamDist - diagHalfW;
         let minBeamDist = hBeamDelta < vBeamDelta ? hBeamDelta : vBeamDelta;
         if (dBeamDelta < minBeamDist) minBeamDist = dBeamDelta;
-        const plasterEdgeAO = smoothstep(0.0, 0.045, minBeamDist > 0 ? minBeamDist : 0);
+        const plasterEdgeAO = smoothstep(0.0, 0.048, minBeamDist > 0 ? minBeamDist : 0);
 
-        const stuccoMacro = periodicFbm(u, v, 6, 6, 4, 521);
-        const stuccoFine = periodicFbm(u, v, 32, 32, 3, 541);
-        const crackNoise = Math.abs(periodicFbm(u, v, 10, 10, 3, 563) - 0.5);
-        const hairlineCrack = 1 - smoothstep(0.005, 0.018, crackNoise);
+        // Sweeping hand-troweled Bavarian lime plaster arcs & mineral lime-sand grit
+        const stuccoMacro = periodicFbm(u, v, 6, 6, 3, 521);
+        const stuccoFine = periodicFbm(u, v, 48, 48, 3, 541);
+        const limeGrit = periodicValueNoise(u, v, 192, 192, 557);
+        const trowelPhase = (u * 5.0 + v * 3.0 + stuccoMacro * 1.45) * Math.PI * 2;
+        const trowelArc = Math.sin(trowelPhase) * 0.5 + 0.5;
+        const trowelRidge = smoothstep(0.62, 0.96, trowelArc) * 0.045;
+
+        const crackNoise = Math.abs(periodicFbm(u, v, 12, 12, 3, 563) - 0.5);
+        const hairlineCrack = 1 - smoothstep(0.004, 0.015, crackNoise);
+
+        // Weather staining & vertical rain-wash streaks beneath horizontal beams
+        let weatherStain = 0;
+        if (underBeamZone > 0) {
+          const dripStreaks = periodicFbm(u, v, 32, 6, 2, 569);
+          weatherStain = underBeamZone * (0.35 + dripStreaks * 0.65) * 0.24;
+        }
 
         plasterH =
-          0.34 + stuccoMacro * 0.14 + (stuccoFine - 0.5) * 0.08 - hairlineCrack * 0.06;
+          0.32 +
+          stuccoMacro * 0.13 +
+          trowelRidge +
+          (stuccoFine - 0.5) * 0.075 +
+          (limeGrit - 0.5) * 0.032 -
+          hairlineCrack * 0.065;
 
-        const dampShade = lerp(0.84, 1.0, plasterEdgeAO) * (1 - hairlineCrack * 0.18);
-        const stuccoMix = stuccoMacro * 0.7 + stuccoFine * 0.3;
-        pr = lerp(196, 224, stuccoMix) * dampShade;
-        pg = lerp(180, 209, stuccoMix) * dampShade;
-        pb = lerp(156, 184, stuccoMix) * dampShade;
-        plasterRough = 0.88 - stuccoFine * 0.08;
+        const dampShade =
+          lerp(0.78, 1.0, plasterEdgeAO) * (1 - hairlineCrack * 0.2) * (1 - weatherStain);
+        const stuccoMix = stuccoMacro * 0.58 + stuccoFine * 0.3 + limeGrit * 0.12;
+        pr = lerp(196, 228, stuccoMix) * dampShade;
+        pg = lerp(180, 213, stuccoMix) * dampShade * (1 - weatherStain * 0.08);
+        pb = lerp(154, 188, stuccoMix) * dampShade * (1 - weatherStain * 0.12);
+        plasterRough = 0.89 - stuccoFine * 0.07 + limeGrit * 0.05;
       }
 
-      let timberH = 0.78;
+      let timberH = 0.8;
       let tr = 0;
       let tg = 0;
       let tb = 0;
-      let timberRough = 0.7;
+      let timberRough = 0.68;
       if (timberMask > 0) {
-        // Only compute the active beam orientation's oak grain fBM
-        const oakGrain =
-          beamFactorH >= beamFactorV
-            ? periodicFbm(u, v, 6, 48, 3, 577)
-            : periodicFbm(u, v, 48, 6, 3, 593);
-        timberH = 0.78 + (oakGrain - 0.5) * 0.16;
-        tr = lerp(42, 68, oakGrain);
-        tg = lerp(30, 49, oakGrain);
-        tb = lerp(22, 36, oakGrain);
-        timberRough = 0.7 - oakGrain * 0.1;
+        // Orientation-aligned aged oak grain (horizontal, vertical, or diagonal Strebe)
+        let oakGrain: number;
+        let activeChamfer: number;
+        if (beamFactorH >= beamFactorV && beamFactorH >= beamFactorD) {
+          oakGrain = periodicFbm(u, v, 8, 64, 3, 577);
+          activeChamfer = chamferH;
+        } else if (beamFactorV >= beamFactorD) {
+          oakGrain = periodicFbm(u, v, 64, 8, 3, 593);
+          activeChamfer = chamferV;
+        } else {
+          const diagU = isDiagPos ? (u + v) * 0.5 : (u - v + 1) * 0.5;
+          const diagV = isDiagPos ? (u - v + 1) * 0.5 : (u + v) * 0.5;
+          oakGrain = periodicFbm(diagU, diagV, 8, 64, 3, 601);
+          activeChamfer = chamferD;
+        }
+
+        const oakMicro = periodicValueNoise(u, v, 128, 128, 619);
+
+        // Wooden mortise-and-tenon oak pegs (Holznägel) at structural beam intersections
+        let pegMask = 0;
+        if (horizBeamDist < beamHalfW && vertBeamDist < beamHalfW) {
+          const pu = vertBeamDist - 0.022;
+          const pv = horizBeamDist - 0.022;
+          const pdSq = pu * pu + pv * pv;
+          if (pdSq < pegRSq) {
+            pegMask = 1 - smoothstep(pegR * 0.58, pegR, Math.sqrt(pdSq));
+          }
+        }
+
+        // Protruding oak beam with crisp 45-degree chamfer bevel along edges
+        timberH =
+          0.82 -
+          activeChamfer * 0.24 +
+          (oakGrain - 0.5) * 0.14 +
+          (oakMicro - 0.5) * 0.04 +
+          pegMask * 0.07;
+
+        const chamferLit = 1 + activeChamfer * 0.14;
+        tr = lerp(38, 68, oakGrain) * chamferLit;
+        tg = lerp(26, 48, oakGrain) * chamferLit;
+        tb = lerp(19, 34, oakGrain) * chamferLit;
+        if (pegMask > 0) {
+          tr = lerp(tr, 54 + oakMicro * 16, pegMask);
+          tg = lerp(tg, 38 + oakMicro * 12, pegMask);
+          tb = lerp(tb, 26 + oakMicro * 8, pegMask);
+        }
+        timberRough = 0.7 - oakGrain * 0.11 - activeChamfer * 0.05;
       }
 
       height[pIdx] = clamp01(lerp(plasterH, timberH, timberMask));
@@ -895,14 +1180,14 @@ function buildFachwerkTextures(
       albedo[o + 2] = (clamp(lerp(pb, tb, timberMask), 0, 255) + 0.5) | 0;
       albedo[o + 3] = 255;
 
-      roughness[pIdx] = clamp(lerp(plasterRough, timberRough, timberMask), 0.55, 0.96);
+      roughness[pIdx] = clamp(lerp(plasterRough, timberRough, timberMask), 0.54, 0.96);
     }
   }
 
   albedoCtx.putImageData(albedoImg, 0, 0);
   return {
     albedo: finalizeTexture(albedoCanvas, true),
-    normal: createSobelNormalTexture(height, size, size, 3.2),
+    normal: createSobelNormalTexture(height, size, size, 4.8),
     roughness: createGrayscaleTexture(roughness, size, size),
   };
 }
@@ -1486,14 +1771,15 @@ function buildFabricTextures(
 }
 
 /**
- * 13. Frosted Leaded Window Pane (512x512) — Diamond mullions, casement frame & crystalline ice frost.
+ * 13. Frosted Leaded Window Pane (1024x1024) — Chamfered oak casement, arched & diamond leaded
+ * mullions, delicate fern-like dendritic rime frost, swagged lace curtains & soft lamp bokeh silhouettes.
  * Includes linear mask texture: R = glass pane transmittance, G = crystalline frost, B = mullions/frame.
  */
 function buildFrostedWindowTextures(
   height: Float32Array,
   roughness: Float32Array,
 ): PBRTextureSet {
-  const size = 512;
+  const size = 1024;
   const invSize = 1 / size;
   const { canvas: albedoCanvas, ctx: albedoCtx } = createCanvas(size, size);
   const { canvas: emissiveCanvas, ctx: emissiveCtx } = createCanvas(size, size);
@@ -1508,17 +1794,36 @@ function buildFrostedWindowTextures(
   const mask = maskImg.data;
 
   const borderW = 0.068;
-  const crossBarW = 0.022;
-  const diamondLeadW = 0.014;
+  const crossBarW = 0.02;
+  const archBarW = 0.013;
+  const diamondLeadW = 0.0115;
   const diamondFreq = 4;
   const frostWorley: WorleySample = { f1: 0, f2: 0, cellId: 0, dx: 0, dy: 0 };
+
+  // Segmental Alpine upper transom arch centered at (0.5, 0.566), radius 0.456
+  const archCy = 0.566;
+  const archRadius = 0.456;
+  const twoPi = Math.PI * 2;
 
   for (let y = 0; y < size; y++) {
     const v = y * invSize;
     const rowOff = y * size;
     const edgeV = v < 1 - v ? v : 1 - v;
     const absVHalf = Math.abs(v - 0.5);
-    const centerBarV = 1 - smoothstep(crossBarW - 0.004, crossBarW + 0.003, absVHalf);
+    const centerBarV = 1 - smoothstep(crossBarW - 0.0035, crossBarW + 0.0025, absVHalf);
+    const archDy = v - archCy;
+    const archDySq = archDy * archDy;
+    const inArchBand = v >= borderW * 0.7 && v <= 0.44;
+
+    // Swagged Alpine lace curtain drape profile along left & right sides (v=0 is top, v=1 is bottom)
+    const curtainNormV = clamp01((v - 0.08) / 0.84);
+    const curtainEdgeDist = 0.255 - 0.115 * Math.sin(curtainNormV * Math.PI);
+    const topValanceWave = 0.145 + Math.sin(v * 20) * 0.006;
+
+    // Interior soft warm lamp & candle bokeh vertical deltas
+    const dvLamp1 = v - 0.36;
+    const dvLamp2 = v - 0.65;
+    const dvLamp3 = v - 0.69;
     const dvGlow = v - 0.52;
     const dvGlowSq = dvGlow * dvGlow;
 
@@ -1526,77 +1831,148 @@ function buildFrostedWindowTextures(
       const u = x * invSize;
       const pIdx = rowOff + x;
 
-      // Outer oak casement frame
+      // Outer chamfered oak casement frame
       const edgeU = u < 1 - u ? u : 1 - u;
       const frameEdge = edgeU < edgeV ? edgeU : edgeV;
-      const outerFrame = 1 - smoothstep(borderW - 0.008, borderW + 0.004, frameEdge);
+      const outerFrame = 1 - smoothstep(borderW - 0.006, borderW + 0.003, frameEdge);
+      const frameBevel = smoothstep(borderW - 0.015, borderW - 0.002, frameEdge) * outerFrame;
 
       // Central structural timber cross mullions
       const absUHalf = Math.abs(u - 0.5);
-      const centerBarU = 1 - smoothstep(crossBarW - 0.004, crossBarW + 0.003, absUHalf);
+      const centerBarU = 1 - smoothstep(crossBarW - 0.0035, crossBarW + 0.0025, absUHalf);
 
-      // Diagonal Victorian leaded glass diamond cames
+      // Graceful curved upper transom arch bar
+      let archDist = 1.0;
+      let archBar = 0;
+      if (inArchBand) {
+        const archDx = u - 0.5;
+        const r = Math.sqrt(archDx * archDx + archDySq);
+        archDist = Math.abs(r - archRadius);
+        archBar = 1 - smoothstep(archBarW * 0.55, archBarW, archDist);
+      }
+
+      // Crisp dark-lead Victorian diamond glass cames + subtle solder joint bosses
       const d1 = Math.abs((((u + v) * diamondFreq) % 1) - 0.5);
       const d2 = Math.abs((((u - v + 4) * diamondFreq) % 1) - 0.5);
-      const diamondDist = ((0.5 - d1 < 0.5 - d2 ? 0.5 - d1 : 0.5 - d2)) / diamondFreq;
-      const leadCame = 1 - smoothstep(diamondLeadW * 0.45, diamondLeadW, diamondDist);
+      const distD1 = (0.5 - d1) / diamondFreq;
+      const distD2 = (0.5 - d2) / diamondFreq;
+      const diamondDist = distD1 < distD2 ? distD1 : distD2;
+      const leadCame = 1 - smoothstep(diamondLeadW * 0.42, diamondLeadW, diamondDist);
+      const solderNode =
+        1 - smoothstep(diamondLeadW * 0.9, diamondLeadW * 1.6, Math.sqrt(distD1 * distD1 + distD2 * distD2));
 
       let mullionMask = outerFrame > centerBarU ? outerFrame : centerBarU;
       if (centerBarV > mullionMask) mullionMask = centerBarV;
+      if (archBar > mullionMask) mullionMask = archBar;
       if (leadCame > mullionMask) mullionMask = leadCame;
       mullionMask = clamp01(mullionMask);
       const paneMask = clamp01(1 - mullionMask);
 
       let frostMask = 0;
       let fernCrystal = 0;
-      let glassH = 0.25;
-      let glassR = 115;
-      let glassG = 92;
-      let glassB = 68;
+      let glassH = 0.24;
+      let glassR = 112;
+      let glassG = 86;
+      let glassB = 60;
       let glow = 0;
-      let paneRough = 0.08;
+      let paneRough = 0.07;
 
       if (paneMask > 0) {
-        // Dendritic crystalline frost creeping inward from frame & along diamond mullions
-        periodicWorleyInto(frostWorley, u, v, 24, 24, 1013, 0.9);
-        const frostFbm = periodicFbm(u, v, 12, 12, 4, 1031);
-        fernCrystal = clamp01(1 - (frostWorley.f2 - frostWorley.f1) * 2.2) * 0.55 + frostFbm * 0.45;
-
-        const edgeProximity = 1 - smoothstep(borderW, borderW + 0.22, frameEdge);
+        const edgeProximity = 1 - smoothstep(borderW, borderW + 0.25, frameEdge);
         const minCenterDist = absUHalf < absVHalf ? absUHalf : absVHalf;
         const mullionProximity =
-          (1 - smoothstep(crossBarW, crossBarW + 0.085, minCenterDist)) * 0.72 +
-          (1 - smoothstep(diamondLeadW, diamondLeadW + 0.045, diamondDist)) * 0.55;
+          (1 - smoothstep(crossBarW, crossBarW + 0.085, minCenterDist)) * 0.68 +
+          (1 - smoothstep(archBarW, archBarW + 0.07, archDist)) * 0.62 +
+          (1 - smoothstep(diamondLeadW, diamondLeadW + 0.045, diamondDist)) * 0.52;
 
-        const frostRaw = clamp01(edgeProximity * 1.15 + mullionProximity * 0.75 + (fernCrystal - 0.48) * 0.85);
-        frostMask = clamp01(smoothstep(0.28, 0.76, frostRaw) * paneMask);
+        // Only compute dendritic frost ferns & Worley crystal facets where frost can grow (fast!)
+        const frostBound = edgeProximity * 1.15 + mullionProximity * 0.72;
+        if (frostBound > 0.08) {
+          const shearA_U = u + (v - 0.5) * 0.58;
+          const shearA_V = v - (u - 0.5) * 0.58;
+          const shearB_U = u - (v - 0.5) * 0.58;
+          const shearB_V = v + (u - 0.5) * 0.58;
 
-        glassH = 0.25 + frostMask * (0.14 + fernCrystal * 0.22);
+          // Dual 60-degree sheared anisotropic crystal fronds + Worley ice facets
+          const frondA = periodicFbm(shearA_U, shearA_V, 12, 72, 2, 1019);
+          const frondB = periodicFbm(shearB_U, shearB_V, 72, 12, 2, 1039);
+          const dendrite = frondA > frondB ? frondA : frondB;
+          const fineBarbs = periodicValueNoise(u, v, 192, 192, 1061);
 
-        const frostR = 216 + fernCrystal * 32;
-        const frostG = 230 + fernCrystal * 22;
+          periodicWorleyInto(frostWorley, u, v, 28, 28, 1013, 0.9);
+          const facetVein = clamp01(1 - (frostWorley.f2 - frostWorley.f1) * 2.5);
+          fernCrystal = clamp01(dendrite * 0.52 + facetVein * 0.34 + fineBarbs * 0.14);
+
+          const frostRaw = clamp01(
+            edgeProximity * 1.12 +
+              mullionProximity * 0.7 +
+              (fernCrystal - 0.44) * 0.94,
+          );
+          frostMask = clamp01(smoothstep(0.28, 0.74, frostRaw) * paneMask);
+        }
+
+        // Subtle warm interior swagged lace curtain silhouettes behind the glass
+        const sideCurtain = 1 - smoothstep(curtainEdgeDist - 0.055, curtainEdgeDist + 0.03, edgeU);
+        const valanceScallop =
+          topValanceWave + Math.abs(Math.sin(u * 8 * Math.PI)) * 0.022;
+        const topValance = 1 - smoothstep(valanceScallop - 0.02, valanceScallop + 0.015, v);
+        const curtainArea = sideCurtain > topValance ? sideCurtain : topValance;
+
+        let laceMask = 0;
+        if (curtainArea > 0.02) {
+          const pleat = Math.sin(u * 56 * Math.PI) * 0.5 + 0.5;
+          const eyelet =
+            (Math.sin(u * 144 * twoPi) * Math.sin(v * 144 * twoPi)) * 0.5 + 0.5;
+          const laceWeave = 0.45 + pleat * 0.35 + eyelet * 0.2;
+          laceMask = curtainArea * laceWeave * 0.65;
+        }
+
+        // Soft warm interior candle/lamp bokeh orbs behind the glass
+        const dLamp1 = Math.sqrt((u - 0.49) * (u - 0.49) + dvLamp1 * dvLamp1);
+        const dLamp2 = Math.sqrt((u - 0.34) * (u - 0.34) + dvLamp2 * dvLamp2);
+        const dLamp3 = Math.sqrt((u - 0.67) * (u - 0.67) + dvLamp3 * dvLamp3);
+        const bokeh =
+          (1 - smoothstep(0.04, 0.17, dLamp1)) * 0.55 +
+          (1 - smoothstep(0.03, 0.12, dLamp2)) * 0.32 +
+          (1 - smoothstep(0.025, 0.11, dLamp3)) * 0.28;
+
+        glassH = 0.24 + frostMask * (0.12 + fernCrystal * 0.26);
+
+        // Warm interior glass base tinted by backlit cream lace & glowing bokeh orbs
+        const baseR = lerp(108, 178, laceMask * 0.6) + bokeh * 62;
+        const baseG = lerp(82, 146, laceMask * 0.6) + bokeh * 44;
+        const baseB = lerp(56, 102, laceMask * 0.6) + bokeh * 18;
+
+        // Crystalline ice-white dendritic frost feathers
+        const frostR = 214 + fernCrystal * 38;
+        const frostG = 228 + fernCrystal * 26;
         const frostB = 246 + fernCrystal * 9;
-        glassR = lerp(115, frostR, frostMask);
-        glassG = lerp(92, frostG, frostMask);
-        glassB = lerp(68, frostB, frostMask);
+        glassR = lerp(baseR, frostR, frostMask);
+        glassG = lerp(baseG, frostG, frostMask);
+        glassB = lerp(baseB, frostB, frostMask);
 
         const duGlow = u - 0.5;
-        const centerGlow = 1 - clamp01(Math.sqrt(duGlow * duGlow + dvGlowSq) * 1.15);
-        glow = paneMask * (0.48 + centerGlow * 0.52) * lerp(1.0, 0.62, frostMask);
-        paneRough = lerp(0.08, 0.72 - fernCrystal * 0.14, frostMask);
+        const centerGlow = 1 - clamp01(Math.sqrt(duGlow * duGlow + dvGlowSq) * 1.12);
+        glow =
+          paneMask *
+          clamp01(0.42 + centerGlow * 0.45 + bokeh * 0.42) *
+          lerp(1.0, 0.68, laceMask) *
+          lerp(1.0, 0.58, frostMask);
+        paneRough = lerp(0.06, 0.72 - fernCrystal * 0.18, frostMask);
       }
 
-      // Only compute oak frame woodGrain where outerFrame is actually active
-      let mullionH = 0.72;
-      let frameR = 30;
-      let frameG = 31;
-      let frameB = 35;
+      // Weathered chamfered oak casement frame vs dark aged lead cames & solder bosses
+      let mullionH = 0.72 + solderNode * 0.08;
+      let frameR = 26 + solderNode * 14;
+      let frameG = 28 + solderNode * 14;
+      let frameB = 33 + solderNode * 16;
       if (mullionMask > 0 && outerFrame > 0.5) {
-        const woodGrain = periodicFbm(u, v, 8, 32, 3, 1051);
-        mullionH = 0.88 + (woodGrain - 0.5) * 0.08;
-        frameR = 46 + woodGrain * 18;
-        frameG = 34 + woodGrain * 14;
-        frameB = 25 + woodGrain * 10;
+        const woodGrain = periodicFbm(u, v, 8, 48, 2, 1051);
+        mullionH = 0.9 - frameBevel * 0.16 + (woodGrain - 0.5) * 0.08;
+        const bevelHi = 1 + frameBevel * 0.15;
+        frameR = (44 + woodGrain * 20) * bevelHi;
+        frameG = (32 + woodGrain * 15) * bevelHi;
+        frameB = (23 + woodGrain * 11) * bevelHi;
       }
 
       height[pIdx] = clamp01(lerp(glassH, mullionH, mullionMask));
@@ -1607,10 +1983,10 @@ function buildFrostedWindowTextures(
       albedo[o + 2] = (clamp(lerp(glassB, frameB, mullionMask), 0, 255) + 0.5) | 0;
       albedo[o + 3] = 255;
 
-      // Warm 2400K glowing interior base emissive map (attenuated by mullions & softly diffused by frost)
+      // Warm 2400K glowing interior base emissive map (with lace curtain & bokeh modulation)
       emissive[o] = (clamp(255 * glow, 0, 255) + 0.5) | 0;
-      emissive[o + 1] = (clamp(176 * glow, 0, 255) + 0.5) | 0;
-      emissive[o + 2] = (clamp(82 * glow, 0, 255) + 0.5) | 0;
+      emissive[o + 1] = (clamp(178 * glow, 0, 255) + 0.5) | 0;
+      emissive[o + 2] = (clamp(84 * glow, 0, 255) + 0.5) | 0;
       emissive[o + 3] = 255;
 
       // Linear data mask: R = glass pane, G = frost density, B = mullions/frame
@@ -1619,8 +1995,12 @@ function buildFrostedWindowTextures(
       mask[o + 2] = (mullionMask * 255 + 0.5) | 0;
       mask[o + 3] = 255;
 
-      // Clear glass is mirror-slick (0.08), frost crystals are rough (0.68), mullions matte (0.52)
-      roughness[pIdx] = clamp(lerp(paneRough, outerFrame > 0.5 ? 0.68 : 0.44, mullionMask), 0.06, 0.88);
+      // Mirror-slick clear glass (0.06), textured frost crystals (0.54..0.72), aged lead (0.38) & oak (0.68)
+      roughness[pIdx] = clamp(
+        lerp(paneRough, outerFrame > 0.5 ? 0.68 : 0.38, mullionMask),
+        0.05,
+        0.88,
+      );
     }
   }
 
@@ -1630,7 +2010,7 @@ function buildFrostedWindowTextures(
 
   return {
     albedo: finalizeTexture(albedoCanvas, true),
-    normal: createSobelNormalTexture(height, size, size, 2.8),
+    normal: createSobelNormalTexture(height, size, size, 4.2),
     roughness: createGrayscaleTexture(roughness, size, size),
     emissive: finalizeTexture(emissiveCanvas, true),
     mask: finalizeTexture(maskCanvas, false),
@@ -1790,7 +2170,8 @@ function buildChalkboardTextures(
 
   // Slightly raise height along bright chalk strokes for subtle tactile relief
   const finalPixels = albedoCtx.getImageData(0, 0, size, size).data;
-  for (let i = 0; i < height.length; i++) {
+  const totalPixels = size * size;
+  for (let i = 0; i < totalPixels; i++) {
     const o = i * 4;
     const lum = (finalPixels[o] * 0.3 + finalPixels[o + 1] * 0.59 + finalPixels[o + 2] * 0.11) / 255;
     if (lum > 0.42) {
@@ -1804,6 +2185,418 @@ function buildChalkboardTextures(
     normal: createSobelNormalTexture(height, size, size, 2.2, THREE.ClampToEdgeWrapping),
     roughness: createGrayscaleTexture(roughness, size, size, THREE.ClampToEdgeWrapping),
   };
+}
+
+/** Oriented 2D box signed distance (< 0 inside box, > 0 outside) in world XZ coordinates. */
+function sdOrientedBox2D(
+  px: number,
+  pz: number,
+  cx: number,
+  cz: number,
+  cosYaw: number,
+  sinYaw: number,
+  halfW: number,
+  halfD: number,
+): number {
+  const dx = px - cx;
+  const dz = pz - cz;
+  const lx = dx * cosYaw - dz * sinYaw;
+  const lz = dx * sinYaw + dz * cosYaw;
+  const qx = Math.abs(lx) - halfW;
+  const qz = Math.abs(lz) - halfD;
+  const ox = qx > 0 ? qx : 0;
+  const oz = qz > 0 ? qz : 0;
+  const inside = qx > qz ? qx : qz;
+  return Math.sqrt(ox * ox + oz * oz) + (inside < 0 ? inside : 0);
+}
+
+/** Squared distance from 2D point (px, pz) to segment (ax, az)-(bx, bz). */
+function distSqToSegment2D(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+): number {
+  const abx = bx - ax;
+  const abz = bz - az;
+  const apx = px - ax;
+  const apz = pz - az;
+  const denom = abx * abx + abz * abz;
+  const t = denom > 1e-6 ? clamp01((apx * abx + apz * abz) / denom) : 0;
+  const dx = px - (ax + abx * t);
+  const dz = pz - (az + abz * t);
+  return dx * dx + dz * dz;
+}
+
+/**
+ * 15. Baked Plaza Warm Bounce GI & Contact Ambient Occlusion Map (512x512 linear DataTexture).
+ * Covers the 60m x 60m town square: x in [-30, 30], z in [-30, 30], u = (x + 30) / 60, v = (z + 30) / 60.
+ *   - RGB: Soft baked warm tungsten & fire-pit bounce radiance across all stalls, tree, braziers & 12 streetlamps.
+ *   - A:   Contact Ambient Occlusion (1.0 = open snow/plaza, 0.28 = deep grounded contact shadow).
+ * Uses straight RGBA DataTexture (flipY = false, NoColorSpace) for lossless alpha-channel precision across WebGPU & WebGL2.
+ */
+function buildPlazaLightAOTexture(): THREE.DataTexture {
+  const size = 512;
+  const data = new Uint8Array(size * size * 4);
+  const invSize = 1 / size;
+
+  interface StallSpec {
+    x: number;
+    z: number;
+    cosY: number;
+    sinY: number;
+    halfW: number;
+    halfD: number;
+    frontX: number;
+    frontZ: number;
+    r: number;
+    g: number;
+    b: number;
+    intensity: number;
+    radius: number;
+  }
+
+  const rawStalls: ReadonlyArray<{
+    x: number;
+    z: number;
+    yaw: number;
+    w: number;
+    d: number;
+    rgb: [number, number, number];
+    intensity: number;
+    radius: number;
+  }> = [
+    // Stall 1 — Glühwein & Hot Cocoa Tavern
+    { x: -11.5, z: -5.5, yaw: Math.atan2(11.5, 5.5), w: 4.4, d: 2.8, rgb: [1.0, 0.6, 0.23], intensity: 0.92, radius: 7.4 },
+    // Stall 2 — Glasbläserei Ornaments
+    { x: -7.5, z: -12.5, yaw: Math.atan2(7.5, 12.5), w: 4.2, d: 2.7, rgb: [1.0, 0.72, 0.36], intensity: 0.86, radius: 7.0 },
+    // Stall 3 — Holzspielzeug & Carousel
+    { x: 7.5, z: -12.5, yaw: Math.atan2(-7.5, 12.5), w: 4.2, d: 2.7, rgb: [1.0, 0.66, 0.29], intensity: 0.86, radius: 7.0 },
+    // Stall 4 — Maroni & Lebkuchen Bakery
+    { x: 11.5, z: -5.5, yaw: Math.atan2(-11.5, 5.5), w: 4.4, d: 2.8, rgb: [1.0, 0.62, 0.25], intensity: 0.9, radius: 7.4 },
+    // Stall 5 — Winterlaternen & Beeswax Candles (extra lush golden glow)
+    { x: -11.0, z: 7.0, yaw: Math.atan2(11.0, -7.0), w: 4.2, d: 2.7, rgb: [1.0, 0.64, 0.24], intensity: 1.08, radius: 8.2 },
+    // Stall 6 — Winterbahn Ticket Kiosk
+    { x: 12.5, z: 13.5, yaw: 0, w: 4.6, d: 2.6, rgb: [1.0, 0.68, 0.31], intensity: 0.88, radius: 7.2 },
+  ];
+
+  const stalls: StallSpec[] = rawStalls.map((s) => {
+    const cosY = Math.cos(s.yaw);
+    const sinY = Math.sin(s.yaw);
+    return {
+      x: s.x,
+      z: s.z,
+      cosY,
+      sinY,
+      halfW: s.w * 0.5,
+      halfD: s.d * 0.5,
+      frontX: s.x + sinY * (s.d * 0.5 + 1.1),
+      frontZ: s.z + cosY * (s.d * 0.5 + 1.1),
+      r: s.rgb[0],
+      g: s.rgb[1],
+      b: s.rgb[2],
+      intensity: s.intensity,
+      radius: s.radius,
+    };
+  });
+
+  // 4 Wrought-iron fire baskets + Stall 4 chestnut brazier (rich fiery orange-amber glow)
+  const fireSources: ReadonlyArray<{ x: number; z: number; radius: number; intensity: number; baseR: number }> = [
+    { x: -6.2, z: -2.6, radius: 6.4, intensity: 1.18, baseR: 0.58 },
+    { x: 6.2, z: -2.6, radius: 6.4, intensity: 1.18, baseR: 0.58 },
+    { x: -5.8, z: 5.4, radius: 6.4, intensity: 1.18, baseR: 0.58 },
+    { x: 6.0, z: 8.2, radius: 6.4, intensity: 1.18, baseR: 0.58 },
+    { x: 8.9, z: -4.2, radius: 5.8, intensity: 1.08, baseR: 0.55 }, // Stall 4 Maroni brazier
+  ];
+
+  // Ring of 12 Victorian streetlamps + 3 Winterbahn station platform canopy lanterns
+  const lampSources: ReadonlyArray<{ x: number; z: number; radius: number; intensity: number; hasPost: boolean }> = [
+    { x: -5.6, z: -5.6, radius: 5.5, intensity: 0.58, hasPost: true },
+    { x: 0.0, z: -7.8, radius: 5.5, intensity: 0.58, hasPost: true },
+    { x: 5.6, z: -5.6, radius: 5.5, intensity: 0.58, hasPost: true },
+    { x: -15.8, z: -9.8, radius: 6.0, intensity: 0.64, hasPost: true },
+    { x: 15.8, z: -9.8, radius: 6.0, intensity: 0.64, hasPost: true },
+    { x: -16.2, z: 1.2, radius: 6.0, intensity: 0.64, hasPost: true },
+    { x: 16.2, z: 1.2, radius: 6.0, intensity: 0.64, hasPost: true },
+    { x: -5.6, z: 8.8, radius: 5.6, intensity: 0.6, hasPost: true },
+    { x: 4.8, z: 12.6, radius: 5.6, intensity: 0.6, hasPost: true },
+    { x: 17.8, z: 13.8, radius: 5.8, intensity: 0.62, hasPost: true },
+    { x: -15.5, z: 12.2, radius: 6.0, intensity: 0.64, hasPost: true },
+    { x: 0.0, z: 14.2, radius: 5.8, intensity: 0.62, hasPost: true },
+    // Winterbahn station canopy overhead pools along x in [7.5, 17.5], z ~ 16.5
+    { x: 9.0, z: 16.4, radius: 5.4, intensity: 0.68, hasPost: false },
+    { x: 12.5, z: 16.4, radius: 5.8, intensity: 0.78, hasPost: false },
+    { x: 16.0, z: 16.4, radius: 5.4, intensity: 0.68, hasPost: false },
+  ];
+
+  // Grounded circular prop clusters (snowmen, firewood piles, pub barrels, signposts, canopy posts, switchbox)
+  const s1Cos = stalls[0].cosY;
+  const s1Sin = stalls[0].sinY;
+  const propAOList: ReadonlyArray<{ x: number; z: number; innerR: number; outerR: number; minAO: number }> = [
+    // Snowmen
+    { x: 3.8, z: -11.2, innerR: 0.42, outerR: 1.15, minAO: 0.42 },
+    { x: -13.8, z: 3.2, innerR: 0.42, outerR: 1.15, minAO: 0.42 },
+    { x: -4.2, z: 12.6, innerR: 0.42, outerR: 1.15, minAO: 0.42 },
+    // Firewood piles
+    { x: -14.6, z: -6.2, innerR: 0.62, outerR: 1.45, minAO: 0.36 },
+    { x: 14.6, z: -6.2, innerR: 0.62, outerR: 1.45, minAO: 0.36 },
+    { x: -14.0, z: 7.6, innerR: 0.62, outerR: 1.45, minAO: 0.36 },
+    { x: 8.2, z: 11.4, innerR: 0.62, outerR: 1.45, minAO: 0.36 },
+    // Signposts & tree switchbox
+    { x: -3.6, z: 5.2, innerR: 0.18, outerR: 0.68, minAO: 0.54 },
+    { x: 4.2, z: -6.4, innerR: 0.18, outerR: 0.68, minAO: 0.54 },
+    { x: 0.0, z: 3.6, innerR: 0.28, outerR: 0.85, minAO: 0.44 },
+    // Station canopy iron posts
+    { x: 8.3, z: 16.95, innerR: 0.16, outerR: 0.62, minAO: 0.48 },
+    { x: 11.0, z: 16.95, innerR: 0.16, outerR: 0.62, minAO: 0.48 },
+    { x: 14.0, z: 16.95, innerR: 0.16, outerR: 0.62, minAO: 0.48 },
+    { x: 16.7, z: 16.95, innerR: 0.16, outerR: 0.62, minAO: 0.48 },
+    // Stall 1 outdoor pub barrels (local [-2.85,1.45], [-2.35,2.75], [2.85,2.45])
+    { x: -11.5 + -2.85 * s1Cos + 1.45 * s1Sin, z: -5.5 - -2.85 * s1Sin + 1.45 * s1Cos, innerR: 0.34, outerR: 0.92, minAO: 0.44 },
+    { x: -11.5 + -2.35 * s1Cos + 2.75 * s1Sin, z: -5.5 - -2.35 * s1Sin + 2.75 * s1Cos, innerR: 0.34, outerR: 0.92, minAO: 0.44 },
+    { x: -11.5 + 2.85 * s1Cos + 2.45 * s1Sin, z: -5.5 - 2.85 * s1Sin + 2.45 * s1Cos, innerR: 0.34, outerR: 0.92, minAO: 0.44 },
+    // North Town Gate Clock Tower foundation
+    { x: 0.0, z: -27.2, innerR: 2.2, outerR: 4.0, minAO: 0.28 },
+  ];
+
+  // Canonical 32-point closed narrow-gauge railway track loop (matches track_spline.json)
+  const trackPts: ReadonlyArray<[number, number]> = [
+    [-4.5, -18.47], [-11.8, -18.5], [-16.7, -18.5], [-20.2, -17.53],
+    [-22.7, -14.95], [-23.6, -11.45], [-23.6, -4.15], [-23.6, 3.12],
+    [-23.6, 10.42], [-22.56, 13.87], [-19.94, 16.35], [-16.43, 17.2],
+    [-11.59, 16.79], [-7.95, 16.57], [-4.33, 16.97], [-0.83, 18.0],
+    [3.99, 18.5], [8.85, 18.5], [12.5, 18.5], [16.15, 18.5],
+    [19.71, 17.92], [22.47, 15.6], [23.6, 10.96], [23.6, 3.66],
+    [23.6, -3.63], [23.6, -10.93], [22.94, -14.48], [19.56, -17.84],
+    [16.01, -18.5], [11.15, -18.5], [5.07, -18.5], [0.27, -17.76],
+  ];
+
+  for (let iz = 0; iz < size; iz++) {
+    const v = (iz + 0.5) * invSize;
+    const wz = v * 60.0 - 30.0;
+    const absZ = Math.abs(wz);
+    const rowOff = iz * size;
+
+    for (let ix = 0; ix < size; ix++) {
+      const u = (ix + 0.5) * invSize;
+      const wx = u * 60.0 - 30.0;
+      const absX = Math.abs(wx);
+
+      let rSum = 0;
+      let gSum = 0;
+      let bSum = 0;
+      let ao = 1.0;
+
+      // 1) Central 14m Hero Christmas Tree (0, 0) — broad golden fairy-light radiance & planter contact AO
+      const treeRSq = wx * wx + wz * wz;
+      if (treeRSq < 196.0) {
+        const treeR = Math.sqrt(treeRSq);
+        // Octagonal planter base (r ~ 3.4m) + soft lower evergreen bough overhang shadow out to r ~ 5.0m
+        const planterAO = lerp(0.28, 1.0, smoothstep(3.15, 4.15, treeR));
+        const canopyAO = lerp(0.76, 1.0, smoothstep(3.4, 5.4, treeR));
+        const treeAO = planterAO < canopyAO ? planterAO : canopyAO;
+        if (treeAO < ao) ao = treeAO;
+
+        // Broad warm 2550K fairy-light halo bathing the central promenade
+        const treeFalloff = 1 - smoothstep(2.4, 13.5, treeR);
+        const treeSmooth = treeFalloff * treeFalloff;
+        const underPlanterAtten = smoothstep(2.6, 3.85, treeR) * 0.55 + 0.45;
+        const treeGlow = treeSmooth * underPlanterAtten * 0.96;
+        rSum += treeGlow * 1.0;
+        gSum += treeGlow * 0.72;
+        bSum += treeGlow * 0.34;
+      }
+
+      // 2) All 6 Market Stalls — directional front warm tungsten pools + crisp oriented-box contact AO
+      for (let i = 0; i < stalls.length; i++) {
+        const st = stalls[i];
+        const dxCenter = wx - st.x;
+        const dzCenter = wz - st.z;
+        const distCenterSq = dxCenter * dxCenter + dzCenter * dzCenter;
+
+        // Fast cull outside light pool radius
+        const maxR = st.radius + 3.0;
+        if (distCenterSq < maxR * maxR) {
+          // Oriented footprint contact AO
+          const boxSdf = sdOrientedBox2D(
+            wx,
+            wz,
+            st.x,
+            st.z,
+            st.cosY,
+            st.sinY,
+            st.halfW,
+            st.halfD,
+          );
+          if (boxSdf < 1.15) {
+            const stAO = lerp(0.28, 1.0, smoothstep(-0.15, 1.1, boxSdf));
+            if (stAO < ao) ao = stAO;
+          }
+
+          // Directional warm light pool radiating outward in front of the stall service counter
+          const dfx = wx - st.frontX;
+          const dfz = wz - st.frontZ;
+          const frontDistSq = dfx * dfx + dfz * dfz;
+          const radSq = st.radius * st.radius;
+          if (frontDistSq < radSq) {
+            const frontDist = Math.sqrt(frontDistSq);
+            const t = 1 - frontDist / st.radius;
+            const falloff = t * t * (3 - 2 * t) * t;
+            // Suppress direct spill behind the closed rear timber wall
+            const localZ = dxCenter * st.sinY + dzCenter * st.cosY;
+            const backWallShadow = smoothstep(-st.halfD - 0.6, 0.3, localZ);
+            const gVal = falloff * st.intensity * (0.18 + backWallShadow * 0.82);
+            rSum += gVal * st.r;
+            gSum += gVal * st.g;
+            bSum += gVal * st.b;
+          }
+
+          // Soft eave ambient halo right around stall perimeter
+          if (distCenterSq < 25.0) {
+            const distC = Math.sqrt(distCenterSq);
+            const eaveT = 1 - distC * 0.2;
+            const eaveGlow = eaveT * eaveT * 0.24 * st.intensity;
+            rSum += eaveGlow * st.r;
+            gSum += eaveGlow * st.g;
+            bSum += eaveGlow * st.b;
+          }
+        }
+      }
+
+      // 3) Winterbahn Station Boarding Platform (x in [7.5, 17.5], z in [15.4, 17.6]) contact AO
+      if (wx > 6.2 && wx < 18.8 && wz > 14.0 && wz < 19.0) {
+        const platSdf = sdOrientedBox2D(wx, wz, 12.5, 16.5, 1.0, 0.0, 5.0, 1.1);
+        if (platSdf < 0.95) {
+          const platAO = lerp(0.32, 1.0, smoothstep(-0.1, 0.92, platSdf));
+          if (platAO < ao) ao = platAO;
+        }
+      }
+
+      // 4) 4 Fire Baskets + Stall 4 Chestnut Brazier — rich fiery 2000K orange-amber pools + base AO
+      for (let i = 0; i < fireSources.length; i++) {
+        const fp = fireSources[i];
+        const dx = wx - fp.x;
+        const dz = wz - fp.z;
+        const dSq = dx * dx + dz * dz;
+        const radSq = fp.radius * fp.radius;
+        if (dSq < radSq) {
+          const d = Math.sqrt(dSq);
+          // Intense fiery inner core + soft broad ember spill
+          const tCore = clamp01(1 - d / (fp.radius * 0.42));
+          const tWide = 1 - d / fp.radius;
+          const fireGlow = (tCore * tCore * 0.65 + tWide * tWide * tWide * 0.62) * fp.intensity;
+          rSum += fireGlow * 1.0;
+          gSum += fireGlow * 0.44;
+          bSum += fireGlow * 0.11;
+
+          // Tight grounded shadow directly beneath iron tripod / ash pan
+          if (d < 1.3) {
+            const baseAO = lerp(0.36, 1.0, smoothstep(fp.baseR * 0.75, 1.25, d));
+            if (baseAO < ao) ao = baseAO;
+          }
+        }
+      }
+
+      // 5) 12 Victorian Streetlamps & Station Canopy Pools + pedestal contact AO
+      for (let i = 0; i < lampSources.length; i++) {
+        const lp = lampSources[i];
+        const dx = wx - lp.x;
+        const dz = wz - lp.z;
+        const dSq = dx * dx + dz * dz;
+        const radSq = lp.radius * lp.radius;
+        if (dSq < radSq) {
+          const d = Math.sqrt(dSq);
+          const t = 1 - d / lp.radius;
+          const lampGlow = t * t * (3 - 2 * t) * lp.intensity;
+          rSum += lampGlow * 1.0;
+          gSum += lampGlow * 0.68;
+          bSum += lampGlow * 0.31;
+
+          if (lp.hasPost && d < 0.98) {
+            const postAO = lerp(0.42, 1.0, smoothstep(0.28, 0.92, d));
+            if (postAO < ao) ao = postAO;
+          }
+        }
+      }
+
+      // 6) Grounded prop clusters (snowmen, firewood piles, barrels, signposts, canopy posts, clock tower)
+      for (let i = 0; i < propAOList.length; i++) {
+        const pr = propAOList[i];
+        const dx = wx - pr.x;
+        const dz = wz - pr.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < pr.outerR * pr.outerR) {
+          const d = Math.sqrt(dSq);
+          const propAO = lerp(pr.minAO, 1.0, smoothstep(pr.innerR, pr.outerR, d));
+          if (propAO < ao) ao = propAO;
+        }
+      }
+
+      // 7) Perimeter Building Foundations (|x| > 26.5 || |z| > 26.5) AO + soft warm facade window spill
+      const edgeDist = absX > absZ ? absX : absZ;
+      if (edgeDist > 21.5) {
+        // Foundation contact shadow along the 24 perimeter townhouse walls
+        const perimAO = lerp(1.0, 0.28, smoothstep(24.4, 26.8, edgeDist));
+        if (perimAO < ao) ao = perimAO;
+
+        // Soft warm townhouse ground-floor window bounce spilling ~4m inward onto snowbanks
+        const facadeSpill = smoothstep(21.8, 25.8, edgeDist) * (1 - smoothstep(26.4, 29.2, edgeDist));
+        if (facadeSpill > 0) {
+          const alongCoord = absX > absZ ? wz : wx;
+          const bayMod = 0.55 + 0.45 * (Math.sin(alongCoord * 0.82) * 0.5 + 0.5);
+          const winBounce = facadeSpill * bayMod * 0.28;
+          rSum += winBounce * 1.0;
+          gSum += winBounce * 0.62;
+          bSum += winBounce * 0.24;
+        }
+      }
+
+      // 8) Narrow-Gauge Track Ballast Ribbon subtle contact grounding (skip interior plaza fast)
+      if (absX > 15.2 || absZ > 15.0) {
+        let minTrackSq = 9.0;
+        for (let i = 0; i < trackPts.length; i++) {
+          const a = trackPts[i];
+          const b = trackPts[(i + 1) % trackPts.length];
+          const dSq = distSqToSegment2D(wx, wz, a[0], a[1], b[0], b[1]);
+          if (dSq < minTrackSq) minTrackSq = dSq;
+        }
+        if (minTrackSq < 2.25) {
+          const td = Math.sqrt(minTrackSq);
+          const ballastAO = lerp(0.76, 1.0, smoothstep(0.42, 1.45, td));
+          ao *= ballastAO;
+        }
+      }
+
+      // Hue-preserving luminance shoulder compression so overlapping warm pools & fire cores
+      // blend seamlessly without clipping Red or shifting 2000K fire-amber toward flat yellow
+      const maxC = rSum > gSum ? (rSum > bSum ? rSum : bSum) : (gSum > bSum ? gSum : bSum);
+      const compress = maxC > 0 ? 1.0 / (1.0 + maxC * 0.62) : 0;
+      const rEnc = clamp01(rSum * compress);
+      const gEnc = clamp01(gSum * compress);
+      const bEnc = clamp01(bSum * compress);
+      const aoFinal = clamp(ao, 0.28, 1.0);
+
+      const o = (rowOff + ix) * 4;
+      data[o] = (rEnc * 255 + 0.5) | 0;
+      data[o + 1] = (gEnc * 255 + 0.5) | 0;
+      data[o + 2] = (bEnc * 255 + 0.5) | 0;
+      data[o + 3] = (aoFinal * 255 + 0.5) | 0;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.flipY = false;
+  tex.anisotropy = DEFAULT_ANISOTROPY;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 /**
@@ -1954,9 +2747,9 @@ function disposeTextureSet(set: PBRTextureSet): void {
  * Synthesizes the complete deterministic Wintermarkt 1898 procedural PBR texture library.
  */
 export function createProceduralTextureLibrary(): ProceduralTextureLibrary {
-  // Reuse one 512x512 scratch Float32Array pair across all builders and drop on return
-  const scratchHeight = new Float32Array(512 * 512);
-  const scratchRoughness = new Float32Array(512 * 512);
+  // Reuse one 1024x1024 scratch Float32Array pair across all builders and drop on return
+  const scratchHeight = new Float32Array(1024 * 1024);
+  const scratchRoughness = new Float32Array(1024 * 1024);
 
   const cobblestone = buildCobblestoneTextures(scratchHeight, scratchRoughness);
   const snow = buildSnowTextures(scratchHeight, scratchRoughness);
@@ -1972,6 +2765,7 @@ export function createProceduralTextureLibrary(): ProceduralTextureLibrary {
   const fabric = buildFabricTextures(scratchHeight, scratchRoughness);
   const frostedWindow = buildFrostedWindowTextures(scratchHeight, scratchRoughness);
   const chalkboard = buildChalkboardTextures(scratchHeight, scratchRoughness);
+  const plazaLightAO = buildPlazaLightAOTexture();
 
   const allSets: readonly PBRTextureSet[] = [
     cobblestone,
@@ -2005,10 +2799,12 @@ export function createProceduralTextureLibrary(): ProceduralTextureLibrary {
     fabric,
     frostedWindow,
     chalkboard,
+    plazaLightAO,
     dispose(): void {
       for (const set of allSets) {
         disposeTextureSet(set);
       }
+      plazaLightAO.dispose();
     },
   };
 }

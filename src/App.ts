@@ -2,22 +2,24 @@ import * as THREE from 'three/webgpu';
 import {
   abs,
   attribute,
+  cameraPosition,
   clamp,
   color,
   dot,
   float,
+  floor,
   fract,
   length,
   max,
   mix,
   mrt,
-  mx_noise_float,
   normalView,
   normalWorld,
   normalize,
   output,
   pass,
   positionLocal,
+  positionView,
   positionWorld,
   pow,
   screenUV,
@@ -87,62 +89,62 @@ const MOOD_PRESETS: Record<TimeMood, MoodPreset> = {
   'blue-hour': {
     label: 'Blue Hour Twilight',
     moodMix: [1, 0, 0],
-    fogColor: new THREE.Color('#192942'),
-    fogDensity: 0.0082,
-    moonColor: new THREE.Color('#a8c7f0'),
-    moonIntensity: 1.38,
-    hemiSky: new THREE.Color('#243c63'),
-    hemiGround: new THREE.Color('#2b1a10'),
-    hemiIntensity: 0.88,
-    envIntensity: 0.78,
-    ambientTint: new THREE.Color('#7ca0d4'),
-    fairyIntensity: 1.85,
-    windowWarmth: 1.25,
-    snowSparkle: 1.18,
+    fogColor: new THREE.Color('#15243c'),
+    fogDensity: 0.008,
+    moonColor: new THREE.Color('#98bdf0'),
+    moonIntensity: 1.48,
+    hemiSky: new THREE.Color('#1f3760'),
+    hemiGround: new THREE.Color('#301a0e'),
+    hemiIntensity: 0.78,
+    envIntensity: 0.84,
+    ambientTint: new THREE.Color('#7aa2dc'),
+    fairyIntensity: 1.95,
+    windowWarmth: 1.32,
+    snowSparkle: 1.24,
     snowCoverage: 0.78,
-    starVisibility: 0.74,
-    bloomStrength: 0.46,
+    starVisibility: 0.78,
+    bloomStrength: 0.52,
     exposure: 1.08,
   },
   'deep-night': {
     label: 'Deep Alpine Night',
     moodMix: [0, 1, 0],
-    fogColor: new THREE.Color('#0a1222'),
-    fogDensity: 0.0098,
-    moonColor: new THREE.Color('#86aae2'),
-    moonIntensity: 0.96,
-    hemiSky: new THREE.Color('#13213b'),
-    hemiGround: new THREE.Color('#24150c'),
-    hemiIntensity: 0.56,
-    envIntensity: 0.56,
-    ambientTint: new THREE.Color('#5a7db8'),
-    fairyIntensity: 2.12,
-    windowWarmth: 1.48,
-    snowSparkle: 1.32,
+    fogColor: new THREE.Color('#091120'),
+    fogDensity: 0.0094,
+    moonColor: new THREE.Color('#84aee8'),
+    moonIntensity: 1.08,
+    hemiSky: new THREE.Color('#101d36'),
+    hemiGround: new THREE.Color('#28150a'),
+    hemiIntensity: 0.48,
+    envIntensity: 0.62,
+    ambientTint: new THREE.Color('#5a80be'),
+    fairyIntensity: 2.22,
+    windowWarmth: 1.54,
+    snowSparkle: 1.36,
     snowCoverage: 0.82,
     starVisibility: 1.0,
-    bloomStrength: 0.55,
-    exposure: 1.04,
+    bloomStrength: 0.58,
+    exposure: 1.05,
   },
   blizzard: {
     label: 'Heavy Alpine Blizzard',
     moodMix: [0, 0, 1],
-    fogColor: new THREE.Color('#223044'),
-    fogDensity: 0.0195,
-    moonColor: new THREE.Color('#96aecb'),
-    moonIntensity: 0.76,
-    hemiSky: new THREE.Color('#2c3c54'),
-    hemiGround: new THREE.Color('#281c14'),
-    hemiIntensity: 0.94,
-    envIntensity: 0.66,
-    ambientTint: new THREE.Color('#879eb8'),
-    fairyIntensity: 1.98,
-    windowWarmth: 1.42,
-    snowSparkle: 0.82,
+    fogColor: new THREE.Color('#1f2d42'),
+    fogDensity: 0.0192,
+    moonColor: new THREE.Color('#90aacb'),
+    moonIntensity: 0.8,
+    hemiSky: new THREE.Color('#27374e'),
+    hemiGround: new THREE.Color('#2b1c12'),
+    hemiIntensity: 0.86,
+    envIntensity: 0.7,
+    ambientTint: new THREE.Color('#869eb9'),
+    fairyIntensity: 2.08,
+    windowWarmth: 1.48,
+    snowSparkle: 0.86,
     snowCoverage: 0.98,
     starVisibility: 0.06,
-    bloomStrength: 0.52,
-    exposure: 1.02,
+    bloomStrength: 0.54,
+    exposure: 1.03,
   },
 };
 
@@ -152,6 +154,7 @@ interface WeatherPreset {
   fogDelta: number;
   snowCoverageBoost: number;
   headlampConeOpacity: number;
+  volumetricConeScale: number;
 }
 
 const WEATHER_PRESETS: Record<WeatherIntensity, WeatherPreset> = {
@@ -160,21 +163,24 @@ const WEATHER_PRESETS: Record<WeatherIntensity, WeatherPreset> = {
     windStrength: 0.16,
     fogDelta: -0.0016,
     snowCoverageBoost: -0.04,
-    headlampConeOpacity: 0.075,
+    headlampConeOpacity: 0.085,
+    volumetricConeScale: 0.62,
   },
   snowfall: {
     label: 'Gentle Snowfall',
     windStrength: 0.42,
     fogDelta: 0.0014,
     snowCoverageBoost: 0.02,
-    headlampConeOpacity: 0.115,
+    headlampConeOpacity: 0.135,
+    volumetricConeScale: 1.0,
   },
   blizzard: {
     label: 'Driving Blizzard',
     windStrength: 1.42,
     fogDelta: 0.0112,
     snowCoverageBoost: 0.14,
-    headlampConeOpacity: 0.175,
+    headlampConeOpacity: 0.195,
+    volumetricConeScale: 1.48,
   },
 };
 
@@ -191,9 +197,9 @@ const TREE_MODES: readonly { id: TreeLightMode; index: number; label: string }[]
 ];
 
 const LANTERN_MODES = [
-  { name: 'Cozy Candle', intensityScale: 1.0, colorHex: 0xffbf5e },
-  { name: 'Radiant Starlight', intensityScale: 1.85, colorHex: 0xffe4a8 },
-  { name: 'Festive Pulse', intensityScale: 1.45, colorHex: 0xffcf78 },
+  { name: 'Cozy Candle', intensityScale: 1.08, colorHex: 0xffae4a },
+  { name: 'Radiant Starlight', intensityScale: 1.9, colorHex: 0xffe2a2 },
+  { name: 'Festive Pulse', intensityScale: 1.5, colorHex: 0xffc264 },
 ] as const;
 
 const ORNAMENT_PALETTES: readonly {
@@ -247,6 +253,7 @@ interface QualityPresetConfig {
   headlampCastShadow: boolean;
   headlampShadowSize: number;
   pointLightBudget: number;
+  particleQualityScale: number;
 }
 
 const QUALITY_PRESETS: Record<QualityPreset, QualityPresetConfig> = {
@@ -262,14 +269,15 @@ const QUALITY_PRESETS: Record<QualityPreset, QualityPresetConfig> = {
     gtaoScale: 0.4,
     gtaoSamples: 6,
     bloomResolutionScale: 0.28,
-    bloomThreshold: 0.92,
-    bloomRadius: 0.5,
+    bloomThreshold: 0.88,
+    bloomRadius: 0.54,
     enableFilmGrain: false,
     moonShadowSize: 1024,
     moonShadowUpdateInterval: 4,
     headlampCastShadow: false,
     headlampShadowSize: 512,
     pointLightBudget: 4,
+    particleQualityScale: 0.65,
   },
   balanced: {
     id: 'balanced',
@@ -283,14 +291,15 @@ const QUALITY_PRESETS: Record<QualityPreset, QualityPresetConfig> = {
     gtaoScale: 0.4,
     gtaoSamples: 6,
     bloomResolutionScale: 0.35,
-    bloomThreshold: 0.9,
-    bloomRadius: 0.55,
+    bloomThreshold: 0.86,
+    bloomRadius: 0.58,
     enableFilmGrain: true,
     moonShadowSize: 1024,
     moonShadowUpdateInterval: 2,
     headlampCastShadow: true,
     headlampShadowSize: 512,
     pointLightBudget: 6,
+    particleQualityScale: 0.9,
   },
   ultra: {
     id: 'ultra',
@@ -304,14 +313,15 @@ const QUALITY_PRESETS: Record<QualityPreset, QualityPresetConfig> = {
     gtaoScale: 0.4,
     gtaoSamples: 6,
     bloomResolutionScale: 0.5,
-    bloomThreshold: 0.9,
-    bloomRadius: 0.55,
+    bloomThreshold: 0.84,
+    bloomRadius: 0.62,
     enableFilmGrain: true,
     moonShadowSize: 2048,
     moonShadowUpdateInterval: 1,
     headlampCastShadow: true,
     headlampShadowSize: 1024,
     pointLightBudget: 8,
+    particleQualityScale: 1.0,
   },
 };
 
@@ -321,6 +331,7 @@ const QUALITY_CYCLE: readonly QualityPreset[] = [
   'ultra',
 ];
 
+const CANONICAL_MOON_DIR = new THREE.Vector3(-0.35, 0.78, -0.52).normalize();
 const MAX_POOLED_POINT_LIGHTS = 8;
 const DRS_SAMPLE_INTERVAL_S = 1.2;
 const DRS_FPS_LOW = 54;
@@ -386,6 +397,24 @@ function smoothstepJS(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function hash21TrigFree(p: THREE.Node<'vec2'>): THREE.Node<'float'> {
+  const p3 = fract(vec3(p.x, p.y, p.x).mul(0.1031));
+  const d = dot(p3, vec3(p3.y, p3.z, p3.x).add(33.33));
+  const p3s = p3.add(d);
+  return fract(p3s.x.add(p3s.y).mul(p3s.z));
+}
+
+function sampleTrigFreeNoise2D(p: THREE.Node<'vec2'>): THREE.Node<'float'> {
+  const i = floor(p);
+  const f = fract(p);
+  const u = f.mul(f).mul(vec2(3.0, 3.0).sub(f.mul(2.0)));
+  const a = hash21TrigFree(i);
+  const b = hash21TrigFree(i.add(vec2(1.0, 0.0)));
+  const c = hash21TrigFree(i.add(vec2(0.0, 1.0)));
+  const d = hash21TrigFree(i.add(vec2(1.0, 1.0)));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
 // ---------------------------------------------------------------------------
 // Wintermarkt 1898 Main Application
 // ---------------------------------------------------------------------------
@@ -423,12 +452,13 @@ export class WintermarktApp {
   private pipelineWithDof = false;
   private dofSupported = true;
   private readonly pipelineDisposables: Array<{ dispose: () => void }> = [];
-  private readonly uBloomStrength = uniform(0.46);
+  private readonly uBloomStrength = uniform(0.52);
   private readonly uDofFocusDistance = uniform(12.5);
   private readonly uDofFocalLength = uniform(8.2);
   private readonly uDofBokehScale = uniform(0.0);
   private readonly uDofBlend = uniform(0.0);
-  private readonly uVignetteStrength = uniform(0.24);
+  private readonly uVignetteStrength = uniform(0.22);
+  private readonly uPhotoModeAmount = uniform(0.0);
   private readonly uGrainTime = uniform(0.0);
 
   // Environment, sky, stars & mountains
@@ -437,15 +467,16 @@ export class WintermarktApp {
   private readonly ownedMaterials: THREE.Material[] = [];
   private readonly uStarCamRight = uniform(new THREE.Vector3(1, 0, 0));
   private readonly uStarCamUp = uniform(new THREE.Vector3(0, 1, 0));
-  private readonly uStarVisibility = uniform(0.74);
+  private readonly uStarVisibility = uniform(0.78);
 
-  // Key, locomotive & unified virtual local light pool
+  // Key, locomotive & unified virtual local light pool + batched volumetric mist cones
   private moonLight!: THREE.DirectionalLight;
   private hemiLight!: THREE.HemisphereLight;
   private headlampSpot!: THREE.SpotLight;
   private headlampTarget!: THREE.Object3D;
   private headlampConeMesh!: THREE.Mesh;
-  private readonly uHeadlampConeOpacity = uniform(0.115);
+  private readonly uHeadlampConeOpacity = uniform(0.135);
+  private readonly uVolumetricMistIntensity = uniform(1.0);
   private fireboxLight!: THREE.PointLight;
 
   private readonly pooledPointLights: THREE.PointLight[] = [];
@@ -483,9 +514,11 @@ export class WintermarktApp {
   private curDofFocalLength = 8.2;
   private curDofBokehScale = 0;
   private curDofBlend = 0;
-  private curVignetteStrength = 0.24;
-  private curBloomStrength = 0.46;
-  private curHeadlampConeOpacity = 0.115;
+  private curVignetteStrength = 0.22;
+  private curPhotoModeAmount = 0;
+  private curBloomStrength = 0.52;
+  private curHeadlampConeOpacity = 0.135;
+  private curVolumetricMistIntensity = 1.0;
 
   // Autofocus & frame telemetry
   private readonly raycaster = new THREE.Raycaster();
@@ -631,8 +664,9 @@ export class WintermarktApp {
     this.assetSourceLabel = this.formatAssetSourceLabel(this.world.source);
     this.locateTreeStarMesh();
 
-    // 8. Setup shadowed key, locomotive, and pooled plaza lighting rig
+    // 8. Setup shadowed key, locomotive, pooled plaza lighting rig & batched volumetric mist cones
     this.setupLightingRig();
+    this.buildVolumetricLightCones();
 
     // 9. Initialize Winterbahn 1898 steam locomotive controller
     this.train = new SteamTrainController(
@@ -649,6 +683,11 @@ export class WintermarktApp {
       cocoaSteamPositions: this.world.cocoaSteamPositions,
       treePosition: this.world.treePosition,
     });
+    if (typeof this.particles.setQualityScale === 'function') {
+      this.particles.setQualityScale(
+        QUALITY_PRESETS[this.qualityPreset].particleQualityScale,
+      );
+    }
     this.scene.add(this.particles.group);
 
     // 11. Initialize spatial 3D Web Audio soundscape
@@ -753,53 +792,338 @@ export class WintermarktApp {
   private buildProceduralEnvironmentHDRI(): void {
     const envScene = new THREE.Scene();
 
-    // Paint an equirectangular winter twilight gradient with subtle warm market horizon glow
-    const w = 256;
-    const h = 128;
+    // Paint a high-resolution 1024x512 equirectangular Alpine winter night environment
+    // (one-time startup synthesis ~15-20ms, zero per-frame GPU cost)
+    const w = 1024;
+    const h = 512;
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d');
 
     if (ctx) {
+      const rng = createSeededRng(18981224);
+
+      const drawWrapped = (cx: number, margin: number, drawAt: (x: number) => void): void => {
+        drawAt(cx);
+        if (cx - margin < 0) drawAt(cx + w);
+        if (cx + margin > w) drawAt(cx - w);
+      };
+
+      // 1. Deep indigo-sapphire zenith -> steel-blue twilight -> snowy mist -> damp cobble nadir
       const skyGrad = ctx.createLinearGradient(0, 0, 0, h);
-      skyGrad.addColorStop(0.0, '#101d34');
-      skyGrad.addColorStop(0.32, '#182942');
-      skyGrad.addColorStop(0.47, '#283d5e');
-      skyGrad.addColorStop(0.54, '#6e472c');
-      skyGrad.addColorStop(0.61, '#3d281b');
-      skyGrad.addColorStop(1.0, '#121826');
+      skyGrad.addColorStop(0.0, '#081124');
+      skyGrad.addColorStop(0.18, '#0e1d3a');
+      skyGrad.addColorStop(0.34, '#182d4d');
+      skyGrad.addColorStop(0.44, '#2a4162');
+      skyGrad.addColorStop(0.49, '#3d5169');
+      skyGrad.addColorStop(0.54, '#6a4326');
+      skyGrad.addColorStop(0.61, '#3d2518');
+      skyGrad.addColorStop(0.68, '#171924');
+      skyGrad.addColorStop(0.84, '#0f121b');
+      skyGrad.addColorStop(1.0, '#090b12');
       ctx.fillStyle = skyGrad;
       ctx.fillRect(0, 0, w, h);
 
-      // Subtle warm golden market glow patches along lower horizon for lively bauble/brass reflections
-      const stallOrbCount = 8;
-      for (let i = 0; i < stallOrbCount; i++) {
-        const cx = ((i + 0.5) / stallOrbCount) * w;
-        const cy = h * 0.54 + Math.sin(i * 1.9) * 4;
-        const r = 22;
-        const orb = ctx.createRadialGradient(cx, cy, 1, cx, cy, r);
-        orb.addColorStop(0, 'rgba(255, 198, 114, 0.85)');
-        orb.addColorStop(0.45, 'rgba(255, 155, 66, 0.38)');
-        orb.addColorStop(1, 'rgba(255, 155, 66, 0)');
-        ctx.fillStyle = orb;
-        ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+      // 2. Delicate moonlit winter cirrus wisps & pinpoint zenith stars in upper sky
+      ctx.save();
+      for (let i = 0; i < 28; i++) {
+        const cx = rng() * w;
+        const cy = h * (0.08 + rng() * 0.28);
+        const rx = 42 + rng() * 95;
+        const ry = 5 + rng() * 14;
+        const alpha = 0.035 + rng() * 0.055;
+        drawWrapped(cx, rx, (x) => {
+          const g = ctx.createRadialGradient(x, cy, 2, x, cy, rx);
+          g.addColorStop(0, `rgba(176, 206, 245, ${alpha.toFixed(3)})`);
+          g.addColorStop(0.6, `rgba(116, 152, 205, ${(alpha * 0.4).toFixed(3)})`);
+          g.addColorStop(1, 'rgba(116, 152, 205, 0)');
+          ctx.save();
+          ctx.translate(x, cy);
+          ctx.scale(1, ry / rx);
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(0, 0, rx, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        });
       }
 
-      // Cool moonlit specular key in upper sky
-      const moonGrad = ctx.createRadialGradient(w * 0.34, h * 0.22, 1, w * 0.34, h * 0.22, 24);
-      moonGrad.addColorStop(0, 'rgba(218, 236, 255, 0.92)');
-      moonGrad.addColorStop(0.4, 'rgba(155, 192, 240, 0.35)');
-      moonGrad.addColorStop(1, 'rgba(155, 192, 240, 0)');
-      ctx.fillStyle = moonGrad;
-      ctx.fillRect(w * 0.34 - 24, h * 0.22 - 24, 48, 48);
+      for (let i = 0; i < 120; i++) {
+        const sx = rng() * w;
+        const sy = h * (0.03 + Math.pow(rng(), 0.8) * 0.36);
+        const sr = 0.7 + rng() * 1.3;
+        const sa = 0.32 + rng() * 0.58;
+        ctx.fillStyle =
+          i % 5 === 0
+            ? `rgba(255, 238, 204, ${sa.toFixed(2)})`
+            : `rgba(218, 234, 255, ${sa.toFixed(2)})`;
+        ctx.fillRect(sx, sy, sr, sr);
+      }
+      ctx.restore();
+
+      // 3. Crisp bright moonlit specular highlight & subtle surrounding halo aligned with moonDirection
+      const moonTheta = Math.acos(THREE.MathUtils.clamp(CANONICAL_MOON_DIR.y, -1, 1));
+      let moonPhi = Math.atan2(CANONICAL_MOON_DIR.z, -CANONICAL_MOON_DIR.x);
+      if (moonPhi < 0) moonPhi += Math.PI * 2;
+      const moonX = (moonPhi / (Math.PI * 2)) * w;
+      const moonY = (moonTheta / Math.PI) * h;
+
+      drawWrapped(moonX, 115, (mx) => {
+        const outerHalo = ctx.createRadialGradient(mx, moonY, 4, mx, moonY, 110);
+        outerHalo.addColorStop(0, 'rgba(235, 246, 255, 0.96)');
+        outerHalo.addColorStop(0.14, 'rgba(196, 224, 255, 0.62)');
+        outerHalo.addColorStop(0.42, 'rgba(130, 174, 235, 0.22)');
+        outerHalo.addColorStop(0.75, 'rgba(92, 134, 198, 0.06)');
+        outerHalo.addColorStop(1, 'rgba(92, 134, 198, 0)');
+        ctx.fillStyle = outerHalo;
+        ctx.fillRect(mx - 110, moonY - 110, 220, 220);
+
+        // Crisp lunar disc core for razor-sharp specular reflections on wet cobbles & baubles
+        ctx.fillStyle = '#f4f9ff';
+        ctx.beginPath();
+        ctx.arc(mx, moonY, 7.5, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      // 4. Crisp 360-degree silhouetted Alpine mountain horizon ring (2 layered glacial ranges)
+      const horizonY = h * 0.495;
+      const paintMountainBand = (
+        baseY: number,
+        amp: number,
+        seed: number,
+        fillHex: string,
+        ridgeHighlightHex: string | null,
+      ): void => {
+        ctx.beginPath();
+        ctx.moveTo(0, baseY + 26);
+        const ridgePts: Array<[number, number]> = [];
+        for (let x = 0; x <= w; x += 2) {
+          const theta = (x / w) * Math.PI * 2;
+          const h1 = 1 - Math.abs(Math.sin(theta * 3.0 + 0.4 + seed));
+          const h2 = 1 - Math.abs(Math.sin(theta * 7.0 - 1.1 + seed * 1.7));
+          const h3 = 1 - Math.abs(Math.cos(theta * 13.0 + 2.3 + seed * 0.6));
+          const h4 = 1 - Math.abs(Math.sin(theta * 23.0 + seed * 2.1));
+          const peak =
+            Math.pow(h1, 1.75) * 0.52 +
+            Math.pow(h2, 1.95) * 0.28 +
+            Math.pow(h3, 2.2) * 0.14 +
+            Math.pow(h4, 2.0) * 0.06;
+          const py = baseY - peak * amp;
+          ctx.lineTo(x, py);
+          ridgePts.push([x, py]);
+        }
+        ctx.lineTo(w, baseY + 26);
+        ctx.closePath();
+        ctx.fillStyle = fillHex;
+        ctx.fill();
+
+        if (ridgeHighlightHex) {
+          ctx.strokeStyle = ridgeHighlightHex;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          for (let i = 0; i < ridgePts.length; i++) {
+            const [rx, ry] = ridgePts[i];
+            if (i === 0) ctx.moveTo(rx, ry + 0.8);
+            else ctx.lineTo(rx, ry + 0.8);
+          }
+          ctx.stroke();
+        }
+      };
+
+      // Far moonlit snow-ridge summit ring
+      paintMountainBand(horizonY - 2, 58, 2.15, '#1c2f4d', 'rgba(164, 198, 238, 0.52)');
+      // Nearer dark Alpine foothill silhouette
+      paintMountainBand(horizonY + 8, 34, 0.5, '#111c30', 'rgba(116, 152, 198, 0.28)');
+
+      // 5. Blazing warm market glow pools along the lower horizon band (y in [0.48, 0.64])
+      const stallDirAngles = [
+        Math.atan2(-5.5, 11.5),
+        Math.atan2(-12.5, 7.5),
+        Math.atan2(-12.5, -7.5),
+        Math.atan2(-5.5, -11.5),
+        Math.atan2(7.0, 11.0),
+        Math.atan2(13.5, -12.5),
+      ];
+      for (let i = 0; i < 14; i++) {
+        const angle =
+          i < stallDirAngles.length
+            ? stallDirAngles[i]
+            : ((i - stallDirAngles.length + 0.5) / 8) * Math.PI * 2;
+        const wrappedAngle = angle < 0 ? angle + Math.PI * 2 : angle;
+        const cx = (wrappedAngle / (Math.PI * 2)) * w;
+        const cy = h * (0.545 + Math.sin(i * 1.7) * 0.025);
+        const rx = i < stallDirAngles.length ? 82 : 58;
+        const ry = i < stallDirAngles.length ? 46 : 34;
+
+        drawWrapped(cx, rx, (px) => {
+          const glow = ctx.createRadialGradient(px, cy, 4, px, cy, rx);
+          glow.addColorStop(0, 'rgba(255, 206, 126, 0.72)');
+          glow.addColorStop(0.38, 'rgba(255, 152, 58, 0.42)');
+          glow.addColorStop(0.72, 'rgba(182, 84, 28, 0.16)');
+          glow.addColorStop(1, 'rgba(182, 84, 28, 0)');
+          ctx.save();
+          ctx.translate(px, cy);
+          ctx.scale(1, ry / rx);
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(0, 0, rx, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        });
+      }
+
+      // 6. Ring of Bavarian chalet gable silhouettes, snow-dusted eaves & crisp golden 2300K-2600K windows
+      const chaletCount = 26;
+      const chaletSpan = w / chaletCount;
+      const gableTopAnchors: Array<{ x: number; y: number }> = [];
+
+      for (let i = 0; i < chaletCount; i++) {
+        const x0 = i * chaletSpan;
+        const cw = chaletSpan * (0.76 + rng() * 0.28);
+        const baseY = h * 0.635;
+        const wallH = 26 + rng() * 26;
+        const gableH = 14 + rng() * 18;
+        const eaveY = baseY - wallH;
+        const peakX = x0 + cw * 0.5;
+        const peakY = eaveY - gableH;
+        gableTopAnchors.push({ x: peakX, y: eaveY + 4 });
+
+        drawWrapped(x0, cw + 12, (bx) => {
+          const px = bx + cw * 0.5;
+          // Timbered dark Bavarian facade silhouette
+          ctx.fillStyle = i % 2 === 0 ? '#151824' : '#1b1822';
+          ctx.beginPath();
+          ctx.moveTo(bx, baseY);
+          ctx.lineTo(bx, eaveY);
+          ctx.lineTo(px, peakY);
+          ctx.lineTo(bx + cw, eaveY);
+          ctx.lineTo(bx + cw, baseY);
+          ctx.closePath();
+          ctx.fill();
+
+          // Moonlit snow cap along pitched chalet roof ridge
+          ctx.strokeStyle = 'rgba(148, 178, 214, 0.48)';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.moveTo(bx - 1, eaveY + 1);
+          ctx.lineTo(px, peakY);
+          ctx.lineTo(bx + cw + 1, eaveY + 1);
+          ctx.stroke();
+
+          // Warm amber glowing storefront awning glow at street level
+          const stallGlow = ctx.createRadialGradient(
+            px,
+            baseY - 6,
+            2,
+            px,
+            baseY - 6,
+            cw * 0.62,
+          );
+          stallGlow.addColorStop(0, 'rgba(255, 192, 98, 0.55)');
+          stallGlow.addColorStop(0.55, 'rgba(255, 134, 42, 0.22)');
+          stallGlow.addColorStop(1, 'rgba(255, 134, 42, 0)');
+          ctx.fillStyle = stallGlow;
+          ctx.fillRect(bx - cw * 0.3, baseY - cw * 0.65, cw * 1.6, cw * 0.9);
+        });
+
+        // 2-4 crisp golden frosted window rectangles (2300K-2600K) per chalet facade
+        const cols = rng() > 0.35 ? 3 : 2;
+        const rows = wallH > 38 ? 2 : 1;
+        for (let row = 0; row < rows; row++) {
+          for (let col = 0; col < cols; col++) {
+            if (rng() < 0.14) continue;
+            const winW = 5.5 + rng() * 3.5;
+            const winH = 7.5 + rng() * 4.5;
+            const wx = x0 + ((col + 0.5) / cols) * cw - winW * 0.5;
+            const wy = eaveY + 6 + row * 15 + rng() * 2;
+            const warmPalette = ['#ffe4a4', '#ffc768', '#ffa844', '#ffd686'];
+            const winColor = warmPalette[Math.floor(rng() * warmPalette.length)];
+
+            drawWrapped(wx, 18, (rx) => {
+              // Soft exterior window bloom halo
+              const wh = ctx.createRadialGradient(
+                rx + winW * 0.5,
+                wy + winH * 0.5,
+                1,
+                rx + winW * 0.5,
+                wy + winH * 0.5,
+                14,
+              );
+              wh.addColorStop(0, 'rgba(255, 210, 128, 0.55)');
+              wh.addColorStop(0.55, 'rgba(255, 152, 54, 0.18)');
+              wh.addColorStop(1, 'rgba(255, 152, 54, 0)');
+              ctx.fillStyle = wh;
+              ctx.fillRect(rx - 12, wy - 10, winW + 24, winH + 22);
+
+              // Crisp bright tungsten frosted window pane + subtle mullion cross
+              ctx.fillStyle = winColor;
+              ctx.fillRect(rx, wy, winW, winH);
+              ctx.fillStyle = 'rgba(42, 24, 14, 0.42)';
+              ctx.fillRect(rx + winW * 0.46, wy, 1, winH);
+              ctx.fillRect(rx, wy + winH * 0.48, winW, 1);
+            });
+          }
+        }
+      }
+
+      // 7. Draped fairy-light bokeh arcs strung along the market roofline band
+      for (let i = 0; i < gableTopAnchors.length; i++) {
+        const a = gableTopAnchors[i];
+        const b = gableTopAnchors[(i + 1) % gableTopAnchors.length];
+        const bX = b.x < a.x ? b.x + w : b.x;
+        const bulbsPerArc = 7;
+        for (let k = 1; k < bulbsPerArc; k++) {
+          const t = k / bulbsPerArc;
+          const sag = Math.sin(t * Math.PI) * 14;
+          const bx = (a.x + (bX - a.x) * t) % w;
+          const by = a.y + (b.y - a.y) * t + sag;
+          drawWrapped(bx, 10, (px) => {
+            const bg = ctx.createRadialGradient(px, by, 0.5, px, by, 6.5);
+            bg.addColorStop(0, 'rgba(255, 246, 214, 0.96)');
+            bg.addColorStop(0.35, 'rgba(255, 196, 98, 0.55)');
+            bg.addColorStop(1, 'rgba(255, 154, 52, 0)');
+            ctx.fillStyle = bg;
+            ctx.beginPath();
+            ctx.arc(px, by, 6.5, 0, Math.PI * 2);
+            ctx.fill();
+          });
+        }
+      }
+
+      // 8. Dark damp cobblestone ground bounce with warm puddle reflection streaks below horizon
+      for (let i = 0; i < 36; i++) {
+        const px = rng() * w;
+        const py = h * (0.645 + rng() * 0.16);
+        const rx = 18 + rng() * 44;
+        const ry = 5 + rng() * 11;
+        const alpha = 0.08 + rng() * 0.12;
+        drawWrapped(px, rx, (gx) => {
+          const pg = ctx.createRadialGradient(gx, py, 2, gx, py, rx);
+          pg.addColorStop(0, `rgba(218, 128, 56, ${alpha.toFixed(3)})`);
+          pg.addColorStop(0.55, `rgba(116, 68, 36, ${(alpha * 0.42).toFixed(3)})`);
+          pg.addColorStop(1, 'rgba(20, 24, 38, 0)');
+          ctx.save();
+          ctx.translate(gx, py);
+          ctx.scale(1, ry / rx);
+          ctx.fillStyle = pg;
+          ctx.beginPath();
+          ctx.arc(0, 0, rx, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        });
+      }
     }
 
     const envTex = new THREE.CanvasTexture(canvas);
     envTex.colorSpace = THREE.SRGBColorSpace;
+    envTex.wrapS = THREE.RepeatWrapping;
+    envTex.wrapT = THREE.ClampToEdgeWrapping;
+    envTex.minFilter = THREE.LinearFilter;
+    envTex.magFilter = THREE.LinearFilter;
     envTex.needsUpdate = true;
 
-    const domeGeo = new THREE.SphereGeometry(32, 24, 16);
+    const domeGeo = new THREE.SphereGeometry(32, 48, 24);
     const domeMat = new THREE.MeshBasicMaterial({
       map: envTex,
       side: THREE.BackSide,
@@ -807,28 +1131,75 @@ export class WintermarktApp {
     const domeMesh = new THREE.Mesh(domeGeo, domeMat);
     envScene.add(domeMesh);
 
-    // Add HDR warm accent lamps inside the PMREM scene so metallic & glass speculars pop cleanly
-    const orbGeo = new THREE.SphereGeometry(1.4, 10, 8);
-    const warmOrbMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(2.2, 1.45, 0.72),
+    // Subtle HDR emissive orbs aligned with plaza stalls, fire baskets, hero tree crown & moon
+    // so wet cobblestones, puddles, steel rails, brushed brass & glass ornaments catch true HDR speculars
+    const stallOrbGeo = new THREE.SphereGeometry(1.55, 10, 8);
+    const smallOrbGeo = new THREE.SphereGeometry(0.9, 8, 6);
+    const starOrbGeo = new THREE.SphereGeometry(1.2, 10, 8);
+    const moonOrbGeo = new THREE.SphereGeometry(1.75, 12, 10);
+
+    const stallTungstenMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(2.75, 1.65, 0.72),
     });
-    for (let i = 0; i < 6; i++) {
-      const angle = (i / 6) * Math.PI * 2 + 0.3;
-      const orb = new THREE.Mesh(orbGeo, warmOrbMat);
-      orb.position.set(Math.cos(angle) * 18, -1.6, Math.sin(angle) * 18);
+    const warmGoldMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(3.1, 2.25, 1.05),
+    });
+    const emberBounceMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(2.5, 1.08, 0.36),
+    });
+    const moonOrbMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(2.5, 3.05, 3.85),
+    });
+
+    const stallEnvAnchors: ReadonlyArray<[number, number, number]> = [
+      [-11.5, -1.2, -5.5],
+      [-7.5, -1.0, -12.5],
+      [7.5, -1.0, -12.5],
+      [11.5, -1.2, -5.5],
+      [-11.0, -0.8, 7.0],
+      [12.5, -0.6, 13.5],
+    ];
+    for (const [sx, sy, sz] of stallEnvAnchors) {
+      const horizLen = Math.hypot(sx, sz) || 1;
+      const orb = new THREE.Mesh(stallOrbGeo, stallTungstenMat);
+      orb.position.set((sx / horizLen) * 19.5, sy, (sz / horizLen) * 19.5);
       envScene.add(orb);
     }
 
-    const moonOrbMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(1.75, 2.05, 2.55),
-    });
-    const moonOrb = new THREE.Mesh(orbGeo, moonOrbMat);
-    moonOrb.position.set(-10, 21, -14);
+    // 4 low fire-basket ember bounce orbs around inner plaza
+    const fireEnvAnchors: ReadonlyArray<[number, number]> = [
+      [-6.2, 1.8],
+      [6.2, 1.8],
+      [-4.8, -6.2],
+      [4.8, -6.2],
+    ];
+    for (const [fx, fz] of fireEnvAnchors) {
+      const horizLen = Math.hypot(fx, fz) || 1;
+      const orb = new THREE.Mesh(smallOrbGeo, emberBounceMat);
+      orb.position.set((fx / horizLen) * 16.5, -3.2, (fz / horizLen) * 16.5);
+      envScene.add(orb);
+    }
+
+    // Hero Christmas Tree golden crown & Bethlehem star HDR specular accents
+    const treeCrownOffsets: ReadonlyArray<[number, number, number]> = [
+      [2.2, 16.5, -2.0],
+      [-6.5, 9.5, 4.5],
+      [6.5, 9.2, -4.8],
+    ];
+    for (const [tx, ty, tz] of treeCrownOffsets) {
+      const orb = new THREE.Mesh(starOrbGeo, warmGoldMat);
+      orb.position.set(tx, ty, tz);
+      envScene.add(orb);
+    }
+
+    // Crisp silver-blue HDR moon specular orb aligned exactly with CANONICAL_MOON_DIR
+    const moonOrb = new THREE.Mesh(moonOrbGeo, moonOrbMat);
+    moonOrb.position.copy(CANONICAL_MOON_DIR).multiplyScalar(26);
     envScene.add(moonOrb);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     try {
-      this.envRenderTarget = pmrem.fromScene(envScene, 0.04);
+      this.envRenderTarget = pmrem.fromScene(envScene, 0.035);
       this.scene.environment = this.envRenderTarget.texture;
       this.scene.environmentIntensity = MOOD_PRESETS[this.mood].envIntensity;
     } catch (err) {
@@ -837,15 +1208,20 @@ export class WintermarktApp {
       pmrem.dispose();
       domeGeo.dispose();
       domeMat.dispose();
-      orbGeo.dispose();
-      warmOrbMat.dispose();
+      stallOrbGeo.dispose();
+      smallOrbGeo.dispose();
+      starOrbGeo.dispose();
+      moonOrbGeo.dispose();
+      stallTungstenMat.dispose();
+      warmGoldMat.dispose();
+      emberBounceMat.dispose();
       moonOrbMat.dispose();
       envTex.dispose();
     }
   }
 
   private buildSkyDome(): void {
-    const geo = new THREE.SphereGeometry(240, 40, 24);
+    const geo = new THREE.SphereGeometry(240, 48, 28);
     const mat = new THREE.MeshBasicNodeMaterial();
     mat.name = 'WintermarktSkyDomeTSL';
     mat.side = THREE.BackSide;
@@ -854,33 +1230,50 @@ export class WintermarktApp {
 
     const dir = normalize(positionLocal);
     const elev = clamp(dir.y, -0.25, 1.0);
-    const horizonT = smoothstep(-0.08, 0.56, elev);
-    const zenithT = smoothstep(0.18, 0.92, elev);
+    const lowHorizonT = smoothstep(-0.06, 0.22, elev);
+    const midSkyT = smoothstep(0.12, 0.56, elev);
+    const zenithT = smoothstep(0.38, 0.94, elev);
 
-    // Blue-Hour Twilight palette
-    const bhHorizon = color('#304a72').rgb;
-    const bhMid = color('#192f54').rgb;
-    const bhZenith = color('#0c1830').rgb;
-    const bhSky = mix(mix(bhHorizon, bhMid, horizonT), bhZenith, zenithT);
+    // Rich 4-stop Blue-Hour Twilight palette (frosty dusk mist -> cobalt -> twilight sapphire -> crisp indigo)
+    const bhHorizon = color('#3a557c').rgb;
+    const bhLower = color('#233c66').rgb;
+    const bhUpper = color('#122346').rgb;
+    const bhZenith = color('#071022').rgb;
+    const bhSky = mix(
+      mix(mix(bhHorizon, bhLower, lowHorizonT), bhUpper, midSkyT),
+      bhZenith,
+      zenithT,
+    );
 
     // Deep Alpine Night palette
-    const dnHorizon = color('#14223a').rgb;
-    const dnMid = color('#0a1326').rgb;
-    const dnZenith = color('#040710').rgb;
-    const dnSky = mix(mix(dnHorizon, dnMid, horizonT), dnZenith, zenithT);
-
-    // Heavy Blizzard overcast sky with swirling storm cloud bands
-    const bzHorizon = color('#34455b').rgb;
-    const bzMid = color('#233248').rgb;
-    const bzZenith = color('#152032').rgb;
-    const cloudSamplePos = vec3(
-      dir.x.mul(3.6).add(this.shaders.uniforms.time.mul(0.055)),
-      dir.y.mul(5.2),
-      dir.z.mul(3.6).add(this.shaders.uniforms.time.mul(0.032)),
+    const dnHorizon = color('#182944').rgb;
+    const dnLower = color('#0e1a33').rgb;
+    const dnUpper = color('#070f21').rgb;
+    const dnZenith = color('#03060f').rgb;
+    const dnSky = mix(
+      mix(mix(dnHorizon, dnLower, lowHorizonT), dnUpper, midSkyT),
+      dnZenith,
+      zenithT,
     );
-    const stormCloud = mx_noise_float(cloudSamplePos).mul(0.5).add(0.5);
-    const bzSky = mix(mix(bzHorizon, bzMid, horizonT), bzZenith, zenithT).mul(
-      float(0.84).add(stormCloud.mul(0.32)),
+
+    // Project view direction onto upper cloud ceiling for perspective-foreshortened clouds (fast trig-free noise!)
+    const cloudProj = vec2(dir.x, dir.z).div(max(elev.add(0.22), float(0.18)));
+    const windDrift = this.shaders.uniforms.windDirection.mul(
+      this.shaders.uniforms.time.mul(0.016),
+    );
+
+    // Heavy Blizzard overcast sky with fast trig-free 2-octave swirling storm deck
+    const stormUV1 = cloudProj.mul(vec2(1.45, 1.45)).sub(windDrift.mul(4.5));
+    const stormUV2 = cloudProj.mul(vec2(3.1, 2.7)).sub(windDrift.mul(7.2)).add(vec2(5.7, 2.3));
+    const stormCloud = sampleTrigFreeNoise2D(stormUV1)
+      .mul(0.65)
+      .add(sampleTrigFreeNoise2D(stormUV2).mul(0.35));
+
+    const bzHorizon = color('#34465d').rgb;
+    const bzMid = color('#203047').rgb;
+    const bzZenith = color('#131e30').rgb;
+    const bzSky = mix(mix(bzHorizon, bzMid, midSkyT), bzZenith, zenithT).mul(
+      float(0.8).add(stormCloud.mul(0.38)),
     );
 
     const moodWeights = this.shaders.uniforms.moodMix;
@@ -889,26 +1282,67 @@ export class WintermarktApp {
       .add(dnSky.mul(moodWeights.y))
       .add(bzSky.mul(moodWeights.z));
 
-    // Cozy warm market-town skyglow wrapping softly along the lowest horizon band
-    const villageBand = float(1.0).sub(smoothstep(-0.04, 0.24, elev));
-    const villageGlowColor = mix(
-      color('#69412b').rgb,
-      color('#4a3122').rgb,
+    // Moon alignment & clear-sky visibility factor
+    const moonDir = normalize(this.shaders.uniforms.moonDirection);
+    const moonDot = max(dot(dir, moonDir), 0.0001);
+    const clearSkyFactor = float(1.0).sub(moodWeights.z.mul(0.88));
+
+    // Subtle high-altitude moonlit winter cirrus wisps (stretched 2-octave trig-free value noise)
+    const cirrusUV1 = cloudProj
+      .mul(vec2(1.9, 0.62))
+      .sub(windDrift.mul(1.25));
+    const cirrusUV2 = cloudProj
+      .mul(vec2(4.4, 1.45))
+      .sub(windDrift.mul(2.1))
+      .add(vec2(11.3, 4.7));
+    const cirrusRaw = sampleTrigFreeNoise2D(cirrusUV1)
+      .mul(0.62)
+      .add(sampleTrigFreeNoise2D(cirrusUV2).mul(0.38));
+    const cirrusStreak = smoothstep(0.56, 0.86, cirrusRaw);
+    const cirrusAltMask = smoothstep(0.06, 0.24, elev).mul(
+      float(1.0).sub(smoothstep(0.68, 0.96, elev).mul(0.52)),
+    );
+    const cirrusMoonLit = float(0.34).add(pow(moonDot, 4.0).mul(0.82));
+    const cirrusColor = mix(color('#6b8ab8').rgb, color('#cfe3ff').rgb, pow(moonDot, 3.0));
+    const cirrusRadiance = cirrusColor
+      .mul(cirrusStreak)
+      .mul(cirrusAltMask)
+      .mul(cirrusMoonLit)
+      .mul(clearSkyFactor)
+      .mul(mix(float(0.24), float(0.14), moodWeights.y));
+
+    // Deeper two-tier warm alpine village valley glow along the lowest horizon edge
+    const lowValleyBand = pow(
+      clamp(float(1.0).sub(smoothstep(-0.04, 0.16, elev)), 0.0001, 1.0),
+      1.65,
+    );
+    const wideValleyBand = float(1.0).sub(smoothstep(-0.02, 0.3, elev));
+    const emberValleyCol = mix(
+      color('#8c4e26').rgb,
+      color('#69391c').rgb,
       moodWeights.y,
     );
-    const withVillageGlow = baseSky.add(villageGlowColor.mul(villageBand).mul(0.52));
+    const softValleyCol = mix(
+      color('#573726').rgb,
+      color('#3d271c').rgb,
+      moodWeights.y,
+    );
+    const villageGlow = emberValleyCol
+      .mul(lowValleyBand)
+      .mul(0.58)
+      .add(softValleyCol.mul(wideValleyBand).mul(0.36));
 
-    // Soft silver-blue moonlight halo & crisp lunar disc (veiled during heavy blizzard)
-    const moonDir = normalize(this.shaders.uniforms.moonDirection);
-    const moonDot = max(dot(dir, moonDir), 0.0);
-    const clearSkyFactor = float(1.0).sub(moodWeights.z.mul(0.88));
-    const moonHalo = pow(moonDot, 16.0).mul(0.24).add(pow(moonDot, 110.0).mul(0.45));
-    const moonDisc = smoothstep(0.9985, 0.9994, moonDot).mul(1.65);
-    const moonRadiance = color('#d2e6ff')
-      .rgb.mul(moonHalo.add(moonDisc))
+    // Crisp silver-blue lunar disc, inner corona & subtle -4C ice-crystal 22-degree moon halo
+    const moonCorona = pow(moonDot, 16.0).mul(0.25).add(pow(moonDot, 115.0).mul(0.52));
+    const iceHaloRing = smoothstep(0.88, 0.928, moonDot)
+      .mul(float(1.0).sub(smoothstep(0.928, 0.962, moonDot)))
+      .mul(0.055);
+    const moonDisc = smoothstep(0.9986, 0.9994, moonDot).mul(1.9);
+    const moonRadiance = mix(color('#b7d5fa').rgb, color('#f0f7ff').rgb, smoothstep(0.985, 0.9992, moonDot))
+      .mul(moonCorona.add(iceHaloRing).add(moonDisc))
       .mul(clearSkyFactor);
 
-    mat.colorNode = withVillageGlow.add(moonRadiance);
+    mat.colorNode = baseSky.add(cirrusRadiance).add(villageGlow).add(moonRadiance);
 
     const skyMesh = new THREE.Mesh(geo, mat);
     skyMesh.name = 'AlpineSkyDome';
@@ -921,7 +1355,7 @@ export class WintermarktApp {
   }
 
   private buildAlpineMountainRing(): void {
-    // Two concentric procedural snow-dusted Alpine ridge rings behind the town rooftops
+    // Two concentric procedural snow-covered glacial Alpine ridge rings behind the town rooftops
     const buildRidgeMesh = (
       name: string,
       innerRadius: number,
@@ -932,48 +1366,55 @@ export class WintermarktApp {
       seedOffset: number,
       radialSegments: number,
     ): THREE.Mesh => {
-      const rings = 5;
-      const ringFractions = [0.0, 0.26, 0.52, 0.78, 1.0];
+      const ringFractions = [0.0, 0.18, 0.36, 0.52, 0.68, 0.84, 1.0];
+      const rings = ringFractions.length;
       const positions: number[] = [];
       const colors: number[] = [];
       const indices: number[] = [];
 
       const ridgeHeight = (theta: number, frac: number): number => {
-        // Ridged multifractal harmonic alpine skyline profile
+        // Sharper ridged multifractal glacial skyline with carved couloir gullies
         const h1 = 1 - Math.abs(Math.sin(theta * 3.0 + 0.4 + seedOffset));
         const h2 = 1 - Math.abs(Math.sin(theta * 7.0 - 1.1 + seedOffset * 1.7));
         const h3 = 1 - Math.abs(Math.cos(theta * 13.0 + 2.3 + seedOffset * 0.6));
-        const h4 = 0.5 + 0.5 * Math.sin(theta * 21.0 + seedOffset * 2.4);
+        const h4 = 1 - Math.abs(Math.sin(theta * 23.0 + seedOffset * 2.4));
 
         const rawPeak =
-          Math.pow(h1, 1.55) * 0.52 +
-          Math.pow(h2, 1.8) * 0.3 +
-          Math.pow(h3, 2.0) * 0.14 +
-          h4 * 0.06;
+          Math.pow(h1, 1.75) * 0.5 +
+          Math.pow(h2, 2.0) * 0.28 +
+          Math.pow(h3, 2.2) * 0.14 +
+          Math.pow(h4, 2.1) * 0.08;
 
-        // Bell profile across cross-section: ground -> foothills -> sharp ridge -> outer slope
+        // Sharp pyramidal Alpine cross-section profile
         const crossProfile =
           frac === 0
             ? 0
-            : frac === 0.26
-              ? 0.42
-              : frac === 0.52
-                ? 1.0
-                : frac === 0.78
-                  ? 0.58
-                  : 0.02;
+            : frac === 0.18
+              ? 0.24
+              : frac === 0.36
+                ? 0.62
+                : frac === 0.52
+                  ? 1.0
+                  : frac === 0.68
+                    ? 0.66
+                    : frac === 0.84
+                      ? 0.3
+                      : 0.02;
 
-        // Add slight angular ridge jitter on inner/mid slopes so faces catch moonlight crisply
+        // Glacial couloir ribs & rocky buttress facets along inner/outer flanks
+        const couloirWave = Math.sin(theta * 17.0 + frac * 11.0 + seedOffset * 1.3);
+        const buttressWave = Math.cos(theta * 11.0 - frac * 7.5 + seedOffset);
         const shoulderJitter =
-          frac === 0.26 || frac === 0.78
-            ? 0.85 + 0.3 * Math.sin(theta * 11.0 + frac * 9.0 + seedOffset)
+          frac > 0 && frac < 1 && frac !== 0.52
+            ? 0.86 + 0.18 * buttressWave + 0.11 * couloirWave
             : 1.0;
 
         return -2.5 + (baseHeight + rawPeak * peakScale) * crossProfile * shoulderJitter;
       };
 
-      const rockColor = new THREE.Color('#1d2738');
-      const snowColor = new THREE.Color('#c8daf0');
+      const rockColor = new THREE.Color('#131d2f');
+      const gullyColor = new THREE.Color('#0c1424');
+      const snowColor = new THREE.Color('#cfe1f8');
       const tempCol = new THREE.Color();
 
       for (let r = 0; r < rings; r++) {
@@ -987,15 +1428,20 @@ export class WintermarktApp {
           const u = s / radialSegments;
           const theta = u * Math.PI * 2;
           const radWobble =
-            Math.sin(theta * 5.0 + seedOffset) * 4.5 +
-            Math.cos(theta * 11.0 - seedOffset) * 2.2;
-          const rad = baseRad + radWobble * (frac > 0 && frac < 1 ? 1 : 0.4);
+            Math.sin(theta * 5.0 + seedOffset) * 5.2 +
+            Math.cos(theta * 11.0 - seedOffset) * 2.6 +
+            Math.sin(theta * 19.0 + seedOffset * 0.8) * 1.3;
+          const rad = baseRad + radWobble * (frac > 0 && frac < 1 ? 1 : 0.38);
           const y = ridgeHeight(theta, frac);
 
           positions.push(Math.cos(theta) * rad, y, Math.sin(theta) * rad);
 
-          const snowFactor = smoothstepJS(baseHeight * 0.45, baseHeight + peakScale * 0.72, y);
-          tempCol.copy(rockColor).lerp(snowColor, snowFactor * 0.88);
+          const snowFactor = smoothstepJS(baseHeight * 0.42, baseHeight + peakScale * 0.66, y);
+          const gullyAccent = 0.5 + 0.5 * Math.sin(theta * 17.0 + frac * 9.0 + seedOffset);
+          tempCol
+            .copy(rockColor)
+            .lerp(gullyColor, gullyAccent * 0.5)
+            .lerp(snowColor, snowFactor * 0.82);
           colors.push(tempCol.r, tempCol.g, tempCol.b);
         }
       }
@@ -1020,27 +1466,53 @@ export class WintermarktApp {
 
       const mat = new THREE.MeshStandardNodeMaterial();
       mat.name = `${name}Material`;
-      mat.roughness = 0.86;
       mat.metalness = 0.02;
       mat.fog = true;
 
       const vCol = vertexColor().rgb;
-      const slopeSnow = smoothstep(0.32, 0.78, normalWorld.y);
-      const heightSnow = smoothstep(10.0, 32.0, positionWorld.y);
+      const nW = normalize(normalWorld);
+      const strataBand = sin(
+        positionWorld.y.mul(0.82).add(positionWorld.x.mul(0.065)).add(positionWorld.z.mul(0.055)),
+      )
+        .mul(0.5)
+        .add(0.5);
+      const gullyDepth = float(1.0).sub(smoothstep(0.28, 0.72, nW.y));
+
+      // Darker slate-blue rock gullies with subtle glacial elevation strata vs crisp high snow ridges
+      const slateRock = mix(color('#0f1829').rgb, color('#1f304a').rgb, strataBand);
+      const baseRock = mix(vCol, slateRock, clamp(gullyDepth.mul(0.75).add(0.2), 0.0, 1.0));
+
+      const slopeSnow = smoothstep(0.38, 0.82, nW.y.add(strataBand.mul(0.08)));
+      const heightSnow = smoothstep(9.0, 34.0, positionWorld.y);
       const snowBlend = clamp(
-        slopeSnow.mul(0.62).add(heightSnow.mul(0.55)).mul(this.shaders.uniforms.snowCoverage),
+        slopeSnow.mul(0.68).add(heightSnow.mul(0.52)).mul(this.shaders.uniforms.snowCoverage),
         0.0,
         1.0,
       );
-      const crispAlpineSnow = color('#d2e3f7').rgb;
-      mat.colorNode = mix(vCol, crispAlpineSnow, snowBlend.mul(0.85));
+      const crispAlpineSnow = color('#d6e7fc').rgb;
+      mat.colorNode = mix(baseRock, crispAlpineSnow, snowBlend.mul(0.88));
+      mat.roughnessNode = mix(float(0.91), float(0.62), snowBlend);
 
-      // Subtle cool moonlit ridge sheen so peaks read crisply against the night sky
+      // Cool silver moon-edge rim lighting + warm faint valley bounce at foothills
       const moonDir = normalize(this.shaders.uniforms.moonDirection);
-      const moonCatch = max(dot(normalWorld, moonDir), 0.0);
-      mat.emissiveNode = this.shaders.uniforms.ambientTint.rgb
+      const moonCatch = max(dot(nW, moonDir), 0.0);
+      const viewDir = normalize(cameraPosition.sub(positionWorld));
+      const fresnelRim = pow(clamp(float(1.0).sub(max(dot(nW, viewDir), 0.0)), 0.0001, 1.0), 2.8);
+      const clearSkyFactor = float(1.0).sub(this.shaders.uniforms.moodMix.z.mul(0.82));
+
+      const ridgeRim = color('#c0dcff')
+        .rgb.mul(fresnelRim)
+        .mul(float(0.32).add(moonCatch.mul(0.68)))
+        .mul(smoothstep(6.0, 26.0, positionWorld.y))
+        .mul(clearSkyFactor)
+        .mul(0.28);
+      const snowSheen = this.shaders.uniforms.ambientTint.rgb
         .mul(snowBlend)
-        .mul(float(0.06).add(moonCatch.mul(0.14)));
+        .mul(float(0.05).add(moonCatch.mul(0.16)));
+      const valleyMask = float(1.0).sub(smoothstep(-1.5, 14.5, positionWorld.y));
+      const valleyBounce = color('#7d4924').rgb.mul(valleyMask).mul(0.15);
+
+      mat.emissiveNode = snowSheen.add(ridgeRim).add(valleyBounce);
 
       const mesh = new THREE.Mesh(geo, mat);
       mesh.name = name;
@@ -1057,20 +1529,20 @@ export class WintermarktApp {
       92,
       108,
       126,
-      10,
-      24,
+      11,
+      25,
       0.5,
-      96,
+      112,
     );
     const outerRidge = buildRidgeMesh(
       'AlpineSummitRing',
       122,
       142,
       166,
-      22,
-      46,
+      23,
+      48,
       2.15,
-      112,
+      136,
     );
 
     this.scene.add(innerRidge, outerRidge);
@@ -1142,7 +1614,7 @@ export class WintermarktApp {
     const vStarFreq = varying(aStarSeed.z, 'vStarFreq');
 
     const d = length(uv().sub(0.5).mul(2.0));
-    const starGlow = pow(clamp(float(1.0).sub(d), 0.0, 1.0), 2.8);
+    const starGlow = pow(clamp(float(1.0).sub(d), 0.0001, 1.0), 2.8);
     const twinkle = sin(this.shaders.uniforms.time.mul(vStarFreq).add(vStarPhase))
       .mul(0.28)
       .add(0.76);
@@ -1215,14 +1687,14 @@ export class WintermarktApp {
     this.hemiLight.name = 'WinterHemisphereLight';
     this.scene.add(this.hemiLight);
 
-    // 3. Moving Locomotive Headlamp SpotLight (warm 2600K) + volumetric cone
+    // 3. Moving Locomotive Headlamp SpotLight (warm 2550K) + refined volumetric cone
     this.headlampSpot = new THREE.SpotLight(
-      0xffd59a,
-      62,
-      38,
-      Math.PI / 5.2,
-      0.54,
-      1.5,
+      0xffce84,
+      68,
+      40,
+      Math.PI / 5.1,
+      0.58,
+      1.48,
     );
     this.headlampSpot.name = 'LocomotiveHeadlampSpot';
     this.headlampSpot.castShadow = initialQuality.headlampCastShadow;
@@ -1231,7 +1703,7 @@ export class WintermarktApp {
       initialQuality.headlampShadowSize,
     );
     this.headlampSpot.shadow.camera.near = 0.45;
-    this.headlampSpot.shadow.camera.far = 38;
+    this.headlampSpot.shadow.camera.far = 40;
     this.headlampSpot.shadow.bias = -0.0006;
     this.headlampSpot.shadow.normalBias = 0.028;
 
@@ -1240,9 +1712,9 @@ export class WintermarktApp {
     this.scene.add(this.headlampSpot, this.headlampTarget);
     this.headlampSpot.target = this.headlampTarget;
 
-    // Subtle additive volumetric headlamp beam cone mesh
-    const coneLen = 13.5;
-    const coneGeo = new THREE.CylinderGeometry(0.14, 2.7, coneLen, 24, 1, true);
+    // Soft additive volumetric headlamp beam cone with true perspective Fresnel & drifting winter mist
+    const coneLen = 14.2;
+    const coneGeo = new THREE.CylinderGeometry(0.14, 2.85, coneLen, 28, 6, true);
     // Orient cylinder along +Z with narrow origin at z = 0 extending to +coneLen
     coneGeo.rotateX(Math.PI * 0.5);
     coneGeo.translate(0, 0, coneLen * 0.5);
@@ -1257,18 +1729,45 @@ export class WintermarktApp {
 
     // uv.y = 1 near headlamp origin, 0 at far cone end after rotation
     const along = clamp(float(1.0).sub(uv().y), 0.0, 1.0);
-    const startSoft = smoothstep(0.0, 0.07, along);
-    const endFade = pow(float(1.0).sub(along), 1.85);
-    // Soft fresnel grazing-edge fade so volumetric cone never shows sharp silhouette edges
-    const viewDir = normalize(vec3(0.0, 0.0, 1.0));
-    const edgeSoft = pow(abs(dot(normalize(normalView), viewDir)), 1.35);
+    const startSoft = smoothstep(0.0, 0.1, along);
+    const endFade = pow(clamp(float(1.0).sub(along), 0.0001, 1.0), 2.05);
+    // Exact perspective view-space Fresnel falloff so silhouette edges dissolve softly at any FOV angle
+    const viewDir = normalize(positionView.negate());
+    const nDotV = abs(dot(normalize(normalView), viewDir));
+    const edgeSoft = pow(clamp(nDotV, 0.0001, 1.0), 2.15);
+    const nearCamFade = smoothstep(0.65, 2.2, length(cameraPosition.sub(positionWorld)));
+
+    // Subtle drifting snow-mist currents illuminated inside the locomotive headlight beam
+    const beamDrift = this.shaders.uniforms.windDirection.mul(
+      this.shaders.uniforms.time.mul(1.15),
+    );
+    const beamWisp = sin(
+      positionWorld.x.mul(1.5).sub(beamDrift.x).add(positionWorld.y.mul(1.2)),
+    )
+      .mul(0.55)
+      .add(
+        sin(
+          positionWorld.z
+            .mul(1.7)
+            .sub(beamDrift.y)
+            .sub(this.shaders.uniforms.time.mul(0.8)),
+        ).mul(0.45),
+      )
+      .mul(0.5)
+      .add(0.5);
+    const mistMod = mix(float(0.82), float(1.22), beamWisp);
+
     const beamAlpha = startSoft
       .mul(endFade)
       .mul(edgeSoft)
+      .mul(nearCamFade)
+      .mul(mistMod)
       .mul(this.uHeadlampConeOpacity);
 
-    coneMat.colorNode = color('#ffd99a').rgb.mul(float(1.35));
-    coneMat.opacityNode = clamp(beamAlpha, 0.0, 0.35);
+    // Warm creamy incandescent brass core transitioning to lush 2500K golden amber
+    const beamTint = mix(color('#ffebc0').rgb, color('#ffbe66').rgb, smoothstep(0.05, 0.72, along));
+    coneMat.colorNode = beamTint.mul(float(1.38));
+    coneMat.opacityNode = clamp(beamAlpha, 0.0, 0.36);
 
     this.headlampConeMesh = new THREE.Mesh(coneGeo, coneMat);
     this.headlampConeMesh.name = 'LocomotiveHeadlampBeamCone';
@@ -1278,8 +1777,8 @@ export class WintermarktApp {
     this.ownedGeometries.push(coneGeo);
     this.ownedMaterials.push(coneMat);
 
-    // 4. Moving Locomotive Firebox PointLight
-    this.fireboxLight = new THREE.PointLight(0xff6b1c, 11, 9.5, 1.75);
+    // 4. Moving Locomotive Firebox PointLight (deep glowing coal hearth)
+    this.fireboxLight = new THREE.PointLight(0xff641a, 12.5, 10.5, 1.7);
     this.fireboxLight.name = 'LocomotiveFireboxLight';
     this.fireboxLight.castShadow = false;
     this.scene.add(this.fireboxLight);
@@ -1299,7 +1798,7 @@ export class WintermarktApp {
       }
     };
 
-    // 5a. Fire pits & chestnut braziers from world.firePitPositions
+    // 5a. Fire pits & chestnut braziers from world.firePitPositions (deep 2100K blazing ember pools)
     this.world.firePitPositions.forEach((pos, idx) => {
       const phase = idx * 1.93 + 0.5;
       this.firePits.push({
@@ -1309,13 +1808,13 @@ export class WintermarktApp {
       });
       addVirtualLight({
         position: new THREE.Vector3(pos.x, pos.y + 0.42, pos.z),
-        baseColor: new THREE.Color(0xff7426),
-        baseIntensity: 13.5,
-        distance: 12.5,
-        decay: 1.65,
+        baseColor: new THREE.Color(0xff6c22),
+        baseIntensity: 15.5,
+        distance: 13.5,
+        decay: 1.6,
         role: 'fire',
         phase,
-        priority: 1.26,
+        priority: 1.3,
         firePitIndex: idx,
         followObject: null,
       });
@@ -1333,38 +1832,38 @@ export class WintermarktApp {
       return false;
     };
 
-    // 5b. Hero Christmas Tree Bethlehem Star PointLight
+    // 5b. Hero Christmas Tree Bethlehem Star PointLight (warm golden starlight crown)
     if (this.world.treeStarLight) {
       const light = this.world.treeStarLight;
       harvestedLights.add(light);
       addVirtualLight({
         position: light.getWorldPosition(new THREE.Vector3()),
-        baseColor: light.color.clone(),
-        baseIntensity: light.intensity,
-        distance: light.distance > 0 ? light.distance : 34,
+        baseColor: new THREE.Color(0xffce72),
+        baseIntensity: Math.max(light.intensity, 36),
+        distance: light.distance > 0 ? light.distance : 36,
         decay: light.decay || 1.45,
         role: 'tree-star',
         phase: 0.4,
-        priority: 1.6,
+        priority: 1.62,
         firePitIndex: -1,
         followObject: null,
       });
       light.parent?.remove(light);
     }
 
-    // 5c. Market stall interior warm tungsten PointLights
+    // 5c. Market stall interior warm 2350K tungsten PointLights
     this.world.stallLights.forEach((light, idx) => {
       if (harvestedLights.has(light)) return;
       harvestedLights.add(light);
       addVirtualLight({
         position: light.getWorldPosition(new THREE.Vector3()),
-        baseColor: light.color.clone(),
-        baseIntensity: light.intensity,
-        distance: light.distance > 0 ? light.distance : 13.5,
-        decay: light.decay || 1.65,
+        baseColor: new THREE.Color(0xff9c42),
+        baseIntensity: Math.max(light.intensity, 17.5),
+        distance: light.distance > 0 ? Math.max(light.distance, 14.5) : 14.5,
+        decay: light.decay || 1.6,
         role: 'stall',
         phase: idx * 1.41 + 0.7,
-        priority: 1.18,
+        priority: 1.2,
         firePitIndex: -1,
         followObject: null,
       });
@@ -1397,13 +1896,13 @@ export class WintermarktApp {
         const isCenter = stall5Idx === 1;
         addVirtualLight({
           position: worldPos,
-          baseColor: light.color.clone(),
-          baseIntensity: light.intensity,
-          distance: light.distance > 0 ? light.distance : 10,
-          decay: light.decay || 1.6,
+          baseColor: new THREE.Color(0xffbe68),
+          baseIntensity: Math.max(light.intensity, 10.5),
+          distance: light.distance > 0 ? Math.max(light.distance, 11) : 11,
+          decay: light.decay || 1.58,
           role: 'stall5',
           phase: stall5Idx * 1.15,
-          priority: isCenter ? 1.16 : 0.92,
+          priority: isCenter ? 1.18 : 0.94,
           firePitIndex: -1,
           followObject: null,
         });
@@ -1414,13 +1913,13 @@ export class WintermarktApp {
       if (lower.includes('station')) {
         addVirtualLight({
           position: worldPos,
-          baseColor: light.color.clone(),
-          baseIntensity: light.intensity,
-          distance: light.distance > 0 ? light.distance : 16,
+          baseColor: new THREE.Color(0xffbe68),
+          baseIntensity: Math.max(light.intensity, 16.5),
+          distance: light.distance > 0 ? Math.max(light.distance, 17) : 17,
           decay: light.decay || 1.5,
           role: 'station',
           phase: 2.3,
-          priority: 1.12,
+          priority: 1.14,
           firePitIndex: -1,
           followObject: null,
         });
@@ -1429,13 +1928,13 @@ export class WintermarktApp {
 
       addVirtualLight({
         position: worldPos,
-        baseColor: light.color.clone(),
-        baseIntensity: light.intensity,
-        distance: light.distance > 0 ? light.distance : 14,
-        decay: light.decay || 1.65,
+        baseColor: new THREE.Color(0xffa648),
+        baseIntensity: Math.max(light.intensity, 13.0),
+        distance: light.distance > 0 ? Math.max(light.distance, 15) : 15,
+        decay: light.decay || 1.6,
         role: 'street',
         phase: streetIdx * 1.73,
-        priority: 0.88,
+        priority: 0.9,
         firePitIndex: -1,
         followObject: null,
       });
@@ -1456,13 +1955,13 @@ export class WintermarktApp {
       if (!isNearFirePit(worldPos)) {
         addVirtualLight({
           position: worldPos,
-          baseColor: light.color.clone(),
-          baseIntensity: light.intensity,
-          distance: light.distance > 0 ? light.distance : 12,
-          decay: light.decay || 1.65,
+          baseColor: new THREE.Color(0xffa648),
+          baseIntensity: Math.max(light.intensity, 12.0),
+          distance: light.distance > 0 ? Math.max(light.distance, 13.5) : 13.5,
+          decay: light.decay || 1.6,
           role: 'street',
           phase: streetIdx++ * 1.73,
-          priority: 0.84,
+          priority: 0.86,
           firePitIndex: -1,
           followObject: null,
         });
@@ -1484,13 +1983,13 @@ export class WintermarktApp {
       }
       addVirtualLight({
         position: socket.getWorldPosition(new THREE.Vector3()),
-        baseColor: refLight ? refLight.color.clone() : new THREE.Color(0xffc368),
-        baseIntensity: refLight ? refLight.intensity : 7,
-        distance: refLight && refLight.distance > 0 ? refLight.distance : 9,
-        decay: refLight ? refLight.decay : 1.6,
+        baseColor: new THREE.Color(0xffb858),
+        baseIntensity: refLight ? Math.max(refLight.intensity, 8.2) : 8.2,
+        distance: refLight && refLight.distance > 0 ? Math.max(refLight.distance, 10) : 10,
+        decay: refLight ? refLight.decay : 1.58,
         role: 'carriage',
         phase: idx * 2.1 + 0.9,
-        priority: 0.92,
+        priority: 0.94,
         firePitIndex: -1,
         followObject: socket,
       });
@@ -1498,7 +1997,7 @@ export class WintermarktApp {
 
     // 6. Mount ONE fixed pool of MAX_POOLED_POINT_LIGHTS (8) hardware PointLights in scene
     for (let i = 0; i < MAX_POOLED_POINT_LIGHTS; i++) {
-      const pl = new THREE.PointLight(0xffb45c, 0, 14, 1.65);
+      const pl = new THREE.PointLight(0xffa84c, 0, 15, 1.6);
       pl.name = `UnifiedPooledPointLight_${i + 1}`;
       pl.castShadow = false;
       this.scene.add(pl);
@@ -1514,6 +2013,329 @@ export class WintermarktApp {
 
     // Apply initial quality preset shadow sizes, update cadence & active pool slot budget
     this.applyQualityHardwareSettings();
+  }
+
+  private buildVolumetricLightCones(): void {
+    interface ConeInstanceSpec {
+      x: number;
+      topY: number;
+      z: number;
+      radius: number;
+      height: number;
+      colorHex: number;
+      baseOpacity: number;
+      phase: number;
+      auraMode: number; // 0 = downward lamp/stall cone, 1 = hero tree / Bethlehem star aura
+    }
+
+    const specs: ConeInstanceSpec[] = [];
+    const seenLampXZ: Array<[number, number]> = [];
+    const streetVpls = this.virtualLights.filter((v) => v.role === 'street');
+
+    const findNearestStreetY = (x: number, z: number): number | null => {
+      let bestDistSq = 1.44; // 1.2m radius
+      let bestY: number | null = null;
+      for (let i = 0; i < streetVpls.length; i++) {
+        const dx = streetVpls[i].position.x - x;
+        const dz = streetVpls[i].position.z - z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestY = streetVpls[i].position.y;
+        }
+      }
+      return bestY;
+    };
+
+    const registerLampCone = (x: number, z: number, explicitY: number | null): void => {
+      for (let i = 0; i < seenLampXZ.length; i++) {
+        const dx = seenLampXZ[i][0] - x;
+        const dz = seenLampXZ[i][1] - z;
+        if (dx * dx + dz * dz < 1.44) return;
+      }
+      seenLampXZ.push([x, z]);
+      const gy = this.world.groundSampler(x, z).height;
+      const globeY =
+        explicitY !== null
+          ? explicitY
+          : this.world.source.market === 'glb'
+            ? Math.max(gy + 3.38, 3.38)
+            : gy + 3.72;
+      const topY = globeY - 0.06;
+      const height = THREE.MathUtils.clamp(topY - gy + 0.16, 2.8, 3.85);
+      const idx = seenLampXZ.length - 1;
+      specs.push({
+        x,
+        topY,
+        z,
+        radius: 1.42,
+        height,
+        colorHex: idx % 2 === 0 ? 0xffb24c : 0xffbe62,
+        baseOpacity: 0.165,
+        phase: idx * 1.37 + 0.4,
+        auraMode: 0,
+      });
+    };
+
+    // 1. All streetlamp globes (covers all 12 GLB streetlamps & all 10 procedural streetlamps)
+    for (const col of this.world.colliders) {
+      if (col.kind === 'cylinder' && col.center && col.id.toLowerCase().includes('streetlamp')) {
+        const lx = col.center.x;
+        const lz = col.center.z;
+        registerLampCone(lx, lz, findNearestStreetY(lx, lz));
+      }
+    }
+    for (const vpl of streetVpls) {
+      registerLampCone(vpl.position.x, vpl.position.z, vpl.position.y);
+    }
+
+    // 2. All 6 market stall fronts (cozy warm awning glow spilling over snow-dusted counters)
+    const stallInteractKinds = new Set([
+      'gluhwein',
+      'ornaments',
+      'toys',
+      'bakery',
+      'lanterns',
+      'station-bell',
+    ]);
+    const stallInteractables = this.world.interactables.filter((it) =>
+      stallInteractKinds.has(it.kind),
+    );
+    const stallVpls = this.virtualLights.filter((v) => v.role === 'stall');
+    stallVpls.forEach((sl, idx) => {
+      let nearestIt: InteractableTarget | null = null;
+      let bestDistSq = 30.25; // 5.5m max search
+      for (const it of stallInteractables) {
+        const dx = it.position.x - sl.position.x;
+        const dz = it.position.z - sl.position.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          nearestIt = it;
+        }
+      }
+      const fx = nearestIt
+        ? THREE.MathUtils.lerp(sl.position.x, nearestIt.position.x, 0.52)
+        : sl.position.x;
+      const fz = nearestIt
+        ? THREE.MathUtils.lerp(sl.position.z, nearestIt.position.z, 0.52)
+        : sl.position.z;
+      const gy = this.world.groundSampler(fx, fz).height;
+      const topY = Math.max(gy + 2.35, sl.position.y + 0.34);
+      const height = Math.max(2.2, topY - gy + 0.14);
+      const isLanternStall = nearestIt?.kind === 'lanterns';
+
+      specs.push({
+        x: fx,
+        topY,
+        z: fz,
+        radius: isLanternStall ? 2.3 : 2.15,
+        height,
+        colorHex: isLanternStall ? 0xffc668 : 0xffa442,
+        baseOpacity: isLanternStall ? 0.145 : 0.115,
+        phase: idx * 1.91 + 2.1,
+        auraMode: 0,
+      });
+    });
+
+    // 3. Winterbahn station canopy warm golden boarding glow
+    const stationVpl = this.virtualLights.find((v) => v.role === 'station');
+    const stX = stationVpl ? stationVpl.position.x : this.world.trackData.stationPosition[0];
+    const stZ = stationVpl
+      ? stationVpl.position.z
+      : this.world.trackData.stationPosition[2] - 2.0;
+    const stGy = this.world.groundSampler(stX, stZ).height;
+    const stTopY = stationVpl ? Math.max(stGy + 2.75, stationVpl.position.y + 0.28) : stGy + 3.15;
+    const stHeight = Math.max(2.6, stTopY - stGy + 0.14);
+
+    specs.push({
+      x: stX,
+      topY: stTopY,
+      z: stZ,
+      radius: 2.75,
+      height: stHeight,
+      colorHex: 0xffbc62,
+      baseOpacity: 0.135,
+      phase: 4.7,
+      auraMode: 0,
+    });
+    for (const sideOffset of [-2.4, 2.4]) {
+      specs.push({
+        x: stX + sideOffset,
+        topY: stTopY - 0.08,
+        z: stZ,
+        radius: 1.95,
+        height: Math.max(2.4, stHeight - 0.08),
+        colorHex: 0xffb254,
+        baseOpacity: 0.085,
+        phase: 5.5 + sideOffset * 0.7,
+        auraMode: 0,
+      });
+    }
+
+    // 4. Tall delicate golden atmospheric aura rising through the 14m Hero Christmas Tree & Bethlehem Star
+    const treePos = this.world.treePosition;
+    const treeStarVpl = this.virtualLights.find((v) => v.role === 'tree-star');
+    const starY = treeStarVpl
+      ? treeStarVpl.position.y
+      : Math.max(treePos.y + 14.3, this.treeStarBaseY);
+
+    specs.push({
+      x: treePos.x,
+      topY: starY + 0.45,
+      z: treePos.z,
+      radius: 4.55,
+      height: Math.max(12.4, starY - treePos.y + 0.25),
+      colorHex: 0xffcf70,
+      baseOpacity: 0.098,
+      phase: 0.85,
+      auraMode: 1,
+    });
+    specs.push({
+      x: treePos.x,
+      topY: starY + 2.15,
+      z: treePos.z,
+      radius: 2.15,
+      height: 4.6,
+      colorHex: 0xffe69c,
+      baseOpacity: 0.135,
+      phase: 2.65,
+      auraMode: 1,
+    });
+
+    if (specs.length === 0) return;
+
+    // Shared open-ended frustum cone geometry: local y = 0 at narrow apex, y = -1 at wide base
+    const geo = new THREE.CylinderGeometry(0.16, 1.0, 1.0, 20, 4, true);
+    geo.translate(0, -0.5, 0);
+
+    const colorArr = new Float32Array(specs.length * 3);
+    const paramArr = new Float32Array(specs.length * 3); // x = baseOpacity, y = phase, z = auraMode
+    const tmpCol = new THREE.Color();
+
+    for (let i = 0; i < specs.length; i++) {
+      const s = specs[i];
+      tmpCol.setHex(s.colorHex);
+      colorArr[i * 3] = tmpCol.r;
+      colorArr[i * 3 + 1] = tmpCol.g;
+      colorArr[i * 3 + 2] = tmpCol.b;
+
+      paramArr[i * 3] = s.baseOpacity;
+      paramArr[i * 3 + 1] = s.phase;
+      paramArr[i * 3 + 2] = s.auraMode;
+    }
+
+    geo.setAttribute('aConeColor', new THREE.InstancedBufferAttribute(colorArr, 3));
+    geo.setAttribute('aConeParam', new THREE.InstancedBufferAttribute(paramArr, 3));
+
+    const mat = new THREE.MeshBasicNodeMaterial();
+    mat.name = 'VolumetricLightConesTSL';
+    mat.transparent = true;
+    mat.depthWrite = false;
+    mat.blending = THREE.AdditiveBlending;
+    mat.side = THREE.FrontSide;
+    mat.fog = false;
+
+    const vConeColor = varying(attribute('aConeColor', 'vec3'), 'vConeColor');
+    const vConeParam = varying(attribute('aConeParam', 'vec3'), 'vConeParam');
+
+    // Perspective-exact Fresnel grazing edge feathering (zero visible silhouette edges!)
+    const viewDir = normalize(positionView.negate());
+    const nDotV = max(dot(normalize(normalView), viewDir), 0.0001);
+    const fresnelSoft = pow(nDotV, 2.05);
+
+    // Vertical envelope: uv.y = 1 at narrow apex, 0 at ground/base skirt (strictly low < high for WGSL/GLSL!)
+    const vY = uv().y;
+    const coneTopSoft = float(1.0).sub(smoothstep(0.85, 1.0, vY));
+    const coneBottomFade = pow(max(smoothstep(0.0, 0.92, vY), 0.0001), 1.45);
+    const downwardProfile = coneTopSoft.mul(coneBottomFade);
+
+    // Hero tree & Bethlehem star rising golden mist bell profile
+    const auraProfile = smoothstep(0.0, 0.34, vY)
+      .mul(float(1.0).sub(smoothstep(0.62, 1.0, vY)))
+      .mul(float(0.75).add(vY.mul(0.45)));
+
+    const verticalProfile = mix(downwardProfile, auraProfile, vConeParam.z);
+
+    // Animated drifting winter-fog wisp interference in world space
+    const t = this.shaders.uniforms.time;
+    const driftXZ = this.shaders.uniforms.windDirection.mul(t.mul(0.85));
+    const wisp1 = sin(
+      positionWorld.x
+        .mul(1.32)
+        .sub(driftXZ.x)
+        .add(positionWorld.y.mul(0.92))
+        .add(vConeParam.y),
+    );
+    const wisp2 = sin(
+      positionWorld.z
+        .mul(1.58)
+        .sub(driftXZ.y.mul(1.15))
+        .sub(positionWorld.y.mul(1.18))
+        .add(t.mul(0.52)),
+    );
+    const wisp3 = sin(
+      positionWorld.x
+        .add(positionWorld.z)
+        .mul(0.82)
+        .add(positionWorld.y.mul(1.75))
+        .sub(t.mul(0.84)),
+    );
+    const wispField = wisp1.mul(0.46).add(wisp2.mul(0.34)).add(wisp3.mul(0.2)).mul(0.5).add(0.5);
+    const mistMod = mix(float(0.74), float(1.24), wispField);
+
+    // Subtle Nordic Ice & Gold shimmer on the Hero Tree atmospheric aura when Mode 2 is active
+    const nordicWeight = smoothstep(1.25, 1.85, this.shaders.uniforms.treeLightMode);
+    const auraTint = mix(
+      vConeColor,
+      mix(vConeColor, color('#9cd6ff').rgb, float(0.45)),
+      nordicWeight.mul(vConeParam.z),
+    );
+    // Slightly creamier warm core near apex transitioning to golden amber mist below
+    const finalColor = mix(auraTint, color('#fff0cb').rgb, smoothstep(0.58, 0.96, vY).mul(0.28)).mul(
+      float(1.28),
+    );
+
+    // Smooth near-camera and far-fog fades
+    const camDist = length(cameraPosition.sub(positionWorld));
+    const nearFade = smoothstep(0.95, 2.85, camDist);
+    const farFade = float(1.0).sub(smoothstep(36.0, 74.0, camDist));
+
+    const finalAlpha = verticalProfile
+      .mul(fresnelSoft)
+      .mul(mistMod)
+      .mul(nearFade)
+      .mul(farFade)
+      .mul(vConeParam.x)
+      .mul(this.uVolumetricMistIntensity);
+
+    mat.colorNode = finalColor;
+    mat.opacityNode = clamp(finalAlpha, 0.0, 0.42);
+
+    const conesMesh = new THREE.InstancedMesh(geo, mat, specs.length);
+    conesMesh.name = 'VolumetricLightCones';
+    conesMesh.castShadow = false;
+    conesMesh.receiveShadow = false;
+    conesMesh.frustumCulled = false;
+    conesMesh.renderOrder = 3;
+
+    const mtx = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+
+    for (let i = 0; i < specs.length; i++) {
+      const s = specs[i];
+      pos.set(s.x, s.topY, s.z);
+      scl.set(s.radius, s.height, s.radius);
+      mtx.compose(pos, quat, scl);
+      conesMesh.setMatrixAt(i, mtx);
+    }
+    conesMesh.instanceMatrix.needsUpdate = true;
+
+    this.scene.add(conesMesh);
+    this.ownedGeometries.push(geo);
+    this.ownedMaterials.push(mat);
   }
 
   // ---------------------------------------------------------------------------
@@ -1570,6 +2392,11 @@ export class WintermarktApp {
       }
       this.headlampSpot.shadow.autoUpdate = true;
       this.headlampSpot.shadow.needsUpdate = true;
+    }
+
+    // Configure GPU snowfall instance budget per QualityPreset
+    if (this.particles && typeof this.particles.setQualityScale === 'function') {
+      this.particles.setQualityScale(cfg.particleQualityScale);
     }
 
     // Configure active pooled PointLight slots once per preset change (never per frame!)
@@ -1730,7 +2557,7 @@ export class WintermarktApp {
         hdrInput = scenePass.getTextureNode('output');
       }
 
-      // Thresholded warm Bloom scaled per QualityPreset
+      // Thresholded warm anamorphic/cinema-lens halation Bloom scaled per QualityPreset
       const bloomPass = bloom(
         hdrInput,
         this.uBloomStrength,
@@ -1738,6 +2565,13 @@ export class WintermarktApp {
         cfg.bloomThreshold,
       );
       bloomPass.setResolutionScale(cfg.bloomResolutionScale);
+      bloomPass.smoothWidth.value = 0.08;
+      // Creamy warm-white inner filament core -> lush golden-amber tungsten outer halation
+      bloomPass.bloomTintColors[0]?.set(1.0, 0.96, 0.88);
+      bloomPass.bloomTintColors[1]?.set(1.0, 0.9, 0.74);
+      bloomPass.bloomTintColors[2]?.set(1.0, 0.8, 0.52);
+      bloomPass.bloomTintColors[3]?.set(0.98, 0.71, 0.43);
+      bloomPass.bloomTintColors[4]?.set(0.96, 0.64, 0.36);
       this.pipelineDisposables.push(bloomPass);
 
       let postHDR: THREE.Node<'vec4'> = hdrInput.add(bloomPass);
@@ -1785,18 +2619,76 @@ export class WintermarktApp {
     inputNode: THREE.Node<'vec4'>,
     enableGrain: boolean,
   ): THREE.Node<'vec4'> {
-    // Subtle optical radial vignette (slightly deeper in Photo Mode)
-    const centered = screenUV.sub(0.5).mul(vec2(1.16, 1.0));
-    const vigDist = length(centered).mul(1.42);
-    const vignette = float(1.0).sub(
-      smoothstep(0.46, 1.32, vigDist).mul(this.uVignetteStrength),
+    // Kodak Vision3 500T single-pass linear HDR night color grading (~0.05ms, pure ALU)
+    const rawRGB = max(inputNode.rgb, vec3(0.0));
+    const lum = dot(rawRGB, vec3(0.2126, 0.7152, 0.0722));
+
+    // 1. Subtle tungsten-stock split-toning: crisp steel-blue shadows vs warm amber-gold mid-highs
+    const shadowZone = float(1.0).sub(smoothstep(0.02, 0.34, lum));
+    const midHighZone = smoothstep(0.18, 0.92, lum).mul(
+      float(1.0).sub(smoothstep(1.35, 3.2, lum).mul(0.55)),
+    );
+    const splitShadow = mix(
+      vec3(1.0, 1.0, 1.0),
+      vec3(0.89, 0.96, 1.12),
+      shadowZone.mul(0.68),
+    );
+    const splitTint = mix(
+      splitShadow,
+      vec3(1.09, 1.01, 0.89),
+      midHighZone.mul(0.62),
+    );
+    const splitRGB = rawRGB.mul(splitTint);
+
+    // 2. Filmic midtone micro-contrast (punchy dark silhouettes + subtle Photo Mode clarity polish)
+    const midBand = smoothstep(0.015, 0.14, lum).mul(
+      float(1.0).sub(smoothstep(0.68, 1.75, lum)),
+    );
+    const contrastSpan = float(0.15).add(this.uPhotoModeAmount.mul(0.05));
+    const contrastScale = mix(
+      float(1.0),
+      clamp(float(0.93).add(smoothstep(0.04, 0.52, lum).mul(contrastSpan)), 0.91, 1.12),
+      midBand,
+    );
+    const microSat = mix(
+      vec3(lum),
+      splitRGB,
+      float(1.0).add(midBand.mul(float(0.06).add(this.uPhotoModeAmount.mul(0.03)))),
+    );
+    const contrastedRGB = microSat.mul(contrastScale);
+
+    // 3. Filmic highlight shoulder: turn intense tungsten cores creamy warm-ivory instead of neon orange
+    const hotFactor = smoothstep(0.95, 2.75, lum);
+    const ivoryCore = vec3(1.0, 0.95, 0.85).mul(lum);
+    const shoulderScale = float(1.0).div(
+      float(1.0).add(max(lum.sub(1.3), float(0.0)).mul(0.18)),
+    );
+    const shoulderRGB = mix(contrastedRGB, ivoryCore, hotFactor.mul(0.36)).mul(
+      mix(float(1.0), shoulderScale, hotFactor),
     );
 
+    // 4. Gentle Prussian-slate twilight toe lift (#0b1526 film base in deepest shadows)
+    const deepShadowMask = float(1.0).sub(smoothstep(0.0, 0.2, lum));
+    const toeLift = vec3(0.0014, 0.0033, 0.0084).mul(deepShadowMask);
+    const gradedRGB = shoulderRGB.add(toeLift);
+
+    // 5. Refined photographic optical vignette (slightly deeper in Photo Mode)
+    const centered = screenUV.sub(0.5).mul(vec2(1.18, 1.0));
+    const r2 = dot(centered, centered);
+    const vigMask = smoothstep(0.14, 0.88, r2);
+    const vignette = float(1.0).sub(vigMask.mul(this.uVignetteStrength));
+    const vigCoolCorner = mix(
+      vec3(1.0, 1.0, 1.0),
+      vec3(0.94, 0.97, 1.03),
+      vigMask.mul(this.uVignetteStrength),
+    );
+    const vignettedRGB = gradedRGB.mul(vignette).mul(vigCoolCorner);
+
     if (!enableGrain) {
-      return vec4(max(inputNode.rgb.mul(vignette), vec3(0.0)), inputNode.a);
+      return vec4(max(vignettedRGB, vec3(0.0)), inputNode.a);
     }
 
-    // Lightweight trig-free fine animated film grain (stronger in shadows, subtle on snow)
+    // 6. Lightweight trig-free fine luma-weighted silver-halide film grain
     const grainSeed = vec3(
       screenUV.x.mul(1280.0),
       screenUV.y.mul(720.0),
@@ -1806,14 +2698,12 @@ export class WintermarktApp {
     const pDot = dot(p3, vec3(p3.y, p3.x, p3.z).add(33.33));
     const grainNoise = fract(p3.x.add(pDot).mul(p3.y.add(p3.z))).sub(0.5);
 
-    const lum = dot(inputNode.rgb, vec3(0.2126, 0.7152, 0.0722));
-    const shadowWeight = mix(float(1.0), float(0.32), smoothstep(0.05, 0.85, lum));
-    const grainOffset = grainNoise.mul(0.015).mul(shadowWeight);
-
-    const finishedRGB = max(
-      inputNode.rgb.mul(vignette).add(grainOffset),
-      vec3(0.0),
+    const grainEnv = smoothstep(0.003, 0.045, lum).mul(
+      mix(float(1.0), float(0.28), smoothstep(0.12, 0.95, lum)),
     );
+    const grainOffset = grainNoise.mul(0.014).mul(grainEnv);
+
+    const finishedRGB = max(vignettedRGB.add(grainOffset), vec3(0.0));
     return vec4(finishedRGB, inputNode.a);
   }
 
@@ -2048,6 +2938,17 @@ export class WintermarktApp {
     this.curHeadlampConeOpacity +=
       (weatherCfg.headlampConeOpacity - this.curHeadlampConeOpacity) * lerpAlpha;
     this.uHeadlampConeOpacity.value = this.curHeadlampConeOpacity;
+
+    const moodMistScale =
+      this.mood === 'blizzard'
+        ? 1.24
+        : this.mood === 'deep-night'
+          ? 1.12
+          : 0.96;
+    const targetMistIntensity = weatherCfg.volumetricConeScale * moodMistScale;
+    this.curVolumetricMistIntensity +=
+      (targetMistIntensity - this.curVolumetricMistIntensity) * lerpAlpha;
+    this.uVolumetricMistIntensity.value = this.curVolumetricMistIntensity;
   }
 
   private syncLocomotiveLightsAndUniforms(dt: number, elapsed: number): void {
@@ -2069,8 +2970,8 @@ export class WintermarktApp {
       0.96 +
       0.03 * Math.sin(elapsed * 7.3) +
       0.015 * Math.sin(elapsed * 23.1);
-    const nightBoost = this.mood === 'deep-night' ? 1.18 : 1.0;
-    this.headlampSpot.intensity = 62 * dynamoPulse * nightBoost;
+    const nightBoost = this.mood === 'deep-night' ? 1.16 : 1.0;
+    this.headlampSpot.intensity = 68 * dynamoPulse * nightBoost;
 
     // Position and aim additive volumetric headlamp cone
     this.headlampConeMesh.position.copy(this.tmpHeadlampPos);
@@ -2088,7 +2989,7 @@ export class WintermarktApp {
       0.84 +
       0.14 * Math.sin(elapsed * 13.7) +
       0.09 * Math.sin(elapsed * 29.4 + 1.1);
-    this.fireboxLight.intensity = 10.5 * fireboxLoad * fireboxFlicker;
+    this.fireboxLight.intensity = 12.5 * fireboxLoad * fireboxFlicker;
 
     // Decay fire-pit stoke boosts smoothly
     for (const pit of this.firePits) {
@@ -2320,8 +3221,8 @@ export class WintermarktApp {
           0.06 * Math.cos(elapsed * 37.1 + vpl.phase);
         const stokeScale = 1.0 + boost * 1.15;
 
-        this.tmpColorA.setHex(0xff7224);
-        this.tmpColorB.setHex(0xffbe54);
+        this.tmpColorA.setHex(0xff6c22);
+        this.tmpColorB.setHex(0xffbe58);
         pl.color.copy(this.tmpColorA).lerp(
           this.tmpColorB,
           THREE.MathUtils.clamp((flameFlicker - 0.72) * 1.1 + boost * 0.5, 0, 1),
@@ -2427,11 +3328,17 @@ export class WintermarktApp {
     const photo = this.hudState.photoMode;
     const alpha = 1 - Math.exp(-7.5 * dt);
 
-    // Smoothly deepen optical vignette while in Photo Mode
-    const targetVig = photo.enabled ? 0.35 : 0.24;
+    // Smoothly deepen optical vignette & subtle optical clarity polish while in Photo Mode
+    const targetVig = photo.enabled ? 0.36 : 0.22;
     if (Math.abs(targetVig - this.curVignetteStrength) > 0.0005) {
       this.curVignetteStrength += (targetVig - this.curVignetteStrength) * alpha;
       this.uVignetteStrength.value = this.curVignetteStrength;
+    }
+
+    const targetPhotoAmt = photo.enabled ? 1.0 : 0.0;
+    if (Math.abs(targetPhotoAmt - this.curPhotoModeAmount) > 0.0005) {
+      this.curPhotoModeAmount += (targetPhotoAmt - this.curPhotoModeAmount) * alpha;
+      this.uPhotoModeAmount.value = this.curPhotoModeAmount;
     }
 
     // NEVER raycast or evaluate DoF uniforms outside Photo Mode or at f/11!
