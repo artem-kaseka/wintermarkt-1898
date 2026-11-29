@@ -1,4 +1,19 @@
 import * as THREE from 'three/webgpu';
+import {
+  cameraPosition,
+  color,
+  dot,
+  float,
+  max,
+  mix,
+  normalWorld,
+  normalize,
+  positionWorld,
+  pow,
+  vec3,
+  vertexColor,
+} from 'three/tsl';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type {
   GroundSample,
   InteractableKind,
@@ -10,6 +25,467 @@ import type {
   TrainSockets,
   TSLShaderBundle,
 } from '../types/MarketTypes';
+
+// ---------------------------------------------------------------------------
+// Shared Static Material Batching & Vertex-Color TSL Helpers
+// ---------------------------------------------------------------------------
+
+export interface StaticBatchOptions {
+  /** Exact object roots whose entire subtrees must stay untouched (animated pivots, PlazaGround, etc.). */
+  excludeRoots?: Iterable<THREE.Object3D>;
+  /** Predicate returning true if an object (and its descendants) must be excluded from batching. */
+  shouldExcludeSubtree?: (obj: THREE.Object3D) => boolean;
+  /** Objects whose transform nodes must not be removed (e.g., interactable/socket anchors). */
+  preserveNodes?: Iterable<THREE.Object3D>;
+  /** Prefix for created batched mesh names. Default: 'Batched'. */
+  namePrefix?: string;
+  /** Freeze static transforms (`matrixAutoUpdate = false`) on batched and static singleton meshes. Default: true. */
+  freezeStaticTransforms?: boolean;
+  /** Minimum group size required to merge. Default: 2. */
+  minGroupSize?: number;
+}
+
+export interface StaticBatchStats {
+  sourceMeshesMerged: number;
+  batchedMeshesCreated: number;
+  groupsFailed: number;
+}
+
+function sanitizeBatchName(name: string): string {
+  const cleaned = name.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
+  return cleaned.length > 0 ? cleaned : 'Material';
+}
+
+function copyNormalizedFloatAttribute(
+  attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+  targetItemSize: number,
+  fillW = 0,
+): THREE.BufferAttribute {
+  const count = attr.count;
+  const out = new Float32Array(count * targetItemSize);
+  const srcSize = attr.itemSize;
+  for (let i = 0; i < count; i++) {
+    const base = i * targetItemSize;
+    const x = attr.getX(i);
+    out[base] = Number.isFinite(x) ? x : 0;
+    if (targetItemSize > 1) {
+      const y = srcSize > 1 ? attr.getY(i) : 0;
+      out[base + 1] = Number.isFinite(y) ? y : 0;
+    }
+    if (targetItemSize > 2) {
+      const z = srcSize > 2 ? attr.getZ(i) : 0;
+      out[base + 2] = Number.isFinite(z) ? z : 0;
+    }
+    if (targetItemSize > 3) {
+      const w = srcSize > 3 ? attr.getW(i) : fillW;
+      out[base + 3] = Number.isFinite(w) ? w : fillW;
+    }
+  }
+  return new THREE.BufferAttribute(out, targetItemSize, false);
+}
+
+function flipNonIndexedTriangleWinding(geo: THREE.BufferGeometry): void {
+  const pos = geo.getAttribute('position');
+  if (!pos || pos.count < 3) return;
+  const count = pos.count - (pos.count % 3);
+  for (const attr of Object.values(geo.attributes)) {
+    const arr = attr.array as Float32Array;
+    const stride = attr.itemSize;
+    for (let i = 0; i < count; i += 3) {
+      const b = (i + 1) * stride;
+      const c = (i + 2) * stride;
+      for (let k = 0; k < stride; k++) {
+        const tmp = arr[b + k];
+        arr[b + k] = arr[c + k];
+        arr[c + k] = tmp;
+      }
+    }
+    attr.needsUpdate = true;
+  }
+}
+
+function normalizeGeometryForMerge(
+  srcGeo: THREE.BufferGeometry,
+  relMatrix: THREE.Matrix4,
+  keepUv: boolean,
+  keepUv1: boolean,
+  keepColor: boolean,
+): THREE.BufferGeometry | null {
+  const srcPos = srcGeo.getAttribute('position');
+  if (!srcPos || srcPos.count === 0) return null;
+
+  const nonIndexed = srcGeo.index ? srcGeo.toNonIndexed() : srcGeo.clone();
+  try {
+    const posAttr = nonIndexed.getAttribute('position');
+    if (!posAttr || posAttr.count === 0) {
+      nonIndexed.dispose();
+      return null;
+    }
+
+    const hadNormal = Boolean(nonIndexed.getAttribute('normal'));
+    const clean = new THREE.BufferGeometry();
+    clean.setAttribute('position', copyNormalizedFloatAttribute(posAttr, 3));
+
+    if (hadNormal) {
+      const normAttr = nonIndexed.getAttribute('normal');
+      clean.setAttribute('normal', copyNormalizedFloatAttribute(normAttr, 3));
+    }
+    if (keepUv) {
+      const uvAttr = nonIndexed.getAttribute('uv');
+      if (uvAttr) {
+        clean.setAttribute('uv', copyNormalizedFloatAttribute(uvAttr, 2));
+      } else {
+        clean.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(posAttr.count * 2), 2));
+      }
+    }
+    if (keepUv1) {
+      const uv1Attr = nonIndexed.getAttribute('uv1');
+      if (uv1Attr) {
+        clean.setAttribute('uv1', copyNormalizedFloatAttribute(uv1Attr, 2));
+      } else {
+        clean.setAttribute('uv1', new THREE.BufferAttribute(new Float32Array(posAttr.count * 2), 2));
+      }
+    }
+    if (keepColor) {
+      const colAttr = nonIndexed.getAttribute('color');
+      if (colAttr) {
+        clean.setAttribute('color', copyNormalizedFloatAttribute(colAttr, 3));
+      } else {
+        const fallback = new Float32Array(posAttr.count * 3);
+        fallback.fill(1);
+        clean.setAttribute('color', new THREE.BufferAttribute(fallback, 3));
+      }
+    }
+
+    nonIndexed.dispose();
+
+    // Bake transform into vertex positions & normals
+    clean.applyMatrix4(relMatrix);
+
+    // Preserve outward triangle winding if mirrored scale has negative determinant
+    if (relMatrix.determinant() < 0) {
+      flipNonIndexedTriangleWinding(clean);
+    }
+
+    if (!hadNormal) {
+      clean.computeVertexNormals();
+    }
+
+    // Sanitize normals against degenerate zero-length / NaN vectors
+    const finalNorm = clean.getAttribute('normal') as THREE.BufferAttribute | undefined;
+    if (finalNorm) {
+      const arr = finalNorm.array as Float32Array;
+      for (let i = 0; i < arr.length; i += 3) {
+        const nx = arr[i];
+        const ny = arr[i + 1];
+        const nz = arr[i + 2];
+        const lenSq = nx * nx + ny * ny + nz * nz;
+        if (!Number.isFinite(lenSq) || lenSq < 1e-10) {
+          arr[i] = 0;
+          arr[i + 1] = 1;
+          arr[i + 2] = 0;
+        }
+      }
+    }
+
+    return clean;
+  } catch {
+    nonIndexed.dispose();
+    return null;
+  }
+}
+
+function isIdentityMatrix4(m: THREE.Matrix4): boolean {
+  const e = m.elements;
+  return (
+    Math.abs(e[0] - 1) < 1e-6 &&
+    Math.abs(e[5] - 1) < 1e-6 &&
+    Math.abs(e[10] - 1) < 1e-6 &&
+    Math.abs(e[15] - 1) < 1e-6 &&
+    Math.abs(e[1]) < 1e-6 &&
+    Math.abs(e[2]) < 1e-6 &&
+    Math.abs(e[3]) < 1e-6 &&
+    Math.abs(e[4]) < 1e-6 &&
+    Math.abs(e[6]) < 1e-6 &&
+    Math.abs(e[7]) < 1e-6 &&
+    Math.abs(e[8]) < 1e-6 &&
+    Math.abs(e[9]) < 1e-6 &&
+    Math.abs(e[11]) < 1e-6 &&
+    Math.abs(e[12]) < 1e-6 &&
+    Math.abs(e[13]) < 1e-6 &&
+    Math.abs(e[14]) < 1e-6
+  );
+}
+
+/**
+ * Stamps a uniform linear RGB `color` attribute onto a geometry (cloning if requested)
+ * so untextured solid-color meshes can share a single vertex-colored material batch.
+ */
+export function stampUniformVertexColor(
+  geo: THREE.BufferGeometry,
+  linearColor: THREE.Color,
+  cloneFirst = true,
+): THREE.BufferGeometry {
+  const target = cloneFirst ? geo.clone() : geo;
+  const pos = target.getAttribute('position');
+  if (!pos) return target;
+  const count = pos.count;
+  const colors = new Float32Array(count * 3);
+  const r = linearColor.r;
+  const g = linearColor.g;
+  const b = linearColor.b;
+  for (let i = 0; i < count; i++) {
+    colors[i * 3] = r;
+    colors[i * 3 + 1] = g;
+    colors[i * 3 + 2] = b;
+  }
+  target.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return target;
+}
+
+/**
+ * Creates a vertex-colored blown-glass bauble TSL NodeMaterial matching
+ * TSLShaders.createBaubleMaterial so multi-color static tree baubles draw in 1 call.
+ */
+export function createVertexColorBaubleMaterial(
+  shaders: TSLShaderBundle,
+  roughness = 0.1,
+): THREE.MeshPhysicalNodeMaterial {
+  const mat = new THREE.MeshPhysicalNodeMaterial();
+  mat.name = 'WintermarktTreeBaublesBatched';
+  mat.ior = 1.52;
+  mat.clearcoat = 1.0;
+  mat.clearcoatRoughness = 0.035;
+  mat.metalness = 0.38;
+  mat.roughness = clamp(roughness, 0.02, 0.65);
+  mat.side = THREE.DoubleSide;
+
+  const vCol = vertexColor().rgb;
+  const viewDir = normalize(cameraPosition.sub(positionWorld));
+  const fresnel = pow(float(1.0).sub(max(dot(normalWorld, viewDir), 0.0)), 3.2);
+
+  mat.colorNode = mix(
+    vCol,
+    vCol.mul(1.38).add(vec3(0.08, 0.06, 0.04)),
+    fresnel.mul(0.45),
+  );
+
+  const warmCatch = color('#ffd896')
+    .rgb.mul(fresnel)
+    .mul(0.14)
+    .mul(shaders.uniforms.fairyIntensity)
+    .mul(0.5);
+  const moonCatch = shaders.uniforms.ambientTint.rgb.mul(fresnel).mul(0.08);
+  mat.emissiveNode = warmCatch.add(moonCatch);
+
+  return mat;
+}
+
+/**
+ * Safely merges static, visible, non-skinned, non-instanced THREE.Mesh primitives inside `root`
+ * sharing `(material.uuid, castShadow, receiveShadow, hasUv, hasUv1, hasColor)` into single
+ * local-space `Batched_<MaterialName>` meshes while leaving all excluded/interactive nodes
+ * and any failing groups 100% intact.
+ */
+export function batchStaticMeshes(
+  root: THREE.Object3D,
+  options: StaticBatchOptions = {},
+): StaticBatchStats {
+  const excludeRoots = new Set<THREE.Object3D>(options.excludeRoots ?? []);
+  const preserveNodes = new Set<THREE.Object3D>(options.preserveNodes ?? []);
+  const shouldExcludeSubtree = options.shouldExcludeSubtree;
+  const namePrefix = options.namePrefix ?? 'Batched';
+  const freezeStaticTransforms = options.freezeStaticTransforms ?? true;
+  const minGroupSize = options.minGroupSize ?? 2;
+
+  root.updateMatrixWorld(true);
+  const rootIsIdentity = isIdentityMatrix4(root.matrixWorld);
+  const invRootMatrix = rootIsIdentity
+    ? null
+    : root.matrixWorld.clone().invert();
+
+  // Reference-count source geometries across root so shared geometries are never disposed prematurely
+  const geoRefCount = new Map<THREE.BufferGeometry, number>();
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && obj.geometry) {
+      geoRefCount.set(obj.geometry, (geoRefCount.get(obj.geometry) ?? 0) + 1);
+    }
+  });
+
+  interface BatchBucket {
+    material: THREE.Material;
+    castShadow: boolean;
+    receiveShadow: boolean;
+    hasUv: boolean;
+    hasUv1: boolean;
+    hasColor: boolean;
+    meshes: THREE.Mesh[];
+  }
+
+  const buckets = new Map<string, BatchBucket>();
+  const staticSingletons: THREE.Mesh[] = [];
+
+  const visit = (obj: THREE.Object3D): void => {
+    if (obj !== root) {
+      if (!obj.visible) return;
+      if (excludeRoots.has(obj)) return;
+      if (shouldExcludeSubtree?.(obj)) return;
+    }
+
+    if (
+      obj instanceof THREE.Mesh &&
+      !(obj instanceof THREE.InstancedMesh) &&
+      !(obj instanceof THREE.SkinnedMesh) &&
+      !Array.isArray(obj.material) &&
+      obj.material != null &&
+      obj.geometry != null &&
+      !preserveNodes.has(obj) &&
+      obj.children.length === 0
+    ) {
+      const geo = obj.geometry;
+      const pos = geo.getAttribute('position');
+      const hasMorphs =
+        geo.morphAttributes != null &&
+        Object.keys(geo.morphAttributes).length > 0;
+
+      if (pos && pos.count > 0 && !hasMorphs) {
+        const mat = obj.material;
+        const cast = obj.castShadow ? 1 : 0;
+        const recv = obj.receiveShadow ? 1 : 0;
+        const hasUv = geo.getAttribute('uv') ? 1 : 0;
+        const hasUv1 = geo.getAttribute('uv1') ? 1 : 0;
+        const hasColor = geo.getAttribute('color') ? 1 : 0;
+        const key = `${mat.uuid}|${cast}|${recv}|${hasUv}|${hasUv1}|${hasColor}`;
+
+        let bucket = buckets.get(key);
+        if (!bucket) {
+          bucket = {
+            material: mat,
+            castShadow: cast === 1,
+            receiveShadow: recv === 1,
+            hasUv: hasUv === 1,
+            hasUv1: hasUv1 === 1,
+            hasColor: hasColor === 1,
+            meshes: [],
+          };
+          buckets.set(key, bucket);
+        }
+        bucket.meshes.push(obj);
+      }
+      return;
+    }
+
+    // Snapshot children array before recursion
+    const children = obj.children;
+    for (let i = 0; i < children.length; i++) {
+      visit(children[i]);
+    }
+  };
+
+  visit(root);
+
+  let sourceMeshesMerged = 0;
+  let batchedMeshesCreated = 0;
+  let groupsFailed = 0;
+  const relMatrix = new THREE.Matrix4();
+
+  for (const bucket of buckets.values()) {
+    if (bucket.meshes.length < minGroupSize) {
+      for (const m of bucket.meshes) {
+        staticSingletons.push(m);
+      }
+      continue;
+    }
+
+    const preparedGeos: THREE.BufferGeometry[] = [];
+    const preparedSources: THREE.Mesh[] = [];
+
+    try {
+      for (const mesh of bucket.meshes) {
+        if (invRootMatrix) {
+          relMatrix.multiplyMatrices(invRootMatrix, mesh.matrixWorld);
+        } else {
+          relMatrix.copy(mesh.matrixWorld);
+        }
+
+        const normGeo = normalizeGeometryForMerge(
+          mesh.geometry,
+          relMatrix,
+          bucket.hasUv,
+          bucket.hasUv1,
+          bucket.hasColor,
+        );
+        if (!normGeo) {
+          throw new Error(`Normalization failed for mesh "${mesh.name}"`);
+        }
+        preparedGeos.push(normGeo);
+        preparedSources.push(mesh);
+      }
+
+      const merged = mergeGeometries(preparedGeos, false);
+      if (!merged) {
+        groupsFailed++;
+        continue;
+      }
+
+      merged.computeBoundingBox();
+      merged.computeBoundingSphere();
+
+      const baseLabel = sanitizeBatchName(bucket.material.name || 'Mat');
+      const shadowTag = bucket.castShadow ? '_Shadow' : '';
+      const batchedMesh = new THREE.Mesh(merged, bucket.material);
+      batchedMesh.name = `${namePrefix}_${baseLabel}${shadowTag}`;
+      batchedMesh.castShadow = bucket.castShadow;
+      batchedMesh.receiveShadow = bucket.receiveShadow;
+      batchedMesh.frustumCulled = true;
+      batchedMesh.updateMatrix();
+      if (freezeStaticTransforms) {
+        batchedMesh.matrixAutoUpdate = false;
+      }
+
+      root.add(batchedMesh);
+
+      for (const srcMesh of preparedSources) {
+        const srcGeo = srcMesh.geometry;
+        srcMesh.parent?.remove(srcMesh);
+        if (srcGeo) {
+          const prevCount = geoRefCount.get(srcGeo) ?? 0;
+          if (prevCount <= 1) {
+            geoRefCount.delete(srcGeo);
+            srcGeo.dispose();
+          } else {
+            geoRefCount.set(srcGeo, prevCount - 1);
+          }
+        }
+      }
+
+      sourceMeshesMerged += preparedSources.length;
+      batchedMeshesCreated++;
+    } catch {
+      // Leave all source meshes untouched on any unexpected failure
+      groupsFailed++;
+    } finally {
+      for (const g of preparedGeos) {
+        g.dispose();
+      }
+    }
+  }
+
+  if (freezeStaticTransforms) {
+    for (const m of staticSingletons) {
+      m.updateMatrix();
+      m.matrixAutoUpdate = false;
+    }
+  }
+
+  root.updateMatrixWorld(true);
+
+  return {
+    sourceMeshesMerged,
+    batchedMeshesCreated,
+    groupsFailed,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Deterministic PRNG & Math Utilities
@@ -627,7 +1103,7 @@ class FairyLightCollector {
       shaders.materials.castIron,
       'FestoonWires',
       false,
-      false,
+      true,
     );
   }
 
@@ -694,6 +1170,8 @@ class FairyLightCollector {
       mesh.setMatrixAt(i, dummy.matrix);
     }
     mesh.instanceMatrix.needsUpdate = true;
+    mesh.updateMatrix();
+    mesh.matrixAutoUpdate = false;
 
     return mesh;
   }
@@ -999,6 +1477,8 @@ function buildPlazaGround(shaders: TSLShaderBundle): THREE.Mesh {
   mesh.name = 'PlazaGround';
   mesh.receiveShadow = true;
   mesh.castShadow = false;
+  mesh.updateMatrix();
+  mesh.matrixAutoUpdate = false;
   return mesh;
 }
 
@@ -1390,13 +1870,15 @@ function buildPerimeterFachwerkTown(
     }
   }
 
+  // Outer perimeter facades sit behind |x| > 26.5 || |z| > 26.5 at the shadow frustum edge;
+  // disable castShadow to save tens of thousands of shadow-map triangles while preserving receiveShadow.
   const meshes: Array<[THREE.Mesh | null]> = [
-    [wallB.buildMesh(shaders.materials.fachwerkWall, 'FachwerkWalls', true, true)],
-    [timberB.buildMesh(shaders.materials.spruceTimber, 'FachwerkTimbers', true, true)],
-    [roofB.buildMesh(shaders.materials.shingleRoof, 'FachwerkRoofs', true, true)],
-    [snowB.buildMesh(shaders.materials.snow, 'FachwerkSnowCaps', true, true)],
+    [wallB.buildMesh(shaders.materials.fachwerkWall, 'FachwerkWalls', false, true)],
+    [timberB.buildMesh(shaders.materials.spruceTimber, 'FachwerkTimbers', false, true)],
+    [roofB.buildMesh(shaders.materials.shingleRoof, 'FachwerkRoofs', false, true)],
+    [snowB.buildMesh(shaders.materials.snow, 'FachwerkSnowCaps', false, true)],
     [windowB.buildMesh(shaders.materials.frostedWindow, 'FachwerkWindows', false, false)],
-    [plinthB.buildMesh(shaders.materials.gravelBallast, 'FachwerkPlinths', true, true)],
+    [plinthB.buildMesh(shaders.materials.gravelBallast, 'FachwerkPlinths', false, true)],
     [ironB.buildMesh(shaders.materials.castIron, 'FachwerkIronwork', false, true)],
   ];
   for (const [m] of meshes) {
@@ -1700,8 +2182,8 @@ function buildHeroChristmasTree(
   swBrass.addBox(0.05, 0.09, 0.05, -0.22, 1.32, 0.14);
   swBrass.addBox(0.05, 0.09, 0.05, -0.22, 1.04, 0.14);
 
-  const swM1 = swTimber.buildMesh(shaders.materials.spruceTimber, 'SwitchboxWood', true, true);
-  const swM2 = swBrass.buildMesh(shaders.materials.brushedBrass, 'SwitchboxBrass', true, true);
+  const swM1 = swTimber.buildMesh(shaders.materials.spruceTimber, 'SwitchboxWood', false, true);
+  const swM2 = swBrass.buildMesh(shaders.materials.brushedBrass, 'SwitchboxBrass', false, true);
   const swM3 = swSnow.buildMesh(shaders.materials.snow, 'SwitchboxSnow', false, true);
   if (swM1) switchGroup.add(swM1);
   if (swM2) switchGroup.add(swM2);
@@ -1713,6 +2195,8 @@ function buildHeroChristmasTree(
     shaders.materials.goldStar,
   );
   indicatorBulb.position.set(0.09, 1.32, 0.22);
+  indicatorBulb.castShadow = false;
+  indicatorBulb.receiveShadow = false;
   switchGroup.add(indicatorBulb);
   group.add(switchGroup);
 
@@ -1734,10 +2218,10 @@ function buildHeroChristmasTree(
   treeStarLight.castShadow = false;
   group.add(treeStarLight);
 
-  // Finalize static merged meshes for Hero Tree
+  // Finalize static merged meshes for Hero Tree (keep hero trunk/boughs/fence casting shadows; cull snow & small trim)
   const treeParts: Array<THREE.Mesh | null> = [
     timberB.buildMesh(shaders.materials.spruceTimber, 'TreePlanterFence', true, true),
-    snowB.buildMesh(shaders.materials.snow, 'TreeSnowCaps', true, true),
+    snowB.buildMesh(shaders.materials.snow, 'TreeSnowCaps', false, true),
     barkB.buildMesh(shaders.materials.firBark, 'TreeTrunk', true, true),
     needleB.buildMesh(shaders.materials.firNeedles, 'TreeEvergreenBoughs', true, true),
     brassB.buildMesh(shaders.materials.brushedBrass, 'TreeBrassFittings', false, true),
@@ -1745,9 +2229,32 @@ function buildHeroChristmasTree(
     ribbonRedB.buildMesh(shaders.materials.fabricRed, 'TreeCrimsonRibbons', false, true),
     ribbonGoldB.buildMesh(shaders.materials.fabricGold, 'TreeGoldRibbons', false, true),
   ];
+
+  // Merge all 5 static glass bauble color buckets into 1 vertex-colored TSL NodeMaterial draw call
+  const coloredBaubleGeos: THREE.BufferGeometry[] = [];
+  const tmpBaubleColor = new THREE.Color();
   for (let i = 0; i < baubleBuckets.length; i++) {
-    const baubleMat = shaders.createBaubleMaterial(baubleColors[i], 0.12);
-    treeParts.push(baubleBuckets[i].buildMesh(baubleMat, `TreeBaubles_${i}`, false, false));
+    const g = baubleBuckets[i].buildGeometry();
+    if (!g) continue;
+    tmpBaubleColor.setHex(baubleColors[i]);
+    stampUniformVertexColor(g, tmpBaubleColor, false);
+    coloredBaubleGeos.push(g);
+  }
+  if (coloredBaubleGeos.length > 0) {
+    const mergedBaubles = mergeGeometries(coloredBaubleGeos, false);
+    for (const g of coloredBaubleGeos) g.dispose();
+    if (mergedBaubles) {
+      mergedBaubles.computeBoundingBox();
+      mergedBaubles.computeBoundingSphere();
+      const baubleMesh = new THREE.Mesh(
+        mergedBaubles,
+        createVertexColorBaubleMaterial(shaders, 0.12),
+      );
+      baubleMesh.name = 'TreeBaubles';
+      baubleMesh.castShadow = false;
+      baubleMesh.receiveShadow = false;
+      treeParts.push(baubleMesh);
+    }
   }
   for (const part of treeParts) {
     if (part) group.add(part);
@@ -2009,6 +2516,8 @@ function createTimberStallShell(
     shaders.materials.goldStar,
   );
   bulbMesh.position.set(0, eaveY - 0.58, 0.15);
+  bulbMesh.castShadow = false;
+  bulbMesh.receiveShadow = false;
   group.add(bulbMesh);
 
   const stallLight = new THREE.PointLight(0xffb45c, 16, 13.5, 1.65);
@@ -2042,16 +2551,20 @@ function finalizeStallBuckets(
   shaders: TSLShaderBundle,
 ): void {
   const prefix = ctx.group.name;
+  // Hero shadows on stall timber shells, roofs, and heavy iron structures (Stall 4 brazier, Station iron);
+  // small props, snow caps, garlands, brass, fabrics, and glass skip shadow maps.
+  const castIronShadow =
+    prefix === 'Stall_4_Bakery' || prefix === 'Stall_6_Winterbahn';
   const entries: Array<[GeometryBucket, THREE.Material, string, boolean, boolean]> = [
     [ctx.timberB, shaders.materials.spruceTimber, `${prefix}_Timber`, true, true],
     [ctx.roofB, shaders.materials.shingleRoof, `${prefix}_Roof`, true, true],
-    [ctx.snowB, shaders.materials.snow, `${prefix}_Snow`, true, true],
-    [ctx.needleB, shaders.materials.firNeedles, `${prefix}_Garland`, true, true],
-    [ctx.brassB, shaders.materials.brushedBrass, `${prefix}_Brass`, true, true],
-    [ctx.ironB, shaders.materials.castIron, `${prefix}_Iron`, true, true],
-    [ctx.redB, shaders.materials.fabricRed, `${prefix}_RedFabric`, true, true],
-    [ctx.goldB, shaders.materials.fabricGold, `${prefix}_GoldFabric`, true, true],
-    [ctx.woodB, shaders.materials.woodCarved, `${prefix}_CarvedWood`, true, true],
+    [ctx.snowB, shaders.materials.snow, `${prefix}_Snow`, false, true],
+    [ctx.needleB, shaders.materials.firNeedles, `${prefix}_Garland`, false, true],
+    [ctx.brassB, shaders.materials.brushedBrass, `${prefix}_Brass`, false, true],
+    [ctx.ironB, shaders.materials.castIron, `${prefix}_Iron`, castIronShadow, true],
+    [ctx.redB, shaders.materials.fabricRed, `${prefix}_RedFabric`, false, true],
+    [ctx.goldB, shaders.materials.fabricGold, `${prefix}_GoldFabric`, false, true],
+    [ctx.woodB, shaders.materials.woodCarved, `${prefix}_CarvedWood`, false, true],
     [ctx.windowB, shaders.materials.frostedWindow, `${prefix}_Glass`, false, false],
   ];
   for (const [bucket, mat, name, cast, recv] of entries) {
@@ -2169,6 +2682,8 @@ function buildAllSixStalls(
     chalkBoard.name = 'Stall1_ChalkboardMenu';
     chalkBoard.position.set(menuX + 0.03, 0.66, menuZ + 0.06);
     chalkBoard.rotation.set(-0.18, -0.35, 0, 'YXZ');
+    chalkBoard.castShadow = false;
+    chalkBoard.receiveShadow = true;
     ctx.group.add(chalkBoard);
 
     // 3 Hooped oak barrels outside as standing pub tables
@@ -2255,7 +2770,8 @@ function buildAllSixStalls(
     ctx.brassB.addBox(1.06, 0.04, 0.08, -1.2, 2.26, -0.1);
     ctx.brassB.addBox(1.06, 0.04, 0.08, -1.2, 1.18, -0.1);
 
-    // 36 Individual colorful reflective hand-blown baubles pushed into ornamentMeshes!
+    // 36 colorful reflective hand-blown baubles batched into 6 color-grouped OrnamentDisplay_* meshes
+    // (preserves all 6 vibrant initial colors & full interactive E-key theme cycling at 6 draw calls!)
     const ornamentPalette = [
       0xc4192e, // Ruby crimson
       0xe8b948, // Burnished gold
@@ -2267,6 +2783,7 @@ function buildAllSixStalls(
     const sharedBaubleMats = ornamentPalette.map((hex) =>
       shaders.createBaubleMaterial(hex, 0.08),
     );
+    const ornamentBuckets = ornamentPalette.map(() => new GeometryBucket());
     const sphereGeo = new THREE.SphereGeometry(0.082, 12, 10);
     const dropGeo = new THREE.SphereGeometry(0.072, 10, 9);
     dropGeo.scale(0.86, 1.38, 0.86);
@@ -2278,26 +2795,24 @@ function buildAllSixStalls(
     // Row 1 (front velvet riser): 12 baubles
     for (let i = 0; i < 12; i++) {
       const bx = -1.48 + (i / 11) * 2.96;
-      const mat = sharedBaubleMats[i % sharedBaubleMats.length];
-      const mesh = new THREE.Mesh(i % 3 === 0 ? dropGeo : sphereGeo, mat);
-      mesh.name = `OrnamentDisplay_Front_${i}`;
-      mesh.position.set(bx, counterY + 0.22, hd + 0.06);
-      mesh.castShadow = false;
-      displayGroup.add(mesh);
-      ornamentMeshes.push(mesh);
+      const bucketIdx = i % ornamentBuckets.length;
+      ornamentBuckets[bucketIdx].add(
+        i % 3 === 0 ? dropGeo : sphereGeo,
+        composeTransform(bx, counterY + 0.22, hd + 0.06),
+        false,
+      );
       ctx.brassB.addCylinder(0.018, 0.024, 0.036, 6, bx, counterY + 0.31, hd + 0.06);
     }
 
     // Row 2 (elevated velvet riser): 10 baubles
     for (let i = 0; i < 10; i++) {
       const bx = -1.35 + (i / 9) * 2.7;
-      const mat = sharedBaubleMats[(i + 2) % sharedBaubleMats.length];
-      const mesh = new THREE.Mesh(i % 2 === 0 ? sphereGeo : dropGeo, mat);
-      mesh.name = `OrnamentDisplay_Mid_${i}`;
-      mesh.position.set(bx, counterY + 0.34, hd - 0.32);
-      mesh.castShadow = false;
-      displayGroup.add(mesh);
-      ornamentMeshes.push(mesh);
+      const bucketIdx = (i + 2) % ornamentBuckets.length;
+      ornamentBuckets[bucketIdx].add(
+        i % 2 === 0 ? sphereGeo : dropGeo,
+        composeTransform(bx, counterY + 0.34, hd - 0.32),
+        false,
+      );
       ctx.brassB.addCylinder(0.018, 0.024, 0.036, 6, bx, counterY + 0.43, hd - 0.32);
     }
 
@@ -2306,14 +2821,31 @@ function buildAllSixStalls(
       const bx = -1.68 + (i / 13) * 3.36;
       const hangDrop = 0.22 + (i % 3) * 0.14;
       const by = spec.eaveY - 0.22 - hangDrop;
-      const mat = sharedBaubleMats[(i + 4) % sharedBaubleMats.length];
-      const mesh = new THREE.Mesh(i % 2 === 0 ? dropGeo : sphereGeo, mat);
-      mesh.name = `OrnamentDisplay_Hanging_${i}`;
-      mesh.position.set(bx, by, hd - 0.02);
-      mesh.castShadow = false;
-      displayGroup.add(mesh);
-      ornamentMeshes.push(mesh);
+      const bucketIdx = (i + 4) % ornamentBuckets.length;
+      ornamentBuckets[bucketIdx].add(
+        i % 2 === 0 ? dropGeo : sphereGeo,
+        composeTransform(bx, by, hd - 0.02),
+        false,
+      );
       ctx.brassB.addCylinder(0.008, 0.008, hangDrop, 4, bx, by + hangDrop * 0.5 + 0.08, hd - 0.02);
+    }
+
+    sphereGeo.dispose();
+    dropGeo.dispose();
+
+    for (let gi = 0; gi < ornamentBuckets.length; gi++) {
+      const groupMesh = ornamentBuckets[gi].buildMesh(
+        sharedBaubleMats[gi],
+        `OrnamentDisplay_Group_${gi}`,
+        false,
+        false,
+      );
+      if (groupMesh) {
+        groupMesh.updateMatrix();
+        groupMesh.matrixAutoUpdate = false;
+        displayGroup.add(groupMesh);
+        ornamentMeshes.push(groupMesh);
+      }
     }
 
     finalizeStallBuckets(ctx, shaders);
@@ -2414,7 +2946,7 @@ function buildAllSixStalls(
       );
     }
 
-    const cm1 = carWood.buildMesh(shaders.materials.woodCarved, 'CarouselWood', true, true);
+    const cm1 = carWood.buildMesh(shaders.materials.woodCarved, 'CarouselWood', false, true);
     const cm2 = carRed.buildMesh(shaders.materials.fabricRed, 'CarouselRed', false, true);
     const cm3 = carGold.buildMesh(shaders.materials.fabricGold, 'CarouselGold', false, true);
     if (cm1) toyCarouselPivot.add(cm1);
@@ -2563,10 +3095,13 @@ function buildAllSixStalls(
     );
     emberBed.name = 'Stall4_BrazierEmbers';
     emberBed.position.set(brX, 0.86, brZ);
+    emberBed.castShadow = false;
+    emberBed.receiveShadow = false;
     ctx.group.add(emberBed);
 
     const brazierLight = new THREE.PointLight(0xff7728, 10, 9, 1.7);
     brazierLight.position.set(brX, 1.15, brZ);
+    brazierLight.castShadow = false;
     ctx.group.add(brazierLight);
     lanternLights.push(brazierLight);
 
@@ -2662,6 +3197,7 @@ function buildAllSixStalls(
       const ll = new THREE.PointLight(0xffc766, 9, 10, 1.6);
       ll.name = `Stall5_StarLanternLight_${lx}`;
       ll.position.set(lx, spec.eaveY - 0.62, hd + 0.25);
+      ll.castShadow = false;
       ctx.group.add(ll);
       lanternLights.push(ll);
     }
@@ -2741,6 +3277,8 @@ function buildAllSixStalls(
     );
     timetable.name = 'Station_Timetable';
     timetable.position.set(1.62, 1.72, hd + 0.04);
+    timetable.castShadow = false;
+    timetable.receiveShadow = true;
     ctx.group.add(timetable);
     ctx.timberB.addBox(1.06, 1.2, 0.06, 1.62, 1.72, hd);
 
@@ -2857,9 +3395,9 @@ function buildAllSixStalls(
     bellRed.addCylinder(0.012, 0.012, 0.48, 5, 0, -0.4, -0.02);
     bellRed.addSphere(0.03, 6, 5, 0, -0.64, -0.02);
 
-    const bm1 = bellBrass.buildMesh(shaders.materials.brushedBrass, 'StationBellBrass', true, true);
+    const bm1 = bellBrass.buildMesh(shaders.materials.brushedBrass, 'StationBellBrass', false, true);
     const bm2 = bellIron.buildMesh(shaders.materials.castIron, 'StationBellBracket', false, true);
-    const bm3 = bellRed.buildMesh(shaders.materials.fabricRed, 'StationBellCord', false, false);
+    const bm3 = bellRed.buildMesh(shaders.materials.fabricRed, 'StationBellCord', false, true);
     if (bm1) bellGroup.add(bm1);
     if (bm2) bellGroup.add(bm2);
     if (bm3) bellGroup.add(bm3);
@@ -2869,6 +3407,7 @@ function buildAllSixStalls(
     const stationLight = new THREE.PointLight(0xffc36d, 15, 16, 1.5);
     stationLight.name = 'StationCanopyLight';
     stationLight.position.set(0, canopyEaveY - 0.45, 3.0);
+    stationLight.castShadow = false;
     ctx.group.add(stationLight);
     lanternLights.push(stationLight);
 
@@ -3008,7 +3547,7 @@ function buildNarrowGaugeTrack(
     sleeperCount,
   );
   sleeperMesh.name = 'TrackSleepers';
-  sleeperMesh.castShadow = true;
+  sleeperMesh.castShadow = false;
   sleeperMesh.receiveShadow = true;
   sleeperMesh.frustumCulled = false;
 
@@ -3027,6 +3566,8 @@ function buildNarrowGaugeTrack(
     sleeperMesh.setMatrixAt(i, dummy.matrix);
   }
   sleeperMesh.instanceMatrix.needsUpdate = true;
+  sleeperMesh.updateMatrix();
+  sleeperMesh.matrixAutoUpdate = false;
   group.add(sleeperMesh);
 
   // 3) Twin continuous extruded steel rails (Vignoles profile, exact gauge & railHeight)
@@ -3055,7 +3596,7 @@ function buildNarrowGaugeTrack(
     );
     const railMesh = new THREE.Mesh(railGeo, shaders.materials.steelRail);
     railMesh.name = side < 0 ? 'TrackRail_Left' : 'TrackRail_Right';
-    railMesh.castShadow = true;
+    railMesh.castShadow = false;
     railMesh.receiveShadow = true;
     group.add(railMesh);
   }
@@ -3122,6 +3663,7 @@ function buildStreetFurniture(
       const pl = new THREE.PointLight(0xffbd66, 11, 14, 1.65);
       pl.name = `StreetLampLight_${idx + 1}`;
       pl.position.set(lx, gy + 3.65, lz);
+      pl.castShadow = false;
       group.add(pl);
       lanternLights.push(pl);
     }
@@ -3184,6 +3726,7 @@ function buildStreetFurniture(
     const fireLight = new THREE.PointLight(0xff7426, 13, 11.5, 1.65);
     fireLight.name = `FireBasketLight_${idx + 1}`;
     fireLight.position.set(fx, gy + 1.05, fz);
+    fireLight.castShadow = false;
     group.add(fireLight);
     lanternLights.push(fireLight);
 
@@ -3333,10 +3876,11 @@ function buildStreetFurniture(
     });
   });
 
+  // Hero cast-iron streetlamp posts & fire-basket cages cast shadows; small firewood/signs/snowmen skip shadow pass
   const parts: Array<THREE.Mesh | null> = [
     ironB.buildMesh(shaders.materials.castIron, 'StreetFurnitureIron', true, true),
-    timberB.buildMesh(shaders.materials.spruceTimber, 'StreetFurnitureTimber', true, true),
-    barkB.buildMesh(shaders.materials.firBark, 'StreetFurnitureLogs', true, true),
+    timberB.buildMesh(shaders.materials.spruceTimber, 'StreetFurnitureTimber', false, true),
+    barkB.buildMesh(shaders.materials.firBark, 'StreetFurnitureLogs', false, true),
     snowB.buildMesh(shaders.materials.snow, 'StreetFurnitureSnow', false, true),
     glassB.buildMesh(shaders.materials.frostedWindow, 'StreetLampGlass', false, false),
     goldStarB.buildMesh(shaders.materials.goldStar, 'StreetLampBulbs', false, false),
@@ -3413,8 +3957,8 @@ function buildSpokedWheelGroup(
     );
   }
 
-  const mSteel = steelB.buildMesh(shaders.materials.steelRail, `${name}_Tire`, true, true);
-  const mRim = rimB.buildMesh(crimsonMat, `${name}_Spokes`, true, true);
+  const mSteel = steelB.buildMesh(shaders.materials.steelRail, `${name}_Tire`, false, true);
+  const mRim = rimB.buildMesh(crimsonMat, `${name}_Spokes`, false, true);
   const mBrass = brassB.buildMesh(shaders.materials.brushedBrass, `${name}_Hub`, false, true);
   if (mSteel) wheel.add(mSteel);
   if (mRim) wheel.add(mRim);
@@ -3567,6 +4111,8 @@ export function buildProceduralTrain(shaders: TSLShaderBundle): TrainSockets {
   );
   fireboxEmbers.name = 'FireboxEmberGrate';
   fireboxEmbers.position.set(0, 1.24, -0.86);
+  fireboxEmbers.castShadow = false;
+  fireboxEmbers.receiveShadow = false;
   locomotive.add(fireboxEmbers);
   const firebox = new THREE.Object3D();
   firebox.name = 'Socket_Firebox';
@@ -3591,12 +4137,12 @@ export function buildProceduralTrain(shaders: TSLShaderBundle): TrainSockets {
   cylinderR.position.set(-0.66, 0.34, 1.54);
   locomotive.add(cylinderR);
 
-  // Finalize static locomotive body meshes
+  // Finalize static locomotive body meshes (main boiler/chassis/cab cast shadows; small trim/wreath/brass skip)
   const locoParts: Array<THREE.Mesh | null> = [
     ironB.buildMesh(shaders.materials.castIron, 'LocoIronBody', true, true),
     greenB.buildMesh(locoGreenMat, 'LocoGreenBoiler', true, true),
-    crimsonB.buildMesh(locoCrimsonMat, 'LocoCrimsonTrim', true, true),
-    brassB.buildMesh(shaders.materials.brushedBrass, 'LocoBrassFittings', true, true),
+    crimsonB.buildMesh(locoCrimsonMat, 'LocoCrimsonTrim', false, true),
+    brassB.buildMesh(shaders.materials.brushedBrass, 'LocoBrassFittings', false, true),
     timberB.buildMesh(shaders.materials.spruceTimber, 'LocoCabTimber', true, true),
     needleB.buildMesh(shaders.materials.firNeedles, 'LocoHolidayWreath', false, true),
     redB.buildMesh(shaders.materials.fabricRed, 'LocoWreathBow', false, true),
@@ -3605,7 +4151,11 @@ export function buildProceduralTrain(shaders: TSLShaderBundle): TrainSockets {
     glowB.buildMesh(shaders.materials.goldStar, 'LocoHeadlampLens', false, false),
   ];
   for (const p of locoParts) {
-    if (p) locomotive.add(p);
+    if (p) {
+      p.updateMatrix();
+      p.matrixAutoUpdate = false;
+      locomotive.add(p);
+    }
   }
 
   // 4 Spoked Driving Wheels (radius = 0.42m, exact axle pivot at y = 0.42m, x = ±0.375m)
@@ -3630,7 +4180,7 @@ export function buildProceduralTrain(shaders: TSLShaderBundle): TrainSockets {
       rb.addCylinder(0.058, 0.058, 0.044, 10, 0, 0, rz, 0, 0, Math.PI * 0.5);
       bb.addCylinder(0.022, 0.022, 0.05, 6, 0, 0.07, rz);
     }
-    const rm = rb.buildMesh(shaders.materials.steelRail, `${name}_Bar`, true, true);
+    const rm = rb.buildMesh(shaders.materials.steelRail, `${name}_Bar`, false, true);
     const bm = bb.buildMesh(shaders.materials.brushedBrass, `${name}_Cups`, false, true);
     if (rm) rod.add(rm);
     if (bm) rod.add(bm);
@@ -3683,7 +4233,7 @@ export function buildProceduralTrain(shaders: TSLShaderBundle): TrainSockets {
   const tenderParts: Array<THREE.Mesh | null> = [
     tIronB.buildMesh(shaders.materials.castIron, 'TenderIron', true, true),
     tGreenB.buildMesh(locoGreenMat, 'TenderBody', true, true),
-    tCrimsonB.buildMesh(locoCrimsonMat, 'TenderTrim', true, true),
+    tCrimsonB.buildMesh(locoCrimsonMat, 'TenderTrim', false, true),
     tBrassB.buildMesh(shaders.materials.brushedBrass, 'TenderBrass', false, true),
     tCoalB.buildMesh(shaders.materials.coal, 'TenderCoalMound', true, true),
   ];
@@ -3691,7 +4241,7 @@ export function buildProceduralTrain(shaders: TSLShaderBundle): TrainSockets {
     if (p) tender.add(p);
   }
 
-  // 4 Spoked Tender Wheels (radius 0.30m)
+  // 4 Spoked Tender Wheels (radius 0.30m) — static relative to tender; batch cleanly in tender local space
   const tenderWR = 0.3;
   tender.add(
     buildSpokedWheelGroup('TenderWheel_FL', tenderWR, halfGauge, tenderWR, 0.64, true, false, 0, shaders, locoCrimsonMat),
@@ -3699,6 +4249,10 @@ export function buildProceduralTrain(shaders: TSLShaderBundle): TrainSockets {
     buildSpokedWheelGroup('TenderWheel_RL', tenderWR, halfGauge, tenderWR, -0.64, true, false, 0, shaders, locoCrimsonMat),
     buildSpokedWheelGroup('TenderWheel_RR', tenderWR, -halfGauge, tenderWR, -0.64, false, false, 0, shaders, locoCrimsonMat),
   );
+  batchStaticMeshes(tender, {
+    namePrefix: 'TenderBatched',
+    freezeStaticTransforms: true,
+  });
 
   // =========================================================================
   // 3) PASSENGER CARRIAGE — Festive Open Holiday Passenger Wagon (~4.2m)
@@ -3782,6 +4336,7 @@ export function buildProceduralTrain(shaders: TSLShaderBundle): TrainSockets {
     lanternSocket.name = lname;
     lanternSocket.position.set(0, 2.16, lz);
     const lanternLight = new THREE.PointLight(0xffc368, 7, 9, 1.6);
+    lanternLight.castShadow = false;
     lanternSocket.add(lanternLight);
     carriage.add(lanternSocket);
     carriageLanterns.push(lanternSocket);
@@ -3802,7 +4357,7 @@ export function buildProceduralTrain(shaders: TSLShaderBundle): TrainSockets {
     giftMesh.name = `CarriageGiftCrate_${gi + 1}`;
     giftMesh.position.set(gx, gy, gz);
     giftMesh.rotation.y = (gi - 2) * 0.18;
-    giftMesh.castShadow = true;
+    giftMesh.castShadow = false;
     giftMesh.receiveShadow = true;
     carriage.add(giftMesh);
     // Ribbon cross-bands
@@ -3819,7 +4374,7 @@ export function buildProceduralTrain(shaders: TSLShaderBundle): TrainSockets {
   const carriageParts: Array<THREE.Mesh | null> = [
     cIronB.buildMesh(shaders.materials.castIron, 'CarriageChassis', true, true),
     cTimberB.buildMesh(shaders.materials.spruceTimber, 'CarriageDeckTimber', true, true),
-    cBrassB.buildMesh(shaders.materials.brushedBrass, 'CarriageBrassRailings', true, true),
+    cBrassB.buildMesh(shaders.materials.brushedBrass, 'CarriageBrassRailings', false, true),
     cNeedleB.buildMesh(shaders.materials.firNeedles, 'CarriageGarlands', false, true),
     cRedB.buildMesh(shaders.materials.fabricRed, 'CarriageCushions', false, true),
     cGoldB.buildMesh(shaders.materials.fabricGold, 'CarriageRibbons', false, true),
@@ -3830,7 +4385,7 @@ export function buildProceduralTrain(shaders: TSLShaderBundle): TrainSockets {
     if (p) carriage.add(p);
   }
 
-  // 4 Spoked Carriage Wheels (radius 0.32m)
+  // 4 Spoked Carriage Wheels (radius 0.32m) — static relative to carriage; batch in carriage local space
   const carWR = 0.32;
   carriage.add(
     buildSpokedWheelGroup('CarriageWheel_FL', carWR, halfGauge, carWR, 1.24, true, false, 0, shaders, locoCrimsonMat),
@@ -3838,6 +4393,11 @@ export function buildProceduralTrain(shaders: TSLShaderBundle): TrainSockets {
     buildSpokedWheelGroup('CarriageWheel_RL', carWR, halfGauge, carWR, -1.24, true, false, 0, shaders, locoCrimsonMat),
     buildSpokedWheelGroup('CarriageWheel_RR', carWR, -halfGauge, carWR, -1.24, false, false, 0, shaders, locoCrimsonMat),
   );
+  batchStaticMeshes(carriage, {
+    shouldExcludeSubtree: (obj) => (obj.name ?? '').toLowerCase().startsWith('socket_'),
+    namePrefix: 'CarriageBatched',
+    freezeStaticTransforms: true,
+  });
 
   return {
     root,
@@ -3951,6 +4511,33 @@ export function buildProceduralMarket(
   if (wireMesh) marketGroup.add(wireMesh);
   marketGroup.add(fairyLightMesh);
 
+  marketGroup.updateMatrixWorld(true);
+
+  // 8) Static material batching across all stalls, tree, perimeter, track & street furniture
+  //    (drops procedural mode from ~157 draw calls to <= 45 while preserving animated/interactive nodes!)
+  batchStaticMeshes(marketGroup, {
+    excludeRoots: [plazaGround, fairyLightMesh, toyCarouselPivot, ...ornamentMeshes],
+    shouldExcludeSubtree: (obj) => {
+      const lower = (obj.name ?? '').toLowerCase();
+      return (
+        lower === 'treestar' ||
+        lower === 'herotreestar' ||
+        lower === 'toycarouselpivot' ||
+        lower.startsWith('ornamentdisplay') ||
+        lower === 'plazaground' ||
+        lower === 'fairylightbulbs' ||
+        lower.startsWith('ucx_')
+      );
+    },
+    preserveNodes: interactables.map((it) => it.object),
+    namePrefix: 'Batched',
+    freezeStaticTransforms: true,
+  });
+
+  plazaGround.updateMatrix();
+  plazaGround.matrixAutoUpdate = false;
+  fairyLightMesh.updateMatrix();
+  fairyLightMesh.matrixAutoUpdate = false;
   marketGroup.updateMatrixWorld(true);
 
   return {

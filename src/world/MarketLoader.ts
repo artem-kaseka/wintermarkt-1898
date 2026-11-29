@@ -12,13 +12,16 @@ import type {
   TSLShaderBundle,
 } from '../types/MarketTypes';
 import {
+  batchStaticMeshes,
   buildFairyLightOverlay,
   buildProceduralMarket,
   buildProceduralTrain,
+  createVertexColorBaubleMaterial,
   DEFAULT_TRACK_SPLINE,
   getCanonicalFireBasketPositions,
   getCanonicalStallAnchors,
   samplePlazaGround,
+  stampUniformVertexColor,
 } from './ProceduralFallbackBuilder';
 
 function resolveAssetUrl(relativePath: string): string {
@@ -398,33 +401,503 @@ function ensurePlazaGroundVertexColors(mesh: THREE.Mesh): void {
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 }
 
-function configureMeshShadows(mesh: THREE.Mesh, matName: string): void {
-  const tag = `${mesh.name} ${matName}`.toLowerCase();
+const SHADOW_PERIMETER_CUTOFF = 26.5;
+
+function getAncestorTag(obj: THREE.Object3D, stopAt?: THREE.Object3D): string {
+  const parts: string[] = [];
+  let cur: THREE.Object3D | null = obj;
+  while (cur && cur !== stopAt) {
+    if (cur.name) parts.push(cur.name);
+    cur = cur.parent;
+  }
+  return parts.join(' ');
+}
+
+function configureMarketMeshShadows(
+  mesh: THREE.Mesh,
+  origMatName: string,
+  ancestorTag: string,
+  worldCenter: THREE.Vector3,
+): void {
+  const matLower = origMatName.toLowerCase();
+  const tag = `${ancestorTag} ${mesh.name} ${origMatName}`.toLowerCase();
+
+  // 1) Ground, track bed/sleepers/rails, dark festoon/tree wires, stone plinths, snow drifts/caps -> receive shadows only
+  const isDarkWireOnFairyOrFestoon =
+    (matLower === 'mat_darktimber' || matLower === 'mat_castiron') &&
+    (tag.includes('herotreefairylight') || tag.includes('overheadfestoon'));
   if (
+    isDarkWireOnFairyOrFestoon ||
+    matLower === 'mat_plazaground' ||
+    matLower === 'mat_snow' ||
+    matLower === 'mat_ballast' ||
+    matLower === 'mat_gravelballast' ||
+    matLower === 'mat_stoneplinth' ||
+    matLower === 'mat_steelrail' ||
     tag.includes('plazaground') ||
     tag.includes('groundsplat') ||
-    tag.includes('ballast')
+    tag.includes('trackballast') ||
+    tag.includes('tracksleeper') ||
+    tag.includes('trackrail') ||
+    tag.includes('overheadfestoon') ||
+    tag.includes('herotreefairylight')
   ) {
     mesh.castShadow = false;
     mesh.receiveShadow = true;
     return;
   }
+
+  // 2) Emissive lights, glass, ice, windows, star, fairy bulbs, and baubles: never cast or receive shadows
+  const isBrassCapOnOrnament =
+    matLower === 'mat_brushedbrass' && tag.includes('ornamentdisplay');
   if (
-    tag.includes('ember') ||
-    tag.includes('window') ||
-    tag.includes('star') ||
-    tag.includes('bauble') ||
-    tag.includes('ornament') ||
-    tag.includes('fairy') ||
-    tag.includes('glow') ||
-    tag.includes('flame')
+    !isBrassCapOnOrnament &&
+    (matLower === 'mat_embers' ||
+      matLower === 'mat_warmbulb' ||
+      matLower === 'mat_starglow' ||
+      matLower === 'mat_goldstar' ||
+      matLower === 'mat_frostedwindow' ||
+      matLower === 'mat_darkwindow' ||
+      matLower === 'mat_ice' ||
+      matLower === 'mat_clockdial' ||
+      matLower.startsWith('mat_glassbauble') ||
+      tag.includes('ember') ||
+      tag.includes('window') ||
+      tag.includes('treestar') ||
+      tag.includes('fairy') ||
+      tag.includes('glow') ||
+      tag.includes('flame') ||
+      tag.includes('bauble'))
   ) {
     mesh.castShadow = false;
     mesh.receiveShadow = false;
     return;
   }
+
+  // 3) Outer perimeter buildings behind |x| > 26.5 || |z| > 26.5 waste shadow-map triangles at frustum edge
+  if (
+    Math.abs(worldCenter.x) > SHADOW_PERIMETER_CUTOFF ||
+    Math.abs(worldCenter.z) > SHADOW_PERIMETER_CUTOFF ||
+    tag.includes('perimeter') ||
+    tag.includes('towngate')
+  ) {
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    return;
+  }
+
+  // 4) Small props, brass fittings, fabrics, garlands, snowmen, signs, firewood & non-silhouette materials
+  if (
+    matLower === 'mat_brushedbrass' ||
+    matLower === 'mat_velvetred' ||
+    matLower === 'mat_beeswax' ||
+    matLower === 'mat_copper' ||
+    matLower === 'mat_ceramicmug' ||
+    matLower === 'mat_orange' ||
+    matLower === 'mat_icing' ||
+    matLower === 'mat_gingerbread' ||
+    matLower === 'mat_toyred' ||
+    matLower === 'mat_toyblue' ||
+    matLower === 'mat_chalkboard' ||
+    matLower === 'mat_oakbarrel' ||
+    matLower === 'mat_shuttergreen' ||
+    matLower === 'mat_chimneybrick' ||
+    tag.includes('herotreeornament') ||
+    tag.includes('ornamentdisplay') ||
+    tag.includes('toycarousel') ||
+    tag.includes('snowman') ||
+    tag.includes('signpost') ||
+    tag.includes('firewood') ||
+    tag.includes('_props') ||
+    tag.includes('velvetshelves') ||
+    tag.includes('interact_stall') ||
+    tag.includes('switchbox')
+  ) {
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    return;
+  }
+
+  // 5) Hero shadow silhouettes ONLY:
+  //    - Hero Christmas Tree trunk (Mat_FirBark) & main boughs (Mat_FirNeedles)
+  //    - 6 Market stall shells/roofs + station canopy/platform + tree planter fence
+  //    - Streetlamp posts + fire-basket frames + chestnut brazier
+  const isHeroTreeFoliage = tag.includes('herotreefoliage');
+  if (matLower === 'mat_firneedles' || matLower.includes('needle')) {
+    mesh.castShadow = isHeroTreeFoliage;
+    mesh.receiveShadow = true;
+    return;
+  }
+  if (matLower === 'mat_firbark' || matLower.includes('bark')) {
+    mesh.castShadow = isHeroTreeFoliage;
+    mesh.receiveShadow = true;
+    return;
+  }
+
+  const isHeroSilhouette =
+    isHeroTreeFoliage ||
+    tag.includes('_shell') ||
+    tag.includes('tickethouse') ||
+    tag.includes('winterbahn_platform') ||
+    tag.includes('treeplanterfence') ||
+    tag.includes('streetlamp') ||
+    tag.includes('firebasket') ||
+    tag.includes('brazier');
+
+  mesh.castShadow = isHeroSilhouette;
+  mesh.receiveShadow = true;
+}
+
+function configureTrainMeshShadows(
+  mesh: THREE.Mesh,
+  origMatName: string,
+  ancestorTag: string,
+): void {
+  const matLower = origMatName.toLowerCase();
+  const tag = `${ancestorTag} ${mesh.name} ${origMatName}`.toLowerCase();
+
+  // Emissive bulbs, embers, glass baubles, and windows never cast or receive shadows
+  if (
+    matLower === 'mat_warmbulb' ||
+    matLower === 'mat_embers' ||
+    matLower === 'mat_starglow' ||
+    matLower === 'mat_frostedwindow' ||
+    matLower.startsWith('mat_glassbauble') ||
+    tag.includes('ember') ||
+    tag.includes('glow') ||
+    tag.includes('headlamplens') ||
+    tag.includes('window')
+  ) {
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    return;
+  }
+
+  // Wheels, coupling rods, brass trim, steel rail trim, wreaths, snow, cushions, crimson stripes & gifts skip shadow maps
+  if (
+    tag.includes('wheel') ||
+    tag.includes('rod_') ||
+    tag.includes('couplingrod') ||
+    tag.includes('connectingrod') ||
+    matLower === 'mat_brushedbrass' ||
+    matLower === 'mat_steelrail' ||
+    matLower === 'mat_firneedles' ||
+    matLower === 'mat_snow' ||
+    matLower === 'mat_velvetred' ||
+    matLower === 'mat_lococrimson' ||
+    matLower.startsWith('mat_giftwrap')
+  ) {
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    return;
+  }
+
+  // Main locomotive/tender/carriage bodies (boiler, iron chassis, timber carriage, coal mound) cast crisp shadows
   mesh.castShadow = true;
   mesh.receiveShadow = true;
+}
+
+interface OrigMeshMaterialMeta {
+  origMatName: string;
+  origMat: THREE.Material | null;
+}
+
+function isFlatUntexturedStandardMaterial(
+  mat: THREE.Material | null,
+): mat is THREE.MeshStandardMaterial {
+  if (!mat || !('color' in mat)) return false;
+  const std = mat as THREE.MeshStandardMaterial;
+  if (
+    std.map ||
+    std.normalMap ||
+    std.roughnessMap ||
+    std.metalnessMap ||
+    std.aoMap ||
+    std.emissiveMap ||
+    std.alphaMap ||
+    std.transparent
+  ) {
+    return false;
+  }
+  if (
+    std.emissive &&
+    (std.emissive.r > 1e-4 || std.emissive.g > 1e-4 || std.emissive.b > 1e-4)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+type FlatMaterialBucketKind =
+  | 'matte'
+  | 'glossy'
+  | 'clearcoatGlass'
+  | 'staticTreeBauble';
+
+function classifyFlatMarketMaterial(
+  origMatName: string,
+  origMat: THREE.Material | null,
+  ancestorTag: string,
+): FlatMaterialBucketKind | null {
+  if (!isFlatUntexturedStandardMaterial(origMat)) return null;
+  const mn = origMatName.toLowerCase();
+  const tagLower = ancestorTag.toLowerCase();
+
+  if (
+    mn === 'mat_shuttergreen' ||
+    mn === 'mat_chimneybrick' ||
+    mn === 'mat_orange' ||
+    mn === 'mat_icing'
+  ) {
+    return 'matte';
+  }
+  if (mn === 'mat_toyred' || mn === 'mat_toyblue' || mn === 'mat_ceramicmug') {
+    return 'glossy';
+  }
+  if (mn === 'mat_ice' || mn === 'mat_darkwindow') {
+    return 'clearcoatGlass';
+  }
+  if (
+    mn.startsWith('mat_glassbauble') &&
+    !tagLower.includes('ornamentdisplay')
+  ) {
+    return 'staticTreeBauble';
+  }
+  return null;
+}
+
+/**
+ * Consolidates pure untextured solid-color GLB materials (shutters, chimney bricks,
+ * oranges, icing, painted toys, ice/dark glass, static hero-tree baubles) into shared
+ * vertex-colored materials before static geometry merging, preserving exact linear colors
+ * and PBR appearance while eliminating ~9 extra draw calls.
+ */
+function consolidateFlatMarketMaterials(
+  root: THREE.Object3D,
+  shaders: TSLShaderBundle,
+  origMatMap: Map<THREE.Mesh, OrigMeshMaterialMeta>,
+  excludedRoots: Set<THREE.Object3D>,
+): void {
+  const sharedMaterials: Partial<Record<FlatMaterialBucketKind, THREE.Material>> = {};
+  const getSharedMaterial = (kind: FlatMaterialBucketKind): THREE.Material => {
+    const existing = sharedMaterials[kind];
+    if (existing) return existing;
+    let created: THREE.Material;
+    switch (kind) {
+      case 'matte':
+        created = new THREE.MeshStandardMaterial({
+          name: 'BatchedPaintedMatte',
+          color: 0xffffff,
+          vertexColors: true,
+          roughness: 0.68,
+          metalness: 0.0,
+          side: THREE.DoubleSide,
+        });
+        break;
+      case 'glossy':
+        created = new THREE.MeshPhysicalMaterial({
+          name: 'BatchedPaintedGlossy',
+          color: 0xffffff,
+          vertexColors: true,
+          roughness: 0.32,
+          metalness: 0.0,
+          clearcoat: 0.45,
+          clearcoatRoughness: 0.06,
+          side: THREE.DoubleSide,
+        });
+        break;
+      case 'clearcoatGlass':
+        created = new THREE.MeshPhysicalMaterial({
+          name: 'BatchedClearcoatGlass',
+          color: 0xffffff,
+          vertexColors: true,
+          roughness: 0.11,
+          metalness: 0.08,
+          clearcoat: 0.88,
+          clearcoatRoughness: 0.06,
+          side: THREE.DoubleSide,
+        });
+        break;
+      case 'staticTreeBauble':
+        created = createVertexColorBaubleMaterial(shaders, 0.1);
+        break;
+    }
+    sharedMaterials[kind] = created;
+    return created;
+  };
+
+  const candidates = new Map<
+    FlatMaterialBucketKind,
+    Array<{ mesh: THREE.Mesh; color: THREE.Color }>
+  >();
+
+  const visit = (obj: THREE.Object3D): void => {
+    if (obj !== root) {
+      if (!obj.visible) return;
+      if (excludedRoots.has(obj)) return;
+      const lower = (obj.name ?? '').toLowerCase();
+      if (lower.startsWith('ucx_') || lower === 'plazaground' || lower === 'treestar') {
+        return;
+      }
+    }
+
+    if (
+      obj instanceof THREE.Mesh &&
+      !(obj instanceof THREE.InstancedMesh) &&
+      !(obj instanceof THREE.SkinnedMesh) &&
+      !Array.isArray(obj.material) &&
+      obj.geometry &&
+      obj.children.length === 0
+    ) {
+      const meta = origMatMap.get(obj);
+      if (meta) {
+        const ancestorTag = getAncestorTag(obj, root);
+        const kind = classifyFlatMarketMaterial(
+          meta.origMatName,
+          meta.origMat,
+          ancestorTag,
+        );
+        if (kind && meta.origMat && 'color' in meta.origMat) {
+          const stdOrig = meta.origMat as THREE.MeshStandardMaterial;
+          let list = candidates.get(kind);
+          if (!list) {
+            list = [];
+            candidates.set(kind, list);
+          }
+          list.push({ mesh: obj, color: stdOrig.color.clone() });
+        }
+      }
+      return;
+    }
+
+    for (const child of obj.children) {
+      visit(child);
+    }
+  };
+
+  visit(root);
+
+  const geoRefCount = new Map<THREE.BufferGeometry, number>();
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && obj.geometry) {
+      geoRefCount.set(obj.geometry, (geoRefCount.get(obj.geometry) ?? 0) + 1);
+    }
+  });
+
+  for (const [kind, entries] of candidates.entries()) {
+    if (entries.length < 2) continue;
+    const sharedMat = getSharedMaterial(kind);
+    for (const { mesh, color } of entries) {
+      const oldGeo = mesh.geometry;
+      mesh.geometry = stampUniformVertexColor(oldGeo, color, true);
+      mesh.material = sharedMat;
+      const prev = geoRefCount.get(oldGeo) ?? 0;
+      if (prev <= 1) {
+        geoRefCount.delete(oldGeo);
+        oldGeo.dispose();
+      } else {
+        geoRefCount.set(oldGeo, prev - 1);
+      }
+    }
+  }
+}
+
+/**
+ * Merges Stall 2's OrnamentDisplay_* glass bauble meshes by their upgraded material
+ * into clean `OrnamentDisplay_Group_*` meshes inside Stall 2 while preserving the
+ * `OrnamentDisplay_01..12` parent transform nodes and full interactive E-key recoloring.
+ */
+function batchOrnamentDisplayMeshes(
+  ornamentMeshes: THREE.Mesh[],
+  marketGroup: THREE.Group,
+): THREE.Mesh[] {
+  if (ornamentMeshes.length < 2) return ornamentMeshes;
+
+  marketGroup.updateMatrixWorld(true);
+
+  // Use common Stall 2 parent if all baubles share one, else marketGroup
+  const candidateParent = ornamentMeshes[0]?.parent?.parent ?? marketGroup;
+  const sharedParent = ornamentMeshes.every(
+    (m) => m.parent?.parent === candidateParent,
+  )
+    ? candidateParent
+    : marketGroup;
+
+  // Temporarily isolate ornamentMeshes in a helper container or merge per material cleanly
+  const byMat = new Map<string, THREE.Mesh[]>();
+  const passthrough: THREE.Mesh[] = [];
+
+  for (const m of ornamentMeshes) {
+    if (
+      !m.visible ||
+      Array.isArray(m.material) ||
+      !m.material ||
+      !m.geometry ||
+      m.children.length > 0
+    ) {
+      passthrough.push(m);
+      continue;
+    }
+    const key = m.material.uuid;
+    let list = byMat.get(key);
+    if (!list) {
+      list = [];
+      byMat.set(key, list);
+    }
+    list.push(m);
+  }
+
+  const result: THREE.Mesh[] = [...passthrough];
+  const ornamentSet = new Set<THREE.Object3D>(ornamentMeshes);
+
+  // Batch only the selected ornament meshes inside sharedParent by excluding everything else
+  const nonOrnamentRoots = new Set<THREE.Object3D>();
+  sharedParent.traverse((obj) => {
+    if (obj === sharedParent) return;
+    if (ornamentSet.has(obj)) return;
+    // Keep ancestors of ornamentMeshes traversable
+    let isAncestor = false;
+    for (const om of ornamentMeshes) {
+      let p: THREE.Object3D | null = om.parent;
+      while (p) {
+        if (p === obj) {
+          isAncestor = true;
+          break;
+        }
+        p = p.parent;
+      }
+      if (isAncestor) break;
+    }
+    if (!isAncestor) {
+      nonOrnamentRoots.add(obj);
+    }
+  });
+
+  const beforeChildren = new Set<THREE.Object3D>(sharedParent.children);
+  batchStaticMeshes(sharedParent, {
+    excludeRoots: nonOrnamentRoots,
+    namePrefix: 'OrnamentDisplay_Group',
+    freezeStaticTransforms: true,
+    minGroupSize: 2,
+  });
+
+  // Collect newly created OrnamentDisplay_Group_* meshes + any unmerged originals still attached
+  for (const child of sharedParent.children) {
+    if (!beforeChildren.has(child) && child instanceof THREE.Mesh) {
+      result.push(child);
+    }
+  }
+  for (const list of byMat.values()) {
+    for (const m of list) {
+      if (m.parent) {
+        m.updateMatrix();
+        m.matrixAutoUpdate = false;
+        result.push(m);
+      }
+    }
+  }
+
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -610,7 +1083,7 @@ function classifyInteractNode(name: string): InteractableSpecMapping {
   };
 }
 
-function processLoadedMarketGlb(
+export function processLoadedMarketGlb(
   gltf: GLTF,
   shaders: TSLShaderBundle,
   trackData: TrackSplineData,
@@ -626,9 +1099,10 @@ function processLoadedMarketGlb(
   const cocoaSteamPositions: THREE.Vector3[] = [];
   const stallLights: THREE.PointLight[] = [];
   const lanternLights: THREE.PointLight[] = [];
-  const ornamentMeshes: THREE.Mesh[] = [];
+  let ornamentMeshes: THREE.Mesh[] = [];
 
   let toyCarouselPivot: THREE.Object3D | undefined;
+  let treeStarNode: THREE.Object3D | undefined;
   let plazaGroundMesh: THREE.Mesh | null = null;
   let treePosition = new THREE.Vector3(0, samplePlazaGround(0, 0).height, 0);
   let treeStarPos = new THREE.Vector3(0, 14.3, 0);
@@ -644,6 +1118,8 @@ function processLoadedMarketGlb(
   };
 
   const ornamentSet = new Set<THREE.Mesh>();
+  const ornamentRootNodes = new Set<THREE.Object3D>();
+  const origMatMap = new Map<THREE.Mesh, OrigMeshMaterialMeta>();
   const seenInteractIds = new Set<string>();
   const box = new THREE.Box3();
   const size = new THREE.Vector3();
@@ -653,6 +1129,11 @@ function processLoadedMarketGlb(
   gltf.scene.traverse((obj) => {
     const name = obj.name ?? '';
     const lower = name.toLowerCase();
+
+    // Ensure no GLB-authored lights ever cast shadow maps (only moonlight & headlamp cast shadows in App.ts)
+    if (obj instanceof THREE.Light) {
+      obj.castShadow = false;
+    }
 
     // 1) UCX_* Collision Hull Extraction
     if (lower.startsWith('ucx_')) {
@@ -702,14 +1183,20 @@ function processLoadedMarketGlb(
       firePitPositions.push(worldPos.clone());
     }
 
-    if (lower === 'toycarouselpivot' || lower.includes('toycarouselpivot')) {
+    if (
+      lower === 'toycarouselpivot' ||
+      (!toyCarouselPivot && lower.includes('toycarouselpivot'))
+    ) {
       toyCarouselPivot = obj;
     }
 
-    if (lower.includes('treestar')) {
-      obj.getWorldPosition(worldPos);
-      treeStarPos.copy(worldPos);
-      foundTreeStar = true;
+    if (lower.includes('treestar') && !(obj instanceof THREE.Light)) {
+      if (!treeStarNode || lower === 'treestar') treeStarNode = obj;
+      if (!foundTreeStar || lower === 'treestar') {
+        obj.getWorldPosition(worldPos);
+        treeStarPos.copy(worldPos);
+        foundTreeStar = true;
+      }
     } else if (lower === 'herochristmastree' || lower === 'herotree') {
       obj.getWorldPosition(worldPos);
       treePosition.copy(worldPos);
@@ -725,15 +1212,32 @@ function processLoadedMarketGlb(
       glbHasFestoonWires = true;
     }
 
-    if (lower.startsWith('ornamentdisplay')) {
+    const parentNameLower = (obj.parent?.name ?? '').toLowerCase();
+
+    if (
+      lower.startsWith('ornamentdisplay') &&
+      !parentNameLower.startsWith('ornamentdisplay')
+    ) {
+      ornamentRootNodes.add(obj);
       obj.traverse((child) => {
         if (child instanceof THREE.Mesh) {
-          ornamentSet.add(child);
+          const childMat = !Array.isArray(child.material)
+            ? (child.material as THREE.Material | null)
+            : null;
+          const childMatLower = (childMat?.name ?? '').toLowerCase();
+          // Keep brass ornament hanger caps static & brass; glass baubles recolor on E!
+          if (!childMatLower.includes('brass')) {
+            ornamentSet.add(child);
+          }
         }
       });
     }
 
-    if (lower.startsWith('interact_') && !seenInteractIds.has(name)) {
+    if (
+      lower.startsWith('interact_') &&
+      !parentNameLower.startsWith('interact_') &&
+      !seenInteractIds.has(name)
+    ) {
       seenInteractIds.add(name);
       const spec = classifyInteractNode(name);
       obj.getWorldPosition(worldPos);
@@ -748,7 +1252,7 @@ function processLoadedMarketGlb(
       });
     }
 
-    // 3) Mesh Material Upgrade to TSL Shaders & Shadow Config
+    // 3) Mesh Material Upgrade to TSL Shaders & Smart Shadow Culling
     if (obj instanceof THREE.Mesh) {
       const parentLower = (obj.parent?.name ?? '').toLowerCase();
       const origMatSingle = !Array.isArray(obj.material)
@@ -766,6 +1270,8 @@ function processLoadedMarketGlb(
           parentLower.includes('overheadfestoonlights'))
       ) {
         obj.visible = false;
+        obj.castShadow = false;
+        obj.receiveShadow = false;
         return;
       }
 
@@ -774,19 +1280,31 @@ function processLoadedMarketGlb(
         ensurePlazaGroundVertexColors(obj);
       }
 
+      const ancestorTag = getAncestorTag(obj, gltf.scene);
+      box.setFromObject(obj);
+      if (!box.isEmpty()) {
+        box.getCenter(center);
+      } else {
+        obj.getWorldPosition(center);
+      }
+
       if (Array.isArray(obj.material)) {
         let firstMatName = '';
         obj.material = obj.material.map((orig) => {
           if (!firstMatName && orig?.name) firstMatName = orig.name;
           return resolveTSLMaterial(obj, orig, upgradeCtx) ?? orig;
         });
-        configureMeshShadows(obj, firstMatName);
+        configureMarketMeshShadows(obj, firstMatName, ancestorTag, center);
       } else {
+        origMatMap.set(obj, {
+          origMatName: origMatSingle?.name ?? '',
+          origMat: origMatSingle,
+        });
         const upgraded = resolveTSLMaterial(obj, origMatSingle, upgradeCtx);
         if (upgraded) {
           obj.material = upgraded;
         }
-        configureMeshShadows(obj, origMatSingle?.name ?? '');
+        configureMarketMeshShadows(obj, origMatSingle?.name ?? '', ancestorTag, center);
       }
     }
   });
@@ -865,6 +1383,7 @@ function processLoadedMarketGlb(
     const fireLight = new THREE.PointLight(0xff7426, 12, 11, 1.65);
     fireLight.name = `FirePitLight_${idx + 1}`;
     fireLight.position.set(fp.x, fp.y + 0.35, fp.z);
+    fireLight.castShadow = false;
     marketGroup.add(fireLight);
     lanternLights.push(fireLight);
   });
@@ -900,6 +1419,7 @@ function processLoadedMarketGlb(
         gy + 2.2,
         stall5.z - Math.sin(stall5.yaw) * offset + Math.cos(stall5.yaw) * 1.45,
       );
+      ll.castShadow = false;
       marketGroup.add(ll);
       lanternLights.push(ll);
     }
@@ -907,6 +1427,7 @@ function processLoadedMarketGlb(
   const stationCanopyLight = new THREE.PointLight(0xffc36d, 15, 16, 1.5);
   stationCanopyLight.name = 'StationCanopyLight';
   stationCanopyLight.position.set(12.5, 2.9, 16.5);
+  stationCanopyLight.castShadow = false;
   marketGroup.add(stationCanopyLight);
   lanternLights.push(stationCanopyLight);
 
@@ -976,6 +1497,85 @@ function processLoadedMarketGlb(
 
   marketGroup.updateMatrixWorld(true);
 
+  // Build bilinear ground height sampler from PlazaGround before static transform freezing
+  const resolvedPlazaMesh = plazaGroundMesh as THREE.Mesh | null;
+  const resolvedTreeStar = treeStarNode as THREE.Object3D | undefined;
+  const resolvedCarousel = toyCarouselPivot as THREE.Object3D | undefined;
+  const groundSampler = createGroundSamplerFromGlbPlaza(resolvedPlazaMesh);
+
+  // 4) Batch Stall 2 glass ornaments by color into OrnamentDisplay_Group_* meshes
+  //    (leaves OrnamentDisplay_01..12 nodes intact & lets brass hanger caps batch statically!)
+  ornamentMeshes = batchOrnamentDisplayMeshes(ornamentMeshes, marketGroup);
+
+  // 5) Consolidate flat untextured solid-color GLB materials & batch ToyCarouselPivot internals
+  const marketExcludeRoots = new Set<THREE.Object3D>([
+    fairyLightMesh,
+    ...ornamentMeshes,
+  ]);
+  if (resolvedPlazaMesh) marketExcludeRoots.add(resolvedPlazaMesh);
+  if (resolvedCarousel) marketExcludeRoots.add(resolvedCarousel);
+  if (resolvedTreeStar) marketExcludeRoots.add(resolvedTreeStar);
+
+  if (resolvedCarousel) {
+    consolidateFlatMarketMaterials(
+      resolvedCarousel,
+      shaders,
+      origMatMap,
+      new Set<THREE.Object3D>(),
+    );
+    batchStaticMeshes(resolvedCarousel, {
+      namePrefix: 'CarouselBatched',
+      freezeStaticTransforms: true,
+    });
+    resolvedCarousel.matrixAutoUpdate = true;
+  }
+
+  consolidateFlatMarketMaterials(
+    marketGroup,
+    shaders,
+    origMatMap,
+    marketExcludeRoots,
+  );
+
+  // 6) Static material batching across the entire market world (582 primitives -> ~33 static batches!)
+  const preserveNodes: THREE.Object3D[] = [
+    ...interactables.map((it) => it.object),
+    ...ornamentRootNodes,
+  ];
+  batchStaticMeshes(marketGroup, {
+    excludeRoots: marketExcludeRoots,
+    shouldExcludeSubtree: (obj) => {
+      const lower = (obj.name ?? '').toLowerCase();
+      return (
+        lower === 'toycarouselpivot' ||
+        lower === 'treestar' ||
+        lower === 'herotreestar' ||
+        lower === 'plazaground' ||
+        lower === 'fairylightbulbs' ||
+        lower.startsWith('ucx_')
+      );
+    },
+    preserveNodes,
+    namePrefix: 'Batched',
+    freezeStaticTransforms: true,
+  });
+
+  // Freeze static root leaf meshes (`PlazaGround`, `FairyLightBulbs`) while keeping animated nodes live
+  if (resolvedPlazaMesh) {
+    resolvedPlazaMesh.updateMatrix();
+    resolvedPlazaMesh.matrixAutoUpdate = false;
+  }
+  fairyLightMesh.updateMatrix();
+  fairyLightMesh.matrixAutoUpdate = false;
+  if (resolvedTreeStar) {
+    resolvedTreeStar.matrixAutoUpdate = true;
+  }
+  if (resolvedCarousel) {
+    resolvedCarousel.matrixAutoUpdate = true;
+  }
+
+  marketGroup.updateMatrixWorld(true);
+
   return {
     marketGroup,
     trackData,
@@ -990,7 +1590,7 @@ function processLoadedMarketGlb(
     ornamentMeshes,
     toyCarouselPivot,
     lanternLights,
-    groundSampler: createGroundSamplerFromGlbPlaza(plazaGroundMesh),
+    groundSampler,
   };
 }
 
@@ -1038,7 +1638,7 @@ function ensureSocket(
   return fallback;
 }
 
-function processLoadedTrainGlb(
+export function processLoadedTrainGlb(
   gltf: GLTF,
   shaders: TSLShaderBundle,
 ): TrainSockets | null {
@@ -1054,23 +1654,28 @@ function processLoadedTrainGlb(
 
   gltf.scene.updateMatrixWorld(true);
 
-  // Upgrade all train mesh materials to TSL metal/ember/enamel shaders
+  // Upgrade all train mesh materials to TSL metal/ember/enamel shaders & cull small shadow casters
   gltf.scene.traverse((obj) => {
+    if (obj instanceof THREE.Light) {
+      obj.castShadow = false;
+      return;
+    }
     if (!(obj instanceof THREE.Mesh)) return;
+    const ancestorTag = getAncestorTag(obj, gltf.scene);
     if (Array.isArray(obj.material)) {
       let firstMatName = '';
       obj.material = obj.material.map((orig) => {
         if (!firstMatName && orig?.name) firstMatName = orig.name;
         return resolveTSLMaterial(obj, orig, upgradeCtx) ?? orig;
       });
-      configureMeshShadows(obj, firstMatName);
+      configureTrainMeshShadows(obj, firstMatName, ancestorTag);
     } else {
       const origMat = obj.material as THREE.Material | null;
       const upgraded = resolveTSLMaterial(obj, origMat, upgradeCtx);
       if (upgraded) {
         obj.material = upgraded;
       }
-      configureMeshShadows(obj, origMat?.name ?? '');
+      configureTrainMeshShadows(obj, origMat?.name ?? '', ancestorTag);
     }
   });
 
@@ -1147,7 +1752,9 @@ function processLoadedTrainGlb(
   for (const lantern of [lanternF, lanternR]) {
     const hasLight = lantern.children.some((c) => c instanceof THREE.PointLight);
     if (!hasLight) {
-      lantern.add(new THREE.PointLight(0xffc368, 7, 9, 1.6));
+      const pl = new THREE.PointLight(0xffc368, 7, 9, 1.6);
+      pl.castShadow = false;
+      lantern.add(pl);
     }
   }
 
@@ -1167,6 +1774,59 @@ function processLoadedTrainGlb(
     }
   }
   const crankRadius = Number(Math.min(0.22, Math.max(0.14, wheelRadius * 0.476)).toFixed(3));
+
+  // Batch static sub-meshes in each train car's local space while preserving every animated wheel, rod, & socket!
+  batchStaticMeshes(locomotive, {
+    excludeRoots: [
+      wheelFL,
+      wheelFR,
+      wheelRL,
+      wheelRR,
+      rodL,
+      rodR,
+      chimney,
+      firebox,
+      headlamp,
+      cylinderL,
+      cylinderR,
+    ],
+    shouldExcludeSubtree: (obj) => {
+      const l = (obj.name ?? '').toLowerCase();
+      return (
+        l.startsWith('wheel_') ||
+        l.startsWith('drivewheel_') ||
+        l.startsWith('rod_') ||
+        l.startsWith('couplingrod') ||
+        l.startsWith('connectingrod') ||
+        l.startsWith('socket_')
+      );
+    },
+    namePrefix: 'LocoBatched',
+    freezeStaticTransforms: true,
+  });
+
+  batchStaticMeshes(resolvedTender, {
+    shouldExcludeSubtree: (obj) => (obj.name ?? '').toLowerCase().startsWith('socket_'),
+    namePrefix: 'TenderBatched',
+    freezeStaticTransforms: true,
+  });
+
+  batchStaticMeshes(carriage, {
+    excludeRoots: [passengerSeat, lanternF, lanternR],
+    shouldExcludeSubtree: (obj) => (obj.name ?? '').toLowerCase().startsWith('socket_'),
+    namePrefix: 'CarriageBatched',
+    freezeStaticTransforms: true,
+  });
+
+  // Ensure articulated cars, driving wheels & coupling rods keep dynamic matrix updates enabled
+  root.matrixAutoUpdate = true;
+  locomotive.matrixAutoUpdate = true;
+  resolvedTender.matrixAutoUpdate = true;
+  carriage.matrixAutoUpdate = true;
+  for (const dyn of [wheelFL, wheelFR, wheelRL, wheelRR, rodL, rodR]) {
+    dyn.matrixAutoUpdate = true;
+  }
+  root.updateMatrixWorld(true);
 
   return {
     root,

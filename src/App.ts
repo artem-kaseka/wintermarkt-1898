@@ -41,6 +41,7 @@ import type {
   InteractableTarget,
   LoadedWorld,
   PhotoModeState,
+  QualityPreset,
   RendererBackend,
   TimeMood,
   TrainFrameEvent,
@@ -226,17 +227,129 @@ const APERTURE_DOF_SETTINGS: Record<
   11: { focalLength: 36.0, bokehScale: 0.25 },
 };
 
-const POOLED_FIRE_LIGHT_COUNT = 4;
-const POOLED_STREET_LIGHT_COUNT = 4;
+interface QualityPresetConfig {
+  id: QualityPreset;
+  label: string;
+  toastDetail: string;
+  maxDpr: number;
+  drsEnabled: boolean;
+  drsMinScale: number;
+  drsMaxScale: number;
+  useMrtGtao: boolean;
+  gtaoScale: number;
+  gtaoSamples: number;
+  bloomResolutionScale: number;
+  bloomThreshold: number;
+  bloomRadius: number;
+  enableFilmGrain: boolean;
+  moonShadowSize: number;
+  moonShadowUpdateInterval: number;
+  headlampCastShadow: boolean;
+  headlampShadowSize: number;
+  pointLightBudget: number;
+}
+
+const QUALITY_PRESETS: Record<QualityPreset, QualityPresetConfig> = {
+  performance: {
+    id: 'performance',
+    label: 'Performance (60 FPS)',
+    toastDetail: '1.0x DPR + DRS · 4 pooled lights · lean bloom',
+    maxDpr: 1.0,
+    drsEnabled: true,
+    drsMinScale: 0.75,
+    drsMaxScale: 1.0,
+    useMrtGtao: false,
+    gtaoScale: 0.4,
+    gtaoSamples: 6,
+    bloomResolutionScale: 0.28,
+    bloomThreshold: 0.92,
+    bloomRadius: 0.5,
+    enableFilmGrain: false,
+    moonShadowSize: 1024,
+    moonShadowUpdateInterval: 4,
+    headlampCastShadow: false,
+    headlampShadowSize: 512,
+    pointLightBudget: 4,
+  },
+  balanced: {
+    id: 'balanced',
+    label: 'Balanced (60 FPS)',
+    toastDetail: '1.35x DPR + DRS · 6 pooled lights · warm bloom',
+    maxDpr: 1.35,
+    drsEnabled: true,
+    drsMinScale: 0.82,
+    drsMaxScale: 1.0,
+    useMrtGtao: false,
+    gtaoScale: 0.4,
+    gtaoSamples: 6,
+    bloomResolutionScale: 0.35,
+    bloomThreshold: 0.9,
+    bloomRadius: 0.55,
+    enableFilmGrain: true,
+    moonShadowSize: 1024,
+    moonShadowUpdateInterval: 2,
+    headlampCastShadow: true,
+    headlampShadowSize: 512,
+    pointLightBudget: 6,
+  },
+  ultra: {
+    id: 'ultra',
+    label: 'Ultra Fidelity',
+    toastDetail: '1.75x DPR · MRT GTAO · 2K shadows · 8 pooled lights',
+    maxDpr: 1.75,
+    drsEnabled: false,
+    drsMinScale: 1.0,
+    drsMaxScale: 1.0,
+    useMrtGtao: true,
+    gtaoScale: 0.4,
+    gtaoSamples: 6,
+    bloomResolutionScale: 0.5,
+    bloomThreshold: 0.9,
+    bloomRadius: 0.55,
+    enableFilmGrain: true,
+    moonShadowSize: 2048,
+    moonShadowUpdateInterval: 1,
+    headlampCastShadow: true,
+    headlampShadowSize: 1024,
+    pointLightBudget: 8,
+  },
+};
+
+const QUALITY_CYCLE: readonly QualityPreset[] = [
+  'balanced',
+  'performance',
+  'ultra',
+];
+
+const MAX_POOLED_POINT_LIGHTS = 8;
+const DRS_SAMPLE_INTERVAL_S = 1.2;
+const DRS_FPS_LOW = 54;
+const DRS_FPS_HIGH = 59;
+const DRS_STEP_DOWN_FACTOR = 0.92;
+const DRS_STEP_UP_FACTOR = 1.05;
+const HUD_TELEMETRY_INTERVAL_S = 0.1;
 const STAR_COUNT = 1_400;
 
-interface ManagedPointLight {
-  light: THREE.PointLight;
-  worldPos: THREE.Vector3;
-  baseIntensity: number;
+type VirtualLightRole =
+  | 'tree-star'
+  | 'stall'
+  | 'stall5'
+  | 'station'
+  | 'fire'
+  | 'street'
+  | 'carriage';
+
+interface VirtualPointLight {
+  position: THREE.Vector3;
   baseColor: THREE.Color;
+  baseIntensity: number;
+  distance: number;
+  decay: number;
+  role: VirtualLightRole;
   phase: number;
-  role: 'stall' | 'stall5' | 'station' | 'street' | 'tree-star';
+  priority: number;
+  firePitIndex: number;
+  followObject: THREE.Object3D | null;
 }
 
 interface FirePitRecord {
@@ -245,14 +358,7 @@ interface FirePitRecord {
   boost: number;
 }
 
-interface StreetLampAnchor {
-  position: THREE.Vector3;
-  baseIntensity: number;
-  baseColor: THREE.Color;
-  phase: number;
-}
-
-type PostPipelineTier = 'full' | 'lean' | 'direct';
+type PipelineFallbackTier = 'standard' | 'lean' | 'direct';
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -302,9 +408,21 @@ export class WintermarktApp {
   private particles!: WinterParticles;
   private hud!: HUD;
 
+  // Quality preset, Adaptive DRS & shadow cadence state
+  private qualityPreset: QualityPreset = 'balanced';
+  private drsScale = 1.0;
+  private drsSampleTime = 0;
+  private drsSampleFrames = 0;
+  private drsCooldownRemaining = 2.0;
+  private appliedPixelRatio = 1.0;
+  private moonShadowFrameCounter = 0;
+
   // Post-processing state & TSL uniforms
   private renderPipeline: THREE.RenderPipeline | null = null;
-  private pipelineTier: PostPipelineTier = 'full';
+  private pipelineFallbackTier: PipelineFallbackTier = 'standard';
+  private pipelineWithDof = false;
+  private dofSupported = true;
+  private readonly pipelineDisposables: Array<{ dispose: () => void }> = [];
   private readonly uBloomStrength = uniform(0.46);
   private readonly uDofFocusDistance = uniform(12.5);
   private readonly uDofFocalLength = uniform(8.2);
@@ -321,7 +439,7 @@ export class WintermarktApp {
   private readonly uStarCamUp = uniform(new THREE.Vector3(0, 1, 0));
   private readonly uStarVisibility = uniform(0.74);
 
-  // Key, locomotive & pooled local lights
+  // Key, locomotive & unified virtual local light pool
   private moonLight!: THREE.DirectionalLight;
   private hemiLight!: THREE.HemisphereLight;
   private headlampSpot!: THREE.SpotLight;
@@ -330,11 +448,18 @@ export class WintermarktApp {
   private readonly uHeadlampConeOpacity = uniform(0.115);
   private fireboxLight!: THREE.PointLight;
 
-  private readonly managedLights: ManagedPointLight[] = [];
-  private readonly pooledFireLights: THREE.PointLight[] = [];
+  private readonly pooledPointLights: THREE.PointLight[] = [];
+  private readonly virtualLights: VirtualPointLight[] = [];
+  private readonly movingVirtualLightIndices: number[] = [];
   private readonly firePits: FirePitRecord[] = [];
-  private readonly pooledStreetLights: THREE.PointLight[] = [];
-  private readonly streetLampAnchors: StreetLampAnchor[] = [];
+  private readonly poolSlotOwners = new Int32Array(MAX_POOLED_POINT_LIGHTS).fill(-1);
+  private readonly poolSlotFade = new Float32Array(MAX_POOLED_POINT_LIGHTS);
+  private vplScores = new Float64Array(0);
+  private vplSelected = new Uint8Array(0);
+  private vplAssignedSlot = new Int32Array(0);
+  private readonly vplTopIndices = new Int32Array(MAX_POOLED_POINT_LIGHTS);
+  private lightPoolFrameCounter = 0;
+  private lightPoolSortDirty = true;
   private treeStarMesh: THREE.Object3D | null = null;
   private treeStarBaseY = 14.3;
 
@@ -365,6 +490,7 @@ export class WintermarktApp {
   // Autofocus & frame telemetry
   private readonly raycaster = new THREE.Raycaster();
   private readonly centerNdc = new THREE.Vector2(0, 0);
+  private autofocusRoots: THREE.Object3D[] = [];
   private autofocusFrameCounter = 0;
   private targetFocusDistance = 12.5;
 
@@ -374,6 +500,8 @@ export class WintermarktApp {
   private fpsAccumTime = 0;
   private fpsAccumFrames = 0;
   private smoothedFps = 60;
+  private hudTelemetryTimer = 0;
+  private hudDirty = false;
   private welcomeDismissed = false;
   private prevTrainState: TrainState = 'cruising';
   private audioGestureUnlocked = false;
@@ -388,12 +516,12 @@ export class WintermarktApp {
   private readonly tmpCylLeftPos = new THREE.Vector3();
   private readonly tmpCylRightPos = new THREE.Vector3();
   private readonly tmpCamPos = new THREE.Vector3();
+  private readonly tmpCamForward = new THREE.Vector3();
   private readonly tmpCamRight = new THREE.Vector3();
   private readonly tmpCamUp = new THREE.Vector3();
   private readonly tmpCamBack = new THREE.Vector3();
   private readonly tmpColorA = new THREE.Color();
   private readonly tmpColorB = new THREE.Color();
-  private readonly tmpSortIndices: number[] = [];
 
   private readonly hudState: HUDState = {
     fps: 60,
@@ -415,6 +543,8 @@ export class WintermarktApp {
     headBobEnabled: true,
     muted: false,
     isLocked: false,
+    quality: 'balanced',
+    renderScale: 1.0,
   };
 
   constructor(canvas: HTMLCanvasElement, hudRoot: HTMLElement) {
@@ -438,6 +568,7 @@ export class WintermarktApp {
         this.controller?.setAperture(fStop);
       },
       onToggleMute: () => this.toggleMute(),
+      onCycleQuality: () => this.cycleQualityPreset(),
     });
     this.hud.showWelcome(true);
     this.hud.setLoading('Initializing Three.js WebGPU renderer...');
@@ -448,13 +579,12 @@ export class WintermarktApp {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.applyEffectivePixelRatio(true);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = MOOD_PRESETS[this.mood].exposure;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     await this.renderer.init();
 
@@ -496,6 +626,7 @@ export class WintermarktApp {
     });
     this.scene.add(this.world.marketGroup);
     this.scene.add(this.world.trainSockets.root);
+    this.autofocusRoots = [this.world.marketGroup, this.world.trainSockets.root];
 
     this.assetSourceLabel = this.formatAssetSourceLabel(this.world.source);
     this.locateTreeStarMesh();
@@ -539,14 +670,17 @@ export class WintermarktApp {
         onInteract: (target) => this.handleInteract(target),
         onFocusChange: (target) => {
           this.hudState.focusedInteractable = target;
+          this.hudDirty = true;
         },
         onLockChange: (locked) => {
           this.hudState.isLocked = locked;
+          this.hudDirty = true;
         },
         onRideChange: (riding) => this.handleRideChange(riding),
         onPhotoModeChange: (photoState) => this.handlePhotoModeChange(photoState),
         onHeadBobChange: (enabled) => {
           this.hudState.headBobEnabled = enabled;
+          this.hudDirty = true;
           this.hud.showToast(
             enabled ? 'Walking head-bob enabled' : 'Walking head-bob disabled',
             2000,
@@ -555,13 +689,15 @@ export class WintermarktApp {
       },
     );
 
-    // 13. Build resilient node-based RenderPipeline (GTAO + Bloom + Photo DoF + Vignette/Grain)
+    // 13. Build resilient node-based RenderPipeline (DoF omitted outside Photo Mode!)
     this.hud.setLoading('Configuring TSL post-processing pipeline...');
-    this.buildPostProcessingPipeline('full');
+    this.buildPostProcessingPipeline('standard');
 
-    // Sync initial transforms & uniforms before first visible frame
+    // Sync initial transforms, pooled plaza lights & uniforms before first visible frame
+    this.camera.updateMatrixWorld();
     this.syncInitialHUDState();
     this.syncLocomotiveLightsAndUniforms(0, 0);
+    this.updateLocalLights(0.016, 0, true);
     this.bindGlobalListeners();
 
     // Mark loading finished so "Click to Enter Market" activates smoothly
@@ -1036,13 +1172,14 @@ export class WintermarktApp {
   }
 
   // ---------------------------------------------------------------------------
-  // Shadowed Key, Locomotive & Pooled Local Lighting Rig
+  // Shadowed Key, Locomotive & Unified Virtual Local Light Pool
   // ---------------------------------------------------------------------------
 
   private setupLightingRig(): void {
     const initialMood = MOOD_PRESETS[this.mood];
+    const initialQuality = QUALITY_PRESETS[this.qualityPreset];
 
-    // 1. Moonlight DirectionalLight (2048x2048 soft shadows across 60m plaza)
+    // 1. Moonlight DirectionalLight (resolution & update cadence controlled by QualityPreset)
     this.moonLight = new THREE.DirectionalLight(
       initialMood.moonColor.getHex(),
       initialMood.moonIntensity,
@@ -1055,7 +1192,10 @@ export class WintermarktApp {
       moonDir.z * 48,
     );
     this.moonLight.castShadow = true;
-    this.moonLight.shadow.mapSize.set(2048, 2048);
+    this.moonLight.shadow.mapSize.set(
+      initialQuality.moonShadowSize,
+      initialQuality.moonShadowSize,
+    );
     this.moonLight.shadow.camera.left = -34;
     this.moonLight.shadow.camera.right = 34;
     this.moonLight.shadow.camera.top = 34;
@@ -1075,7 +1215,7 @@ export class WintermarktApp {
     this.hemiLight.name = 'WinterHemisphereLight';
     this.scene.add(this.hemiLight);
 
-    // 3. Moving Locomotive Headlamp SpotLight (shadow-casting, warm 2600K) + volumetric cone
+    // 3. Moving Locomotive Headlamp SpotLight (warm 2600K) + volumetric cone
     this.headlampSpot = new THREE.SpotLight(
       0xffd59a,
       62,
@@ -1085,8 +1225,11 @@ export class WintermarktApp {
       1.5,
     );
     this.headlampSpot.name = 'LocomotiveHeadlampSpot';
-    this.headlampSpot.castShadow = true;
-    this.headlampSpot.shadow.mapSize.set(1024, 1024);
+    this.headlampSpot.castShadow = initialQuality.headlampCastShadow;
+    this.headlampSpot.shadow.mapSize.set(
+      initialQuality.headlampShadowSize,
+      initialQuality.headlampShadowSize,
+    );
     this.headlampSpot.shadow.camera.near = 0.45;
     this.headlampSpot.shadow.camera.far = 38;
     this.headlampSpot.shadow.bias = -0.0006;
@@ -1141,136 +1284,425 @@ export class WintermarktApp {
     this.fireboxLight.castShadow = false;
     this.scene.add(this.fireboxLight);
 
-    // 5. Register & pool world plaza lights cleanly BEFORE first render
-    //    (keeping visible light set constant prevents runtime shader recompiles!)
+    // 5. Detach ALL individual PointLights from world.marketGroup & carriage lanterns
+    //    and virtualize them into a single unified fixed-size 8-light hardware pool
+    //    (eliminates 22+ simultaneous PointLights per pixel with ZERO runtime shader recompiles!)
     this.world.marketGroup.updateMatrixWorld(true);
+    this.world.trainSockets.root.updateMatrixWorld(true);
 
-    if (this.world.treeStarLight) {
-      this.managedLights.push({
-        light: this.world.treeStarLight,
-        worldPos: this.world.treeStarLight.getWorldPosition(new THREE.Vector3()),
-        baseIntensity: this.world.treeStarLight.intensity,
-        baseColor: this.world.treeStarLight.color.clone(),
-        phase: 0.4,
-        role: 'tree-star',
+    const harvestedLights = new Set<THREE.PointLight>();
+    const addVirtualLight = (record: VirtualPointLight): void => {
+      const idx = this.virtualLights.length;
+      this.virtualLights.push(record);
+      if (record.followObject) {
+        this.movingVirtualLightIndices.push(idx);
+      }
+    };
+
+    // 5a. Fire pits & chestnut braziers from world.firePitPositions
+    this.world.firePitPositions.forEach((pos, idx) => {
+      const phase = idx * 1.93 + 0.5;
+      this.firePits.push({
+        position: pos.clone(),
+        phase,
+        boost: 0,
       });
-    }
-
-    this.world.stallLights.forEach((light, idx) => {
-      this.managedLights.push({
-        light,
-        worldPos: light.getWorldPosition(new THREE.Vector3()),
-        baseIntensity: light.intensity,
-        baseColor: light.color.clone(),
-        phase: idx * 1.41 + 0.7,
-        role: 'stall',
+      addVirtualLight({
+        position: new THREE.Vector3(pos.x, pos.y + 0.42, pos.z),
+        baseColor: new THREE.Color(0xff7426),
+        baseIntensity: 13.5,
+        distance: 12.5,
+        decay: 1.65,
+        role: 'fire',
+        phase,
+        priority: 1.26,
+        firePitIndex: idx,
+        followObject: null,
       });
     });
 
-    // Classify world.lanternLights: reclaim individual fire lights into our 4 pooled fire lights,
-    // keep Stall 5 brass star lanterns & station canopy light, and pool streetlamp lights cleanly
+    const isNearFirePit = (pos: THREE.Vector3): boolean => {
+      for (let i = 0; i < this.firePits.length; i++) {
+        const fp = this.firePits[i].position;
+        const dx = pos.x - fp.x;
+        const dz = pos.z - fp.z;
+        if (dx * dx + dz * dz < 1.44 && Math.abs(pos.y - fp.y) < 1.5) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    // 5b. Hero Christmas Tree Bethlehem Star PointLight
+    if (this.world.treeStarLight) {
+      const light = this.world.treeStarLight;
+      harvestedLights.add(light);
+      addVirtualLight({
+        position: light.getWorldPosition(new THREE.Vector3()),
+        baseColor: light.color.clone(),
+        baseIntensity: light.intensity,
+        distance: light.distance > 0 ? light.distance : 34,
+        decay: light.decay || 1.45,
+        role: 'tree-star',
+        phase: 0.4,
+        priority: 1.6,
+        firePitIndex: -1,
+        followObject: null,
+      });
+      light.parent?.remove(light);
+    }
+
+    // 5c. Market stall interior warm tungsten PointLights
+    this.world.stallLights.forEach((light, idx) => {
+      if (harvestedLights.has(light)) return;
+      harvestedLights.add(light);
+      addVirtualLight({
+        position: light.getWorldPosition(new THREE.Vector3()),
+        baseColor: light.color.clone(),
+        baseIntensity: light.intensity,
+        distance: light.distance > 0 ? light.distance : 13.5,
+        decay: light.decay || 1.65,
+        role: 'stall',
+        phase: idx * 1.41 + 0.7,
+        priority: 1.18,
+        firePitIndex: -1,
+        followObject: null,
+      });
+      light.parent?.remove(light);
+    });
+
+    // 5d. Stall 5 brass star lanterns, station canopy light, streetlamps & duplicate fire lights
     let streetIdx = 0;
     let stall5Idx = 0;
-
     for (const light of this.world.lanternLights) {
+      if (harvestedLights.has(light)) continue;
+      harvestedLights.add(light);
+
       const lower = (light.name ?? '').toLowerCase();
       const worldPos = light.getWorldPosition(new THREE.Vector3());
+      light.parent?.remove(light);
 
       if (
         lower.includes('fire') ||
         lower.includes('brazier') ||
-        lower.includes('pit')
+        lower.includes('pit') ||
+        isNearFirePit(worldPos)
       ) {
-        // Detach per-pit light so our 4 pooled fire-basket PointLights drive all pits efficiently
-        light.parent?.remove(light);
+        // Already represented cleanly by firePitPositions records
         continue;
       }
 
       if (lower.includes('stall5') || lower.includes('lanternlight')) {
-        this.managedLights.push({
-          light,
-          worldPos,
-          baseIntensity: light.intensity,
+        // Prioritize the center Stall 5 star lantern higher so flanking bulbs don't crowd the pool
+        const isCenter = stall5Idx === 1;
+        addVirtualLight({
+          position: worldPos,
           baseColor: light.color.clone(),
-          phase: stall5Idx++ * 1.15,
+          baseIntensity: light.intensity,
+          distance: light.distance > 0 ? light.distance : 10,
+          decay: light.decay || 1.6,
           role: 'stall5',
+          phase: stall5Idx * 1.15,
+          priority: isCenter ? 1.16 : 0.92,
+          firePitIndex: -1,
+          followObject: null,
         });
+        stall5Idx++;
         continue;
       }
 
       if (lower.includes('station')) {
-        this.managedLights.push({
-          light,
-          worldPos,
-          baseIntensity: light.intensity,
+        addVirtualLight({
+          position: worldPos,
           baseColor: light.color.clone(),
-          phase: 2.3,
+          baseIntensity: light.intensity,
+          distance: light.distance > 0 ? light.distance : 16,
+          decay: light.decay || 1.5,
           role: 'station',
+          phase: 2.3,
+          priority: 1.12,
+          firePitIndex: -1,
+          followObject: null,
         });
         continue;
       }
 
-      // Streetlamp light: pool nearest 4 if more than 4 exist
-      this.streetLampAnchors.push({
+      addVirtualLight({
         position: worldPos,
-        baseIntensity: light.intensity,
         baseColor: light.color.clone(),
+        baseIntensity: light.intensity,
+        distance: light.distance > 0 ? light.distance : 14,
+        decay: light.decay || 1.65,
+        role: 'street',
         phase: streetIdx * 1.73,
+        priority: 0.88,
+        firePitIndex: -1,
+        followObject: null,
       });
-
-      if (this.pooledStreetLights.length < POOLED_STREET_LIGHT_COUNT) {
-        this.pooledStreetLights.push(light);
-      } else {
-        light.parent?.remove(light);
-      }
       streetIdx++;
     }
 
-    // Build fire pit records from world.firePitPositions and mount 4 pooled fire-basket PointLights
-    this.world.firePitPositions.forEach((pos, idx) => {
-      this.firePits.push({
-        position: pos.clone(),
-        phase: idx * 1.93 + 0.5,
-        boost: 0,
+    // 5e. Safety sweep: detach any stray PointLights embedded inside world.marketGroup
+    const strayMarketLights: THREE.PointLight[] = [];
+    this.world.marketGroup.traverse((obj) => {
+      if (obj instanceof THREE.PointLight && !harvestedLights.has(obj)) {
+        strayMarketLights.push(obj);
+      }
+    });
+    for (const light of strayMarketLights) {
+      harvestedLights.add(light);
+      const worldPos = light.getWorldPosition(new THREE.Vector3());
+      light.parent?.remove(light);
+      if (!isNearFirePit(worldPos)) {
+        addVirtualLight({
+          position: worldPos,
+          baseColor: light.color.clone(),
+          baseIntensity: light.intensity,
+          distance: light.distance > 0 ? light.distance : 12,
+          decay: light.decay || 1.65,
+          role: 'street',
+          phase: streetIdx++ * 1.73,
+          priority: 0.84,
+          firePitIndex: -1,
+          followObject: null,
+        });
+      }
+    }
+
+    // 5f. Virtualize moving Winterbahn carriage lantern PointLights so they only occupy
+    //     pool slots when the train approaches or the player is riding aboard
+    this.world.trainSockets.carriageLanterns.forEach((socket, idx) => {
+      const childLights: THREE.PointLight[] = [];
+      for (const child of socket.children) {
+        if (child instanceof THREE.PointLight) {
+          childLights.push(child);
+        }
+      }
+      const refLight = childLights[0];
+      for (const cl of childLights) {
+        cl.parent?.remove(cl);
+      }
+      addVirtualLight({
+        position: socket.getWorldPosition(new THREE.Vector3()),
+        baseColor: refLight ? refLight.color.clone() : new THREE.Color(0xffc368),
+        baseIntensity: refLight ? refLight.intensity : 7,
+        distance: refLight && refLight.distance > 0 ? refLight.distance : 9,
+        decay: refLight ? refLight.decay : 1.6,
+        role: 'carriage',
+        phase: idx * 2.1 + 0.9,
+        priority: 0.92,
+        firePitIndex: -1,
+        followObject: socket,
       });
     });
 
-    const firePoolSize = Math.min(
-      POOLED_FIRE_LIGHT_COUNT,
-      Math.max(1, this.firePits.length),
-    );
-    for (let i = 0; i < firePoolSize; i++) {
-      const pl = new THREE.PointLight(0xff7426, 13.5, 12.5, 1.65);
-      pl.name = `PooledFireBasketLight_${i + 1}`;
+    // 6. Mount ONE fixed pool of MAX_POOLED_POINT_LIGHTS (8) hardware PointLights in scene
+    for (let i = 0; i < MAX_POOLED_POINT_LIGHTS; i++) {
+      const pl = new THREE.PointLight(0xffb45c, 0, 14, 1.65);
+      pl.name = `UnifiedPooledPointLight_${i + 1}`;
       pl.castShadow = false;
-      const initialPos = this.firePits[i]?.position;
-      if (initialPos) {
-        pl.position.set(initialPos.x, initialPos.y + 0.42, initialPos.z);
-      }
       this.scene.add(pl);
-      this.pooledFireLights.push(pl);
+      this.pooledPointLights.push(pl);
+    }
+
+    // Pre-allocate reusable scoring & assignment buffers (zero per-frame allocations!)
+    const vplCount = this.virtualLights.length;
+    this.vplScores = new Float64Array(vplCount);
+    this.vplSelected = new Uint8Array(vplCount);
+    this.vplAssignedSlot = new Int32Array(vplCount).fill(-1);
+    this.lightPoolSortDirty = true;
+
+    // Apply initial quality preset shadow sizes, update cadence & active pool slot budget
+    this.applyQualityHardwareSettings();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Quality Preset, Adaptive 60 FPS DRS & Hardware Shadow/Light Configuration
+  // ---------------------------------------------------------------------------
+
+  private computeEffectivePixelRatio(): number {
+    const cfg = QUALITY_PRESETS[this.qualityPreset];
+    const baseDpr = Math.min(window.devicePixelRatio || 1, cfg.maxDpr);
+    const scale = cfg.drsEnabled ? this.drsScale : 1.0;
+    return Math.max(0.5, Math.round(baseDpr * scale * 100) / 100);
+  }
+
+  private applyEffectivePixelRatio(forceResize = false): void {
+    if (!this.renderer) return;
+    const width = Math.max(window.innerWidth, 1);
+    const height = Math.max(window.innerHeight, 1);
+    const nextDpr = this.computeEffectivePixelRatio();
+    if (!forceResize && Math.abs(nextDpr - this.appliedPixelRatio) < 0.005) {
+      return;
+    }
+    this.appliedPixelRatio = nextDpr;
+    this.renderer.setPixelRatio(nextDpr);
+    this.renderer.setSize(width, height, false);
+  }
+
+  private applyQualityHardwareSettings(): void {
+    const cfg = QUALITY_PRESETS[this.qualityPreset];
+
+    // Configure moonlight shadow resolution & frame update cadence
+    if (this.moonLight) {
+      if (
+        this.moonLight.shadow.mapSize.width !== cfg.moonShadowSize ||
+        this.moonLight.shadow.mapSize.height !== cfg.moonShadowSize
+      ) {
+        this.moonLight.shadow.mapSize.set(cfg.moonShadowSize, cfg.moonShadowSize);
+      }
+      this.moonLight.shadow.autoUpdate = cfg.moonShadowUpdateInterval <= 1;
+      this.moonLight.shadow.needsUpdate = true;
+      this.moonShadowFrameCounter = 0;
+    }
+
+    // Configure locomotive headlamp spotlight shadow
+    if (this.headlampSpot) {
+      this.headlampSpot.castShadow = cfg.headlampCastShadow;
+      if (
+        this.headlampSpot.shadow.mapSize.width !== cfg.headlampShadowSize ||
+        this.headlampSpot.shadow.mapSize.height !== cfg.headlampShadowSize
+      ) {
+        this.headlampSpot.shadow.mapSize.set(
+          cfg.headlampShadowSize,
+          cfg.headlampShadowSize,
+        );
+      }
+      this.headlampSpot.shadow.autoUpdate = true;
+      this.headlampSpot.shadow.needsUpdate = true;
+    }
+
+    // Configure active pooled PointLight slots once per preset change (never per frame!)
+    const activeBudget = Math.min(cfg.pointLightBudget, this.pooledPointLights.length);
+    for (let i = 0; i < this.pooledPointLights.length; i++) {
+      const pl = this.pooledPointLights[i];
+      const active = i < activeBudget;
+      pl.visible = active;
+      if (!active) {
+        pl.intensity = 0;
+        const prevOwner = this.poolSlotOwners[i];
+        if (prevOwner >= 0 && prevOwner < this.vplAssignedSlot.length) {
+          this.vplAssignedSlot[prevOwner] = -1;
+        }
+        this.poolSlotOwners[i] = -1;
+        this.poolSlotFade[i] = 0;
+      }
+    }
+    this.lightPoolSortDirty = true;
+  }
+
+  private cycleQualityPreset(): void {
+    this.ensureAudioUnlocked();
+    const idx = QUALITY_CYCLE.indexOf(this.qualityPreset);
+    const next = QUALITY_CYCLE[(idx + 1) % QUALITY_CYCLE.length];
+    this.setQualityPreset(next, true);
+  }
+
+  private setQualityPreset(preset: QualityPreset, notify = false): void {
+    if (this.qualityPreset === preset) return;
+    this.qualityPreset = preset;
+
+    // Reset adaptive DRS state with a brief warmup grace period
+    this.drsScale = 1.0;
+    this.drsSampleTime = 0;
+    this.drsSampleFrames = 0;
+    this.drsCooldownRemaining = 1.6;
+
+    this.hudState.quality = preset;
+    this.hudState.renderScale = this.drsScale;
+    this.hudDirty = true;
+
+    this.applyEffectivePixelRatio(true);
+    this.applyQualityHardwareSettings();
+    this.buildPostProcessingPipeline(
+      this.pipelineFallbackTier === 'direct' ? 'direct' : 'standard',
+    );
+
+    if (notify) {
+      const cfg = QUALITY_PRESETS[preset];
+      this.soundscape.playSwitchClick();
+      this.hud.showToast(`Quality: ${cfg.label} — ${cfg.toastDetail}`, 3400);
+    }
+  }
+
+  private updateAdaptiveDRS(rawDt: number, dt: number): void {
+    const cfg = QUALITY_PRESETS[this.qualityPreset];
+    if (!cfg.drsEnabled) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (rawDt <= 0 || rawDt >= 0.5) return;
+
+    if (this.drsCooldownRemaining > 0) {
+      this.drsCooldownRemaining = Math.max(0, this.drsCooldownRemaining - dt);
+      return;
+    }
+
+    this.drsSampleTime += rawDt;
+    this.drsSampleFrames += 1;
+
+    if (this.drsSampleTime < DRS_SAMPLE_INTERVAL_S) return;
+
+    const avgFps = this.drsSampleFrames / this.drsSampleTime;
+    this.drsSampleTime = 0;
+    this.drsSampleFrames = 0;
+
+    let nextScale = this.drsScale;
+    if (avgFps < DRS_FPS_LOW && this.drsScale > cfg.drsMinScale) {
+      nextScale = Math.max(
+        cfg.drsMinScale,
+        Math.round(this.drsScale * DRS_STEP_DOWN_FACTOR * 1000) / 1000,
+      );
+    } else if (avgFps > DRS_FPS_HIGH && this.drsScale < cfg.drsMaxScale) {
+      nextScale = Math.min(
+        cfg.drsMaxScale,
+        Math.round(this.drsScale * DRS_STEP_UP_FACTOR * 1000) / 1000,
+      );
+      if (cfg.drsMaxScale - nextScale < 0.015) {
+        nextScale = cfg.drsMaxScale;
+      }
+    }
+
+    if (Math.abs(nextScale - this.drsScale) >= 0.005) {
+      this.drsScale = nextScale;
+      this.hudState.renderScale = this.drsScale;
+      this.applyEffectivePixelRatio(false);
     }
   }
 
   // ---------------------------------------------------------------------------
-  // Node-Based Post-Processing Pipeline (RenderPipeline + Graceful Fallback)
+  // Node-Based Post-Processing Pipeline (Split Photo DoF + Quality Presets)
   // ---------------------------------------------------------------------------
 
-  private buildPostProcessingPipeline(tier: PostPipelineTier): void {
+  private wantsDofPass(): boolean {
+    const photo = this.hudState.photoMode;
+    return this.dofSupported && photo.enabled && photo.aperture < 11;
+  }
+
+  private buildPostProcessingPipeline(
+    tier: PipelineFallbackTier = 'standard',
+  ): void {
     this.disposeRenderPipeline();
-    this.pipelineTier = tier;
+    this.pipelineFallbackTier = tier;
 
     if (tier === 'direct') {
+      this.pipelineWithDof = false;
       this.renderPipeline = null;
       return;
     }
 
+    const cfg = QUALITY_PRESETS[this.qualityPreset];
+    const includeDof = tier === 'standard' && this.wantsDofPass();
+    const includeMrtGtao = tier === 'standard' && cfg.useMrtGtao;
+    this.pipelineWithDof = includeDof;
+
     try {
       const pipeline = new THREE.RenderPipeline(this.renderer);
       const scenePass = pass(this.scene, this.camera);
+      this.pipelineDisposables.push(scenePass);
 
-      if (tier === 'full') {
-        // MRT pass for scene color + view-space normals -> GTAO + Bloom + Photo DoF + Vignette/Grain
+      let hdrInput: THREE.Node<'vec4'>;
+
+      if (includeMrtGtao) {
+        // Ultra preset: MRT (output + normalView) + lightweight half-res GTAO (scale 0.4, 6 samples)
         scenePass.setMRT(
           mrt({
             output,
@@ -1281,54 +1713,67 @@ export class WintermarktApp {
         const sceneColor = scenePass.getTextureNode('output');
         const sceneNormal = scenePass.getTextureNode('normal');
         const sceneDepth = scenePass.getTextureNode('depth');
-        const sceneViewZ = scenePass.getViewZNode();
 
-        // Subtle half-res GTAO grounding cobblestones, timber eaves & train undercarriage
         const aoPass = ao(sceneDepth, sceneNormal, this.camera);
-        aoPass.resolutionScale = 0.5;
+        aoPass.resolutionScale = cfg.gtaoScale;
         aoPass.radius.value = 0.44;
         aoPass.thickness.value = 0.85;
         aoPass.scale.value = 0.92;
-        aoPass.samples.value = 12;
+        aoPass.samples.value = cfg.gtaoSamples;
+        this.pipelineDisposables.push(aoPass);
 
         const aoValue = aoPass.getTextureNode().sample(screenUV).r;
         const aoFactor = mix(float(1.0), clamp(aoValue, 0.36, 1.0), float(0.4));
-        const aoScene = vec4(sceneColor.rgb.mul(aoFactor), sceneColor.a);
+        hdrInput = vec4(sceneColor.rgb.mul(aoFactor), sceneColor.a);
+      } else {
+        // Balanced & Performance presets: single-pass color (NO MRT, NO GTAO!)
+        hdrInput = scenePass.getTextureNode('output');
+      }
 
-        // Thresholded warm Bloom for fairy bulbs, Bethlehem star, headlamp & embers
-        const bloomPass = bloom(aoScene, this.uBloomStrength, 0.55, 0.92);
-        const litHDR = aoScene.add(bloomPass);
+      // Thresholded warm Bloom scaled per QualityPreset
+      const bloomPass = bloom(
+        hdrInput,
+        this.uBloomStrength,
+        cfg.bloomRadius,
+        cfg.bloomThreshold,
+      );
+      bloomPass.setResolutionScale(cfg.bloomResolutionScale);
+      this.pipelineDisposables.push(bloomPass);
 
-        // Depth of Field smoothly activated in Photo Mode via aperture
+      let postHDR: THREE.Node<'vec4'> = hdrInput.add(bloomPass);
+
+      // Construct & bind DepthOfFieldNode ONLY when Photo Mode is active with aperture < 11!
+      if (includeDof) {
+        const sceneViewZ = scenePass.getViewZNode();
         const dofPass = dof(
-          litHDR,
+          postHDR,
           sceneViewZ,
           this.uDofFocusDistance,
           this.uDofFocalLength,
           this.uDofBokehScale,
         );
-        const dofComposite = mix(
-          litHDR,
+        this.pipelineDisposables.push(dofPass);
+        postHDR = mix(
+          postHDR,
           dofPass as unknown as THREE.Node<'vec4'>,
           this.uDofBlend,
         );
-
-        pipeline.outputNode = this.applyFilmFinishingNode(dofComposite);
-      } else {
-        // Lean resilient pipeline (no MRT/GTAO/DoF): scene pass + Bloom + Vignette/Grain
-        const sceneColor = scenePass.getTextureNode('output');
-        const bloomPass = bloom(sceneColor, this.uBloomStrength, 0.55, 0.92);
-        const litHDR = sceneColor.add(bloomPass);
-        pipeline.outputNode = this.applyFilmFinishingNode(litHDR);
       }
 
+      pipeline.outputNode = this.applyFilmFinishingNode(
+        postHDR,
+        cfg.enableFilmGrain,
+      );
       this.renderPipeline = pipeline;
     } catch (err) {
       console.warn(
-        `[Wintermarkt] Post-processing tier "${tier}" unavailable, falling back:`,
+        `[Wintermarkt] Post-processing tier "${tier}" (${this.qualityPreset}, dof=${includeDof}) unavailable, falling back:`,
         err,
       );
-      if (tier === 'full') {
+      if (tier === 'standard' && (includeMrtGtao || includeDof)) {
+        if (includeDof) {
+          this.dofSupported = false;
+        }
         this.buildPostProcessingPipeline('lean');
       } else {
         this.buildPostProcessingPipeline('direct');
@@ -1338,6 +1783,7 @@ export class WintermarktApp {
 
   private applyFilmFinishingNode(
     inputNode: THREE.Node<'vec4'>,
+    enableGrain: boolean,
   ): THREE.Node<'vec4'> {
     // Subtle optical radial vignette (slightly deeper in Photo Mode)
     const centered = screenUV.sub(0.5).mul(vec2(1.16, 1.0));
@@ -1345,6 +1791,10 @@ export class WintermarktApp {
     const vignette = float(1.0).sub(
       smoothstep(0.46, 1.32, vigDist).mul(this.uVignetteStrength),
     );
+
+    if (!enableGrain) {
+      return vec4(max(inputNode.rgb.mul(vignette), vec3(0.0)), inputNode.a);
+    }
 
     // Lightweight trig-free fine animated film grain (stronger in shadows, subtle on snow)
     const grainSeed = vec3(
@@ -1368,6 +1818,15 @@ export class WintermarktApp {
   }
 
   private disposeRenderPipeline(): void {
+    for (let i = 0; i < this.pipelineDisposables.length; i++) {
+      try {
+        this.pipelineDisposables[i].dispose();
+      } catch {
+        // Ignore teardown warnings on pass swap
+      }
+    }
+    this.pipelineDisposables.length = 0;
+
     if (this.renderPipeline) {
       try {
         this.renderPipeline.dispose();
@@ -1379,6 +1838,18 @@ export class WintermarktApp {
   }
 
   private renderFrame(): void {
+    // Trigger moonlight shadow map update on configured frame cadence (every 2nd / 4th frame)
+    const moonInterval = QUALITY_PRESETS[this.qualityPreset].moonShadowUpdateInterval;
+    if (moonInterval > 1 && this.moonLight) {
+      if (
+        this.moonShadowFrameCounter > 0 &&
+        this.moonShadowFrameCounter % moonInterval === 0
+      ) {
+        this.moonLight.shadow.needsUpdate = true;
+      }
+      this.moonShadowFrameCounter += 1;
+    }
+
     if (!this.renderPipeline) {
       this.renderer.render(this.scene, this.camera);
       return;
@@ -1388,10 +1859,16 @@ export class WintermarktApp {
       this.renderPipeline.render();
     } catch (err) {
       console.warn(
-        `[Wintermarkt] RenderPipeline "${this.pipelineTier}" error, degrading gracefully:`,
+        `[Wintermarkt] RenderPipeline "${this.pipelineFallbackTier}" (${this.qualityPreset}) error, degrading gracefully:`,
         err,
       );
-      if (this.pipelineTier === 'full') {
+      const canDropToLean =
+        this.pipelineFallbackTier === 'standard' &&
+        (QUALITY_PRESETS[this.qualityPreset].useMrtGtao || this.pipelineWithDof);
+      if (canDropToLean) {
+        if (this.pipelineWithDof) {
+          this.dofSupported = false;
+        }
         this.buildPostProcessingPipeline('lean');
       } else {
         this.buildPostProcessingPipeline('direct');
@@ -1430,14 +1907,17 @@ export class WintermarktApp {
     // 3. Smoothly interpolate mood, weather, lighting & shader uniforms
     this.updateAtmosphereAndUniforms(dt);
 
-    // 4. Sync moving locomotive lights, volumetric headlamp cone, and plaza local lights
+    // 4. Update camera world matrix once before light pooling, starfield & rendering
+    this.camera.updateMatrixWorld();
+
+    // 5. Sync moving locomotive lights, volumetric headlamp cone, and unified virtual light pool
     this.syncLocomotiveLightsAndUniforms(dt, this.elapsedSeconds);
     this.updateLocalLights(dt, this.elapsedSeconds);
 
-    // 5. Animate continuous festive props (Stall 3 wooden carousel & Bethlehem star shimmer)
+    // 6. Animate continuous festive props (Stall 3 wooden carousel & Bethlehem star shimmer)
     this.updateFestiveAnimations(dt, this.elapsedSeconds);
 
-    // 6. Update GPU snowfall, volumetric steam plumes, cocoa steam & embers
+    // 7. Update GPU snowfall, volumetric steam plumes, cocoa steam & embers
     this.train.getChimneyWorldPosition(this.tmpChimneyPos);
     this.train.getCylinderWorldPositions(this.tmpCylLeftPos, this.tmpCylRightPos);
     this.train.getFireboxWorldPosition(this.tmpFireboxPos);
@@ -1454,8 +1934,7 @@ export class WintermarktApp {
       fireboxPos: this.tmpFireboxPos,
     });
 
-    // 7. Update starfield billboard camera basis & Photo Mode autofocus DoF
-    this.camera.updateMatrixWorld();
+    // 8. Update starfield billboard camera basis & Photo Mode autofocus DoF (only when active!)
     this.camera.matrixWorld.extractBasis(
       this.tmpCamRight,
       this.tmpCamUp,
@@ -1465,11 +1944,12 @@ export class WintermarktApp {
     this.uStarCamUp.value.copy(this.tmpCamUp).normalize();
     this.updatePhotoModePostProcessing(dt);
 
-    // 8. Render through TSL RenderPipeline (or graceful fallback)
+    // 9. Render through TSL RenderPipeline (or graceful fallback)
     this.renderFrame();
 
-    // 9. Update smoothed FPS & push frame state to HUD
-    this.updateFpsAndHUD(rawDt, trainEvent);
+    // 10. Update adaptive DRS, smoothed FPS & throttled HUD telemetry
+    this.updateAdaptiveDRS(rawDt, dt);
+    this.updateFpsAndHUD(rawDt, dt, trainEvent);
   };
 
   // ---------------------------------------------------------------------------
@@ -1481,9 +1961,11 @@ export class WintermarktApp {
     const weatherCfg = WEATHER_PRESETS[this.weather];
     const lerpAlpha = 1 - Math.exp(-2.4 * dt);
 
-    // Advance global shader time & grain time
+    // Advance global shader time (& grain time when film grain is enabled)
     this.shaders.uniforms.time.value = this.elapsedSeconds;
-    this.uGrainTime.value = this.elapsedSeconds;
+    if (QUALITY_PRESETS[this.qualityPreset].enableFilmGrain) {
+      this.uGrainTime.value = this.elapsedSeconds;
+    }
 
     // Smoothly blend mood weights (x = blue-hour, y = deep-night, z = blizzard)
     this.targetMoodMix.set(
@@ -1616,8 +2098,155 @@ export class WintermarktApp {
     }
   }
 
-  private updateLocalLights(dt: number, elapsed: number): void {
+  private rebalanceVirtualLightPool(
+    activeBudget: number,
+    immediateFade: boolean,
+  ): void {
+    const vplCount = this.virtualLights.length;
+    const targetCount = Math.min(activeBudget, vplCount);
+    const camX = this.tmpCamPos.x;
+    const camY = this.tmpCamPos.y;
+    const camZ = this.tmpCamPos.z;
+    const fwdX = this.tmpCamForward.x;
+    const fwdY = this.tmpCamForward.y;
+    const fwdZ = this.tmpCamForward.z;
+    const ridingTrain = this.hudState.ridingTrain;
+    const lanternBoosted = this.lanternModeIndex > 0;
+
+    // 1. Score all virtual lights by role priority, distance, stoke boost, view bias & hysteresis
+    for (let i = 0; i < vplCount; i++) {
+      const vpl = this.virtualLights[i];
+      const dx = vpl.position.x - camX;
+      const dy = vpl.position.y - camY;
+      const dz = vpl.position.z - camZ;
+      const distSq = dx * dx + dy * dy + dz * dz;
+
+      let dynamicBoost = 1.0;
+      if (vpl.role === 'fire' && vpl.firePitIndex >= 0) {
+        const pit = this.firePits[vpl.firePitIndex];
+        if (pit && pit.boost > 0) {
+          dynamicBoost += pit.boost * 0.75;
+        }
+      } else if (vpl.role === 'stall5' && lanternBoosted) {
+        dynamicBoost = 1.15;
+      } else if (vpl.role === 'carriage' && ridingTrain) {
+        dynamicBoost = 1.55;
+      }
+
+      const distFactor =
+        vpl.role === 'tree-star'
+          ? 1.0 / (1.0 + distSq * 0.0022)
+          : 1.0 / (1.0 + distSq * 0.012);
+
+      let viewBias = 1.0;
+      if (distSq > 72.25) {
+        const invDist = 1.0 / Math.sqrt(distSq);
+        const dotF = (dx * fwdX + dy * fwdY + dz * fwdZ) * invDist;
+        viewBias = 0.78 + 0.22 * (dotF > 0 ? dotF : 0);
+      }
+
+      const assigned = this.vplAssignedSlot[i];
+      const hysteresis = assigned >= 0 && assigned < activeBudget ? 1.1 : 1.0;
+
+      this.vplScores[i] =
+        vpl.priority * dynamicBoost * distFactor * viewBias * hysteresis;
+    }
+
+    // 2. Zero-allocation partial selection of top `targetCount` virtual lights
+    this.vplSelected.fill(0);
+    let selectedCount = 0;
+    for (let k = 0; k < targetCount; k++) {
+      let bestIdx = -1;
+      let bestScore = -1;
+      for (let i = 0; i < vplCount; i++) {
+        if (this.vplSelected[i] === 0 && this.vplScores[i] > bestScore) {
+          bestScore = this.vplScores[i];
+          bestIdx = i;
+        }
+      }
+      if (bestIdx < 0) break;
+      this.vplSelected[bestIdx] = 1;
+      this.vplTopIndices[selectedCount++] = bestIdx;
+    }
+
+    // 3. Sticky slot retention: keep slots whose current owner remains selected
+    for (let slot = 0; slot < activeBudget; slot++) {
+      const owner = this.poolSlotOwners[slot];
+      if (owner >= 0 && this.vplSelected[owner] === 0) {
+        this.vplAssignedSlot[owner] = -1;
+        this.poolSlotOwners[slot] = -1;
+        this.poolSlotFade[slot] = 0;
+      }
+    }
+
+    // 4. Assign newly selected winners to vacated slots with smooth fade-in
+    let winnerCursor = 0;
+    for (let slot = 0; slot < activeBudget; slot++) {
+      if (this.poolSlotOwners[slot] >= 0) continue;
+
+      while (
+        winnerCursor < selectedCount &&
+        this.vplAssignedSlot[this.vplTopIndices[winnerCursor]] >= 0
+      ) {
+        winnerCursor++;
+      }
+
+      const pl = this.pooledPointLights[slot];
+      if (winnerCursor >= selectedCount) {
+        pl.intensity = 0;
+        continue;
+      }
+
+      const nextOwner = this.vplTopIndices[winnerCursor++];
+      const vpl = this.virtualLights[nextOwner];
+      this.poolSlotOwners[slot] = nextOwner;
+      this.vplAssignedSlot[nextOwner] = slot;
+      this.poolSlotFade[slot] = immediateFade ? 1.0 : 0.05;
+
+      pl.position.copy(vpl.position);
+      pl.distance = vpl.distance;
+      pl.decay = vpl.decay;
+    }
+
+    // 5. Ensure any slots outside the active quality budget stay dark
+    for (let slot = activeBudget; slot < this.pooledPointLights.length; slot++) {
+      this.pooledPointLights[slot].intensity = 0;
+    }
+  }
+
+  private updateLocalLights(
+    dt: number,
+    elapsed: number,
+    forceImmediate = false,
+  ): void {
+    const activeBudget = Math.min(
+      QUALITY_PRESETS[this.qualityPreset].pointLightBudget,
+      this.pooledPointLights.length,
+    );
+    if (activeBudget === 0 || this.virtualLights.length === 0) return;
+
     this.camera.getWorldPosition(this.tmpCamPos);
+    this.camera.getWorldDirection(this.tmpCamForward);
+
+    // Sync world positions of moving virtual lights (carriage lanterns)
+    for (let i = 0; i < this.movingVirtualLightIndices.length; i++) {
+      const vpl = this.virtualLights[this.movingVirtualLightIndices[i]];
+      if (vpl.followObject) {
+        vpl.followObject.getWorldPosition(vpl.position);
+      }
+    }
+
+    // Rebalance pool ownership every 2nd frame (or immediately on startup / preset / stoke)
+    this.lightPoolFrameCounter += 1;
+    if (
+      forceImmediate ||
+      this.lightPoolSortDirty ||
+      (this.lightPoolFrameCounter & 1) === 0
+    ) {
+      this.rebalanceVirtualLightPool(activeBudget, forceImmediate);
+      this.lightPoolSortDirty = false;
+    }
+
     const moodWarmScale =
       this.mood === 'deep-night'
         ? 1.15
@@ -1626,159 +2255,150 @@ export class WintermarktApp {
           : 1.0;
     const lanternPreset = LANTERN_MODES[this.lanternModeIndex];
     const treeMode = TREE_MODES[this.treeModeIndex].id;
+    const fadeStep = forceImmediate ? 1.0 : dt * 5.5;
 
-    // 1. Modulate stall lights, Stall 5 brass lanterns, station canopy & central tree star light
-    for (let i = 0; i < this.managedLights.length; i++) {
-      const entry = this.managedLights[i];
-      const dist = this.tmpCamPos.distanceTo(entry.worldPos);
+    // Modulate ONLY the active pooled slots (4 / 6 / 8 iterations) every frame for silky flicker
+    for (let slot = 0; slot < activeBudget; slot++) {
+      const pl = this.pooledPointLights[slot];
+      const owner = this.poolSlotOwners[slot];
+      if (owner < 0) {
+        pl.intensity = 0;
+        continue;
+      }
 
-      if (entry.role === 'tree-star') {
+      const vpl = this.virtualLights[owner];
+      if (vpl.followObject) {
+        pl.position.copy(vpl.position);
+      }
+
+      const fade = Math.min(1.0, this.poolSlotFade[slot] + fadeStep);
+      this.poolSlotFade[slot] = fade;
+
+      const dist = this.tmpCamPos.distanceTo(vpl.position);
+
+      if (vpl.role === 'tree-star') {
+        const starAtten = 1 - smoothstepJS(36, 62, dist);
         if (treeMode === 'nordic-ice-gold') {
           const iceWave = 0.5 + 0.5 * Math.sin(elapsed * 2.1);
           this.tmpColorA.setHex(0xffdf8c);
           this.tmpColorB.setHex(0x9fd6ff);
-          entry.light.color.copy(this.tmpColorA).lerp(this.tmpColorB, iceWave * 0.55);
-          entry.light.intensity =
-            entry.baseIntensity * (0.95 + 0.22 * Math.sin(elapsed * 4.4)) * moodWarmScale;
+          pl.color.copy(this.tmpColorA).lerp(this.tmpColorB, iceWave * 0.55);
+          pl.intensity =
+            vpl.baseIntensity *
+            (0.95 + 0.22 * Math.sin(elapsed * 4.4)) *
+            moodWarmScale *
+            starAtten *
+            fade;
         } else if (treeMode === 'twinkling-cascade') {
-          entry.light.color.copy(entry.baseColor);
-          entry.light.intensity =
-            entry.baseIntensity *
+          pl.color.copy(vpl.baseColor);
+          pl.intensity =
+            vpl.baseIntensity *
             (0.84 + 0.34 * Math.pow(0.5 + 0.5 * Math.sin(elapsed * 3.1), 2)) *
-            moodWarmScale;
+            moodWarmScale *
+            starAtten *
+            fade;
         } else {
-          entry.light.color.copy(entry.baseColor);
-          entry.light.intensity =
-            entry.baseIntensity *
-            (0.92 + 0.1 * Math.sin(elapsed * 2.3 + entry.phase)) *
-            moodWarmScale;
+          pl.color.copy(vpl.baseColor);
+          pl.intensity =
+            vpl.baseIntensity *
+            (0.92 + 0.1 * Math.sin(elapsed * 2.3 + vpl.phase)) *
+            moodWarmScale *
+            starAtten *
+            fade;
         }
         continue;
       }
 
-      // Smooth distance attenuation for local plaza lights (keeps distant clutter calm)
-      const distAtten = 1 - smoothstepJS(24, 42, dist);
-
-      if (entry.role === 'stall5') {
-        let modePulse = 1.0;
-        if (this.lanternModeIndex === 0) {
-          // Cozy Candle
-          modePulse =
-            0.9 +
-            0.09 * Math.sin(elapsed * 7.8 + entry.phase) +
-            0.05 * Math.sin(elapsed * 19.3 + entry.phase * 2.1);
-        } else if (this.lanternModeIndex === 1) {
-          // Radiant Starlight
-          modePulse = 0.96 + 0.08 * Math.sin(elapsed * 3.6 + entry.phase);
-        } else {
-          // Festive Pulse traveling wave across the 3 brass star lanterns
-          modePulse =
-            0.55 + 0.95 * (0.5 + 0.5 * Math.sin(elapsed * 3.2 - entry.phase * 1.4));
-        }
-
-        entry.light.color.setHex(lanternPreset.colorHex);
-        entry.light.intensity =
-          entry.baseIntensity *
-          lanternPreset.intensityScale *
-          modePulse *
-          moodWarmScale *
-          distAtten;
-        continue;
-      }
-
-      // Stall interior & station canopy warm 60Hz/filament gentle breathing
-      const filamentBreath =
-        0.95 +
-        0.04 * Math.sin(elapsed * 4.6 + entry.phase) +
-        0.018 * Math.sin(elapsed * 18.5 + entry.phase * 1.7);
-      entry.light.intensity =
-        entry.baseIntensity * filamentBreath * moodWarmScale * distAtten;
-    }
-
-    // 2. Update 4 pooled fire-basket PointLights tracking the 4 closest fire pits/brazier
-    if (this.pooledFireLights.length > 0 && this.firePits.length > 0) {
-      this.tmpSortIndices.length = this.firePits.length;
-      for (let i = 0; i < this.firePits.length; i++) {
-        this.tmpSortIndices[i] = i;
-      }
-      this.tmpSortIndices.sort((a, b) => {
-        const da = this.firePits[a].position.distanceToSquared(this.tmpCamPos);
-        const db = this.firePits[b].position.distanceToSquared(this.tmpCamPos);
-        return da - db;
-      });
-
-      const posLerp = 1 - Math.exp(-12 * dt);
-      for (let slot = 0; slot < this.pooledFireLights.length; slot++) {
-        const pit = this.firePits[this.tmpSortIndices[slot]];
-        const pl = this.pooledFireLights[slot];
-        if (!pit) {
-          pl.intensity = 0;
-          continue;
-        }
-
-        const targetY = pit.position.y + 0.42;
-        if (pl.position.distanceToSquared(pit.position) > 9) {
-          pl.position.set(pit.position.x, targetY, pit.position.z);
-        } else {
-          pl.position.x += (pit.position.x - pl.position.x) * posLerp;
-          pl.position.y += (targetY - pl.position.y) * posLerp;
-          pl.position.z += (pit.position.z - pl.position.z) * posLerp;
-        }
-
-        const dist = this.tmpCamPos.distanceTo(pit.position);
+      if (vpl.role === 'fire') {
+        const pit = vpl.firePitIndex >= 0 ? this.firePits[vpl.firePitIndex] : null;
+        const boost = pit ? pit.boost : 0;
         const distAtten = 1 - smoothstepJS(22, 38, dist);
         const flameFlicker =
           0.78 +
-          0.16 * Math.sin(elapsed * 10.4 + pit.phase) +
-          0.11 * Math.sin(elapsed * 23.8 + pit.phase * 2.3) +
-          0.06 * Math.cos(elapsed * 37.1 + pit.phase);
-        const stokeScale = 1.0 + pit.boost * 1.15;
+          0.16 * Math.sin(elapsed * 10.4 + vpl.phase) +
+          0.11 * Math.sin(elapsed * 23.8 + vpl.phase * 2.3) +
+          0.06 * Math.cos(elapsed * 37.1 + vpl.phase);
+        const stokeScale = 1.0 + boost * 1.15;
 
         this.tmpColorA.setHex(0xff7224);
         this.tmpColorB.setHex(0xffbe54);
         pl.color.copy(this.tmpColorA).lerp(
           this.tmpColorB,
-          THREE.MathUtils.clamp((flameFlicker - 0.72) * 1.1 + pit.boost * 0.5, 0, 1),
+          THREE.MathUtils.clamp((flameFlicker - 0.72) * 1.1 + boost * 0.5, 0, 1),
         );
-        pl.intensity = 13.5 * flameFlicker * stokeScale * moodWarmScale * distAtten;
+        pl.intensity =
+          vpl.baseIntensity *
+          flameFlicker *
+          stokeScale *
+          moodWarmScale *
+          distAtten *
+          fade;
+        continue;
       }
-    }
 
-    // 3. Update pooled streetlamp PointLights tracking the closest lampposts
-    if (
-      this.pooledStreetLights.length > 0 &&
-      this.streetLampAnchors.length > 0
-    ) {
-      this.tmpSortIndices.length = this.streetLampAnchors.length;
-      for (let i = 0; i < this.streetLampAnchors.length; i++) {
-        this.tmpSortIndices[i] = i;
-      }
-      this.tmpSortIndices.sort((a, b) => {
-        const da = this.streetLampAnchors[a].position.distanceToSquared(
-          this.tmpCamPos,
-        );
-        const db = this.streetLampAnchors[b].position.distanceToSquared(
-          this.tmpCamPos,
-        );
-        return da - db;
-      });
-
-      for (let slot = 0; slot < this.pooledStreetLights.length; slot++) {
-        const anchor = this.streetLampAnchors[this.tmpSortIndices[slot]];
-        const pl = this.pooledStreetLights[slot];
-        if (!anchor) {
-          pl.intensity = 0;
-          continue;
+      if (vpl.role === 'stall5') {
+        const distAtten = 1 - smoothstepJS(24, 42, dist);
+        let modePulse = 1.0;
+        if (this.lanternModeIndex === 0) {
+          // Cozy Candle
+          modePulse =
+            0.9 +
+            0.09 * Math.sin(elapsed * 7.8 + vpl.phase) +
+            0.05 * Math.sin(elapsed * 19.3 + vpl.phase * 2.1);
+        } else if (this.lanternModeIndex === 1) {
+          // Radiant Starlight
+          modePulse = 0.96 + 0.08 * Math.sin(elapsed * 3.6 + vpl.phase);
+        } else {
+          // Festive Pulse traveling wave across the 3 brass star lanterns
+          modePulse =
+            0.55 +
+            0.95 * (0.5 + 0.5 * Math.sin(elapsed * 3.2 - vpl.phase * 1.4));
         }
-        pl.position.copy(anchor.position);
-        const dist = this.tmpCamPos.distanceTo(anchor.position);
+
+        pl.color.setHex(lanternPreset.colorHex);
+        pl.intensity =
+          vpl.baseIntensity *
+          lanternPreset.intensityScale *
+          modePulse *
+          moodWarmScale *
+          distAtten *
+          fade;
+        continue;
+      }
+
+      if (vpl.role === 'street') {
         const distAtten = 1 - smoothstepJS(22, 38, dist);
         const gasFlicker =
           0.93 +
-          0.05 * Math.sin(elapsed * 6.2 + anchor.phase) +
-          0.025 * Math.sin(elapsed * 15.7 + anchor.phase);
-        pl.intensity = anchor.baseIntensity * gasFlicker * moodWarmScale * distAtten;
+          0.05 * Math.sin(elapsed * 6.2 + vpl.phase) +
+          0.025 * Math.sin(elapsed * 15.7 + vpl.phase);
+        pl.color.copy(vpl.baseColor);
+        pl.intensity =
+          vpl.baseIntensity * gasFlicker * moodWarmScale * distAtten * fade;
+        continue;
       }
+
+      if (vpl.role === 'carriage') {
+        const distAtten = 1 - smoothstepJS(18, 32, dist);
+        const lanternSway =
+          0.94 +
+          0.045 * Math.sin(elapsed * 5.8 + vpl.phase) +
+          0.02 * Math.sin(elapsed * 14.3 + vpl.phase);
+        pl.color.copy(vpl.baseColor);
+        pl.intensity =
+          vpl.baseIntensity * lanternSway * moodWarmScale * distAtten * fade;
+        continue;
+      }
+
+      // Stall interior & station canopy warm filament gentle breathing
+      const distAtten = 1 - smoothstepJS(24, 42, dist);
+      const filamentBreath =
+        0.95 +
+        0.04 * Math.sin(elapsed * 4.6 + vpl.phase) +
+        0.018 * Math.sin(elapsed * 18.5 + vpl.phase * 1.7);
+      pl.color.copy(vpl.baseColor);
+      pl.intensity =
+        vpl.baseIntensity * filamentBreath * moodWarmScale * distAtten * fade;
     }
   }
 
@@ -1804,52 +2424,54 @@ export class WintermarktApp {
   }
 
   private updatePhotoModePostProcessing(dt: number): void {
-    const photo = this.controller.getPhotoModeState();
-    const dofPreset = APERTURE_DOF_SETTINGS[photo.aperture];
+    const photo = this.hudState.photoMode;
+    const alpha = 1 - Math.exp(-7.5 * dt);
 
-    const targetBlend = photo.enabled ? 1.0 : 0.0;
-    const targetBokeh = photo.enabled ? dofPreset.bokehScale : 0.0;
-    const targetFocal = dofPreset.focalLength;
+    // Smoothly deepen optical vignette while in Photo Mode
     const targetVig = photo.enabled ? 0.35 : 0.24;
-
-    // Periodic lightweight center-frame autofocus raycast while in Photo Mode
-    if (photo.enabled) {
-      this.autofocusFrameCounter = (this.autofocusFrameCounter + 1) % 6;
-      if (this.autofocusFrameCounter === 0) {
-        this.raycaster.setFromCamera(this.centerNdc, this.camera);
-        this.raycaster.far = 48;
-        const hits = this.raycaster.intersectObjects(
-          [this.world.marketGroup, this.world.trainSockets.root],
-          true,
-        );
-        if (hits.length > 0) {
-          this.targetFocusDistance = THREE.MathUtils.clamp(
-            hits[0].distance,
-            2.2,
-            40.0,
-          );
-        } else {
-          const distToTree = this.camera.position.distanceTo(
-            this.world.treePosition,
-          );
-          this.targetFocusDistance = THREE.MathUtils.clamp(distToTree, 4.0, 36.0);
-        }
-      }
+    if (Math.abs(targetVig - this.curVignetteStrength) > 0.0005) {
+      this.curVignetteStrength += (targetVig - this.curVignetteStrength) * alpha;
+      this.uVignetteStrength.value = this.curVignetteStrength;
     }
 
-    const alpha = 1 - Math.exp(-7.5 * dt);
-    this.curDofBlend += (targetBlend - this.curDofBlend) * alpha;
-    this.curDofBokehScale += (targetBokeh - this.curDofBokehScale) * alpha;
-    this.curDofFocalLength += (targetFocal - this.curDofFocalLength) * alpha;
+    // NEVER raycast or evaluate DoF uniforms outside Photo Mode or at f/11!
+    if (!photo.enabled || photo.aperture >= 11) {
+      return;
+    }
+
+    // Periodic lightweight center-frame autofocus raycast while Photo Mode DoF is active
+    if (this.autofocusFrameCounter === 0) {
+      this.raycaster.setFromCamera(this.centerNdc, this.camera);
+      this.raycaster.far = 48;
+      const hits = this.raycaster.intersectObjects(this.autofocusRoots, true);
+      if (hits.length > 0) {
+        this.targetFocusDistance = THREE.MathUtils.clamp(
+          hits[0].distance,
+          2.2,
+          40.0,
+        );
+      } else {
+        const distToTree = this.camera.position.distanceTo(
+          this.world.treePosition,
+        );
+        this.targetFocusDistance = THREE.MathUtils.clamp(distToTree, 4.0, 36.0);
+      }
+    }
+    this.autofocusFrameCounter = (this.autofocusFrameCounter + 1) % 6;
+
+    const dofPreset = APERTURE_DOF_SETTINGS[photo.aperture];
+    this.curDofBlend += (1.0 - this.curDofBlend) * alpha;
+    this.curDofBokehScale += (dofPreset.bokehScale - this.curDofBokehScale) * alpha;
+    this.curDofFocalLength +=
+      (dofPreset.focalLength - this.curDofFocalLength) * alpha;
     this.curFocusDistance +=
-      (this.targetFocusDistance - this.curFocusDistance) * (1 - Math.exp(-5.0 * dt));
-    this.curVignetteStrength += (targetVig - this.curVignetteStrength) * alpha;
+      (this.targetFocusDistance - this.curFocusDistance) *
+      (1 - Math.exp(-5.0 * dt));
 
     this.uDofBlend.value = this.curDofBlend;
     this.uDofBokehScale.value = this.curDofBokehScale;
     this.uDofFocalLength.value = this.curDofFocalLength;
     this.uDofFocusDistance.value = this.curFocusDistance;
-    this.uVignetteStrength.value = this.curVignetteStrength;
   }
 
   // ---------------------------------------------------------------------------
@@ -1874,6 +2496,7 @@ export class WintermarktApp {
       case 'gluhwein': {
         this.holdingGluhwein = !this.holdingGluhwein;
         this.hudState.holdingGluhwein = this.holdingGluhwein;
+        this.hudDirty = true;
         if (this.holdingGluhwein) {
           this.soundscape.playPourGluhwein();
           this.hud.showToast(
@@ -1930,6 +2553,7 @@ export class WintermarktApp {
       case 'lanterns': {
         this.lanternModeIndex = (this.lanternModeIndex + 1) % LANTERN_MODES.length;
         const mode = LANTERN_MODES[this.lanternModeIndex];
+        this.lightPoolSortDirty = true;
         this.soundscape.playSwitchClick();
         this.hud.showToast(`Winterlaternen pierced-brass stars: ${mode.name}`);
         break;
@@ -1945,6 +2569,7 @@ export class WintermarktApp {
         this.treeModeIndex = (this.treeModeIndex + 1) % TREE_MODES.length;
         const nextTreeMode = TREE_MODES[this.treeModeIndex];
         this.hudState.treeMode = nextTreeMode.id;
+        this.hudDirty = true;
         this.soundscape.playSwitchClick();
         this.hud.showToast(`Christmas Tree Lights: ${nextTreeMode.label}`);
         break;
@@ -1970,6 +2595,8 @@ export class WintermarktApp {
   private handleRideChange(riding: boolean): void {
     this.ensureAudioUnlocked();
     this.hudState.ridingTrain = riding;
+    this.hudDirty = true;
+    this.lightPoolSortDirty = true;
     this.soundscape.playSwitchClick();
 
     if (riding) {
@@ -1985,6 +2612,31 @@ export class WintermarktApp {
   private handlePhotoModeChange(photoState: PhotoModeState): void {
     const wasEnabled = this.hudState.photoMode.enabled;
     this.hudState.photoMode = { ...photoState };
+    this.hudDirty = true;
+
+    const needDof = this.wantsDofPass();
+    if (needDof) {
+      this.autofocusFrameCounter = 0;
+      if (!this.pipelineWithDof && this.pipelineFallbackTier !== 'direct') {
+        const dofPreset = APERTURE_DOF_SETTINGS[photoState.aperture];
+        this.curDofFocalLength = dofPreset.focalLength;
+        this.uDofFocalLength.value = dofPreset.focalLength;
+        this.curDofBokehScale = dofPreset.bokehScale * 0.25;
+        this.uDofBokehScale.value = this.curDofBokehScale;
+        this.curDofBlend = 0.0;
+        this.uDofBlend.value = 0.0;
+        this.buildPostProcessingPipeline('standard');
+      }
+    } else {
+      this.curDofBlend = 0.0;
+      this.curDofBokehScale = 0.0;
+      this.uDofBlend.value = 0.0;
+      this.uDofBokehScale.value = 0.0;
+      if (this.pipelineWithDof && this.pipelineFallbackTier !== 'direct') {
+        // Tear down 64-tap DepthOfFieldNode immediately when exiting Photo Mode or using f/11
+        this.buildPostProcessingPipeline('standard');
+      }
+    }
 
     if (photoState.enabled && !wasEnabled) {
       this.hud.showToast(
@@ -2014,6 +2666,7 @@ export class WintermarktApp {
     this.ensureAudioUnlocked();
     this.mood = mood;
     this.hudState.mood = mood;
+    this.hudDirty = true;
 
     // Pair Blizzard mood automatically with driving snow, and ease back when returning to clear skies
     if (mood === 'blizzard' && this.weather !== 'blizzard') {
@@ -2035,6 +2688,7 @@ export class WintermarktApp {
     const idx = WEATHER_CYCLE.indexOf(this.weather);
     this.weather = WEATHER_CYCLE[(idx + 1) % WEATHER_CYCLE.length];
     this.hudState.weather = this.weather;
+    this.hudDirty = true;
     this.soundscape.setWeather(this.weather);
     this.soundscape.playSwitchClick();
     this.hud.showToast(`Weather: ${WEATHER_PRESETS[this.weather].label}`);
@@ -2044,6 +2698,7 @@ export class WintermarktApp {
     this.ensureAudioUnlocked();
     const muted = this.soundscape.toggleMute();
     this.hudState.muted = muted;
+    this.hudDirty = true;
     this.hud.showToast(
       muted ? '3D winter soundscape muted' : '3D winter soundscape unmuted',
       2000,
@@ -2090,6 +2745,7 @@ export class WintermarktApp {
     }
     if (nearest) {
       nearest.boost = 1.25;
+      this.lightPoolSortDirty = true;
     }
   }
 
@@ -2190,10 +2846,18 @@ export class WintermarktApp {
     this.hudState.headBobEnabled = this.controller.isHeadBobEnabled();
     this.hudState.muted = this.soundscape.isMuted();
     this.hudState.isLocked = this.controller.isLocked();
+    this.hudState.quality = this.qualityPreset;
+    this.hudState.renderScale = this.drsScale;
+    this.hudDirty = false;
+    this.hudTelemetryTimer = 0;
     this.hud.update(this.hudState);
   }
 
-  private updateFpsAndHUD(rawDt: number, trainEvent: TrainFrameEvent): void {
+  private updateFpsAndHUD(
+    rawDt: number,
+    dt: number,
+    trainEvent: TrainFrameEvent,
+  ): void {
     if (rawDt > 0 && rawDt < 1) {
       this.fpsAccumTime += rawDt;
       this.fpsAccumFrames += 1;
@@ -2205,12 +2869,41 @@ export class WintermarktApp {
       }
     }
 
+    // Detect any discrete state changes immediately (0ms latency)
+    const ridingTrain = this.controller.isRidingTrain();
+    const focused = this.controller.getFocusedInteractable();
+    const isLocked = this.controller.isLocked();
+
+    if (
+      trainEvent.state !== this.hudState.trainState ||
+      ridingTrain !== this.hudState.ridingTrain ||
+      focused !== this.hudState.focusedInteractable ||
+      isLocked !== this.hudState.isLocked ||
+      this.qualityPreset !== this.hudState.quality
+    ) {
+      this.hudState.trainState = trainEvent.state;
+      this.hudState.ridingTrain = ridingTrain;
+      this.hudState.focusedInteractable = focused;
+      this.hudState.isLocked = isLocked;
+      this.hudState.quality = this.qualityPreset;
+      this.hudDirty = true;
+    }
+
+    // Throttle routine telemetry (fps, stationStopRemaining, renderScale) to ~10 Hz
+    this.hudTelemetryTimer += dt;
+    const telemetryDue = this.hudTelemetryTimer >= HUD_TELEMETRY_INTERVAL_S;
+    if (!this.hudDirty && !telemetryDue) {
+      return;
+    }
+
+    if (telemetryDue) {
+      this.hudTelemetryTimer = 0;
+    }
+    this.hudDirty = false;
+
     this.hudState.fps = this.smoothedFps;
-    this.hudState.trainState = trainEvent.state;
     this.hudState.stationStopRemaining = trainEvent.stationStopRemaining;
-    this.hudState.ridingTrain = this.controller.isRidingTrain();
-    this.hudState.focusedInteractable = this.controller.getFocusedInteractable();
-    this.hudState.isLocked = this.controller.isLocked();
+    this.hudState.renderScale = this.drsScale;
     this.hud.update(this.hudState);
   }
 
@@ -2226,8 +2919,7 @@ export class WintermarktApp {
     const height = Math.max(window.innerHeight, 1);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.setSize(width, height, false);
+    this.applyEffectivePixelRatio(true);
   };
 
   private readonly handleGlobalKeyDown = (e: KeyboardEvent): void => {
@@ -2255,6 +2947,12 @@ export class WintermarktApp {
     // Cycle snowfall weather (C)
     if (e.code === 'KeyC') {
       this.cycleWeather();
+      return;
+    }
+
+    // Cycle quality preset (Q) — yield Q to drone descent while in Photo Mode
+    if (e.code === 'KeyQ' && !this.hudState.photoMode.enabled) {
+      this.cycleQualityPreset();
       return;
     }
 

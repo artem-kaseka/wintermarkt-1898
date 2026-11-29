@@ -2,6 +2,7 @@ import type {
   ApertureFStop,
   FocalLengthMm,
   HUDState,
+  QualityPreset,
   RendererBackend,
   TimeMood,
   TrainState,
@@ -17,6 +18,7 @@ export interface HUDCallbacks {
   onSelectFocalLength: (mm: FocalLengthMm) => void;
   onSelectAperture: (fStop: ApertureFStop) => void;
   onToggleMute: () => void;
+  onCycleQuality?: () => void;
 }
 
 const STYLE_ELEMENT_ID = 'wm-hud-scoped-styles';
@@ -40,6 +42,12 @@ const TREE_MODE_LABELS: Record<TreeLightMode, string> = {
   'classic-warm': 'Classic Warm',
   'twinkling-cascade': 'Twinkling Cascade',
   'nordic-ice-gold': 'Nordic Ice & Gold',
+};
+
+const QUALITY_LABELS: Record<QualityPreset, string> = {
+  performance: '60 FPS',
+  balanced: 'Balanced',
+  ultra: 'Ultra',
 };
 
 const SVG_SPEAKER_ON = `
@@ -422,6 +430,46 @@ const HUD_STYLES = `
 
 .wm-pill-icon-btn {
   padding: 5px 8px;
+}
+
+.wm-quality-btn {
+  padding: 3.5px 9px;
+  font-family: var(--wm-font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  background: rgba(255, 244, 224, 0.06);
+  border-color: rgba(255, 232, 194, 0.18);
+  color: var(--wm-text-primary);
+}
+
+.wm-quality-btn.is-performance {
+  background: rgba(90, 163, 120, 0.18);
+  border-color: rgba(140, 214, 164, 0.36);
+  color: #d8f5d2;
+}
+
+.wm-quality-btn.is-balanced {
+  background: rgba(155, 196, 242, 0.14);
+  border-color: rgba(155, 196, 242, 0.3);
+  color: #dcebff;
+}
+
+.wm-quality-btn.is-ultra {
+  background: rgba(240, 184, 93, 0.2);
+  border-color: rgba(240, 184, 93, 0.45);
+  color: #fde4b4;
+}
+
+.wm-quality-scale {
+  font-size: 9.5px;
+  font-weight: 500;
+  color: var(--wm-text-muted);
+  opacity: 0.9;
+}
+
+.wm-quality-scale.is-hidden {
+  display: none;
 }
 
 /* Ultra-Subtle 4px Reticle Expanding Into Warm Gold Ring */
@@ -1074,6 +1122,9 @@ export class HUD {
   private backendBadgeEl!: HTMLSpanElement;
   private backendTextEl!: HTMLSpanElement;
   private assetBadgeEl!: HTMLSpanElement;
+  private qualityBtn!: HTMLButtonElement;
+  private qualityTextEl!: HTMLSpanElement;
+  private qualityScaleEl!: HTMLSpanElement;
   private moodButtons = new Map<TimeMood, HTMLButtonElement>();
   private weatherBtn!: HTMLButtonElement;
   private weatherIconEl!: HTMLSpanElement;
@@ -1110,6 +1161,8 @@ export class HUD {
   private cachedFps: number | null = null;
   private cachedBackend: RendererBackend | null = null;
   private cachedAssetSource: string | null = null;
+  private cachedQuality: QualityPreset | null = null;
+  private cachedRenderScalePct: number | null = null;
   private cachedMood: TimeMood | null = null;
   private cachedWeather: WeatherIntensity | null = null;
   private cachedTreeMode: TreeLightMode | null = null;
@@ -1187,6 +1240,32 @@ export class HUD {
         'is-glb',
         state.assetSource.toLowerCase().includes('glb'),
       );
+    }
+
+    // 3b. Graphics quality preset & adaptive DRS scale pill
+    const quality: QualityPreset = state.quality ?? 'balanced';
+    const renderScalePct = Math.round(
+      Math.max(0.5, Math.min(1, state.renderScale ?? 1)) * 100,
+    );
+    if (
+      quality !== this.cachedQuality ||
+      renderScalePct !== this.cachedRenderScalePct
+    ) {
+      this.cachedQuality = quality;
+      this.cachedRenderScalePct = renderScalePct;
+      const qualityLabel = QUALITY_LABELS[quality];
+      this.qualityTextEl.textContent = qualityLabel;
+      this.qualityBtn.classList.toggle('is-performance', quality === 'performance');
+      this.qualityBtn.classList.toggle('is-balanced', quality === 'balanced');
+      this.qualityBtn.classList.toggle('is-ultra', quality === 'ultra');
+      const showScale = renderScalePct < 99;
+      this.qualityScaleEl.classList.toggle('is-hidden', !showScale);
+      if (showScale) {
+        this.qualityScaleEl.textContent = `${renderScalePct}%`;
+      }
+      this.qualityBtn.title = showScale
+        ? `Quality: ${qualityLabel} · DRS ${renderScalePct}% (Q)`
+        : `Quality: ${qualityLabel} — Click or press Q to cycle`;
     }
 
     // 4. Mood selector
@@ -1471,6 +1550,25 @@ export class HUD {
     this.assetBadgeEl.textContent = 'Procedural';
     pill.appendChild(this.assetBadgeEl);
 
+    // Clickable Quality Preset Pill ([Q] 60 FPS / Balanced / Ultra)
+    this.qualityBtn = this.createEl(
+      'button',
+      'wm-pill-btn wm-quality-btn is-balanced',
+    ) as HTMLButtonElement;
+    this.qualityBtn.type = 'button';
+    this.qualityBtn.title = 'Quality: Balanced — Click or press Q to cycle';
+    const qualityKey = this.createEl('span', 'wm-key-chip');
+    qualityKey.textContent = 'Q';
+    this.qualityTextEl = document.createElement('span');
+    this.qualityTextEl.textContent = QUALITY_LABELS.balanced;
+    this.qualityScaleEl = this.createEl('span', 'wm-quality-scale is-hidden');
+    this.qualityBtn.append(qualityKey, this.qualityTextEl, this.qualityScaleEl);
+    this.qualityBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.callbacks.onCycleQuality?.();
+    });
+    pill.appendChild(this.qualityBtn);
+
     pill.appendChild(this.createEl('span', 'wm-pill-divider'));
 
     // Clickable Mood Selector (1 Blue Hour / 2 Deep Night / 3 Blizzard)
@@ -1671,6 +1769,7 @@ export class HUD {
       [['E'], 'Interact / Board Train'],
       [['1', '2', '3'], 'Blue Hour / Night / Blizzard'],
       [['C'], 'Cycle Snowfall Weather'],
+      [['Q'], 'Quality Preset'],
       [['P'], 'Photo / Drone Mode'],
       [['M'], 'Mute / Unmute Audio'],
       [['H', '?'], 'Toggle Controls'],

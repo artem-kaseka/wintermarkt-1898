@@ -13,6 +13,8 @@ export type SurfaceType = 'snow' | 'slush' | 'cobblestone' | 'wood';
 
 export type RendererBackend = 'WebGPU' | 'WebGL2';
 
+export type QualityPreset = 'performance' | 'balanced' | 'ultra';
+
 export type FocalLengthMm = 24 | 35 | 50 | 85;
 
 export type ApertureFStop = 1.4 | 2.8 | 5.6 | 11;
@@ -171,6 +173,8 @@ export interface HUDState {
   headBobEnabled: boolean;
   muted: boolean;
   isLocked: boolean;
+  quality?: QualityPreset;
+  renderScale?: number;
 }
 
 export interface TSLShaderUniforms {

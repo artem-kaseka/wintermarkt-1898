@@ -32,6 +32,7 @@ const SNOW_DAMP_RATE = 7.5; // crisp snowy deceleration damping
 const GROUND_FOLLOW_RATE = 16.0;
 
 const PLAYER_RADIUS = 0.42; // m capsule radius
+const PLAYER_RADIUS_SQ = PLAYER_RADIUS * PLAYER_RADIUS;
 const PLAYER_HEIGHT = 1.85; // m collision span height
 const EYE_HEIGHT = 1.68; // m eye level above feet
 const PLAZA_BOUND = 27.5; // m half-extent [-27.5, 27.5]
@@ -52,6 +53,7 @@ const MAX_POINTER_DELTA = 250;
 // Train interaction & carriage deck bounds
 const TRAIN_INTERACT_RADIUS = 4.2; // m
 const TRAIN_AUTO_BOARD_MAX_SPEED = 1.2; // m/s
+const TRAIN_AUTO_BOARD_CHECK_RADIUS = 2.6; // m broadphase reject before 4x4 matrix invert
 const CARRIAGE_DECK_HALF_X = 0.6; // m local x in [-0.6, 0.6]
 const CARRIAGE_DECK_HALF_Z = 1.4; // m local z in [-1.4, 1.4]
 const AUTO_BOARD_FOOTPRINT_X = 0.78;
@@ -60,6 +62,7 @@ const ALIGHT_REBOARD_COOLDOWN = 1.25; // seconds before auto-boarding can re-tri
 
 // Interaction raycaster cone threshold
 const INTERACT_VIEW_CONE_DOT = 0.55;
+const INTERACT_VIEW_CONE_DOT_SQ = INTERACT_VIEW_CONE_DOT * INTERACT_VIEW_CONE_DOT;
 
 // Photo / Cinematic Drone Mode constants
 const DRONE_NORMAL_SPEED = 6.2; // m/s
@@ -129,13 +132,35 @@ export class FirstPersonController {
   private fallbackCarriageYaw = 0;
   private hasFallbackCarriageYaw = false;
 
-  // Dynamic train interactable targets
+  // Dynamic train interactable targets (reused in place, zero per-frame allocations)
   private readonly trainBoardTarget: InteractableTarget;
   private readonly trainAlightTarget: InteractableTarget;
   private focusedInteractable: InteractableTarget | null = null;
+  private focusedPrompt = '';
 
-  // Photo / Cinematic Drone Mode state
+  // Reusable footstep event payload (zero per-footstep allocations)
+  private readonly footstepEvent: FootstepEvent = {
+    surface: 'snow',
+    position: new THREE.Vector3(),
+    speed: 0,
+  };
+
+  // Ground sampler cache (avoids GroundSample allocations while stationary/hovering)
+  private lastGroundX = Number.NaN;
+  private lastGroundZ = Number.NaN;
+  private cachedGroundHeight = 0;
+  private cachedGroundSurface: FootstepEvent['surface'] = 'snow';
+  private lastDroneGroundX = Number.NaN;
+  private lastDroneGroundZ = Number.NaN;
+  private cachedDroneGroundY = 0;
+
+  // Photo / Cinematic Drone Mode state + cached immutable snapshot (zero per-frame allocations)
   private readonly photoMode: PhotoModeState = {
+    enabled: false,
+    focalLength: 35,
+    aperture: 2.8,
+  };
+  private photoModeSnapshot: PhotoModeState = {
     enabled: false,
     focalLength: 35,
     aperture: 2.8,
@@ -152,7 +177,6 @@ export class FirstPersonController {
   private readonly tmpCamPos = new THREE.Vector3();
   private readonly tmpCamForward = new THREE.Vector3();
   private readonly tmpPlayerCenter = new THREE.Vector3();
-  private readonly tmpToTarget = new THREE.Vector3();
   private readonly tmpCarriagePos = new THREE.Vector3();
   private readonly tmpCarriageQuat = new THREE.Quaternion();
   private readonly tmpCarriageInvQuat = new THREE.Quaternion();
@@ -164,6 +188,7 @@ export class FirstPersonController {
   private readonly tmpSeatWorld = new THREE.Vector3();
   private readonly tmpAlightPos = new THREE.Vector3();
   private readonly tmpUnitScale = new THREE.Vector3(1, 1, 1);
+  private readonly tmpDecomposeScale = new THREE.Vector3();
 
   private disposed = false;
 
@@ -523,24 +548,52 @@ export class FirstPersonController {
       this.updateInteractableFocus();
     }
 
-    const snapshot = this.getPhotoModeState();
-    this.callbacks.onPhotoModeChange?.(snapshot);
-    return snapshot;
+    this.refreshPhotoModeSnapshot();
+    this.callbacks.onPhotoModeChange?.(this.photoModeSnapshot);
+    return this.photoModeSnapshot;
   }
 
   public getPhotoModeState(): PhotoModeState {
-    return { ...this.photoMode };
+    return this.photoModeSnapshot;
   }
 
   public setFocalLength(mm: FocalLengthMm): void {
     this.photoMode.focalLength = mm;
+    this.refreshPhotoModeSnapshot();
     this.applyFocalLengthToCamera(mm);
-    this.callbacks.onPhotoModeChange?.(this.getPhotoModeState());
+    this.callbacks.onPhotoModeChange?.(this.photoModeSnapshot);
   }
 
   public setAperture(fStop: ApertureFStop): void {
     this.photoMode.aperture = fStop;
-    this.callbacks.onPhotoModeChange?.(this.getPhotoModeState());
+    this.refreshPhotoModeSnapshot();
+    this.callbacks.onPhotoModeChange?.(this.photoModeSnapshot);
+  }
+
+  private refreshPhotoModeSnapshot(): void {
+    this.photoModeSnapshot = {
+      enabled: this.photoMode.enabled,
+      focalLength: this.photoMode.focalLength,
+      aperture: this.photoMode.aperture,
+    };
+  }
+
+  private sampleGroundCached(x: number, z: number): void {
+    if (x === this.lastGroundX && z === this.lastGroundZ) return;
+    const sample = this.world.groundSampler(x, z);
+    this.lastGroundX = x;
+    this.lastGroundZ = z;
+    this.cachedGroundHeight = sample.height;
+    this.cachedGroundSurface = sample.surface;
+  }
+
+  private sampleDroneGroundCached(x: number, z: number): number {
+    if (x !== this.lastDroneGroundX || z !== this.lastDroneGroundZ) {
+      this.cachedDroneGroundY = this.world.groundSampler(x, z).height;
+      this.lastDroneGroundX = x;
+      this.lastDroneGroundZ = z;
+    }
+    return this.cachedDroneGroundY;
   }
 
   public getPosition(out = new THREE.Vector3()): THREE.Vector3 {
@@ -605,30 +658,37 @@ export class FirstPersonController {
     trainEvent: TrainFrameEvent | undefined,
     carriageMatrix: THREE.Matrix4,
   ): void {
-    const moveForward =
-      (this.isKeyDown('KeyW') || this.isKeyDown('ArrowUp') ? 1 : 0) -
-      (this.isKeyDown('KeyS') || this.isKeyDown('ArrowDown') ? 1 : 0);
-    const moveRight =
-      (this.isKeyDown('KeyD') || this.isKeyDown('ArrowRight') ? 1 : 0) -
-      (this.isKeyDown('KeyA') || this.isKeyDown('ArrowLeft') ? 1 : 0);
-    const sprinting =
-      this.isKeyDown('ShiftLeft') || this.isKeyDown('ShiftRight');
+    let moveForward = 0;
+    let moveRight = 0;
+    let sprinting = false;
+    if (this.keys.size > 0) {
+      moveForward =
+        (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
+        (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+      moveRight =
+        (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+        (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
+      sprinting =
+        this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    }
 
-    // Horizontal forward and right unit vectors from playerYaw
-    const sinYaw = Math.sin(this.playerYaw);
-    const cosYaw = Math.cos(this.playerYaw);
-    this.tmpForward.set(-sinYaw, 0, -cosYaw);
-    this.tmpRight.set(cosYaw, 0, -sinYaw);
-
-    this.tmpWish
-      .set(0, 0, 0)
-      .addScaledVector(this.tmpForward, moveForward)
-      .addScaledVector(this.tmpRight, moveRight);
-
-    const hasInput = this.tmpWish.lengthSq() > 1e-6;
-    const targetSpeed = sprinting ? JOG_SPEED : WALK_SPEED;
+    const hasInput = moveForward !== 0 || moveRight !== 0;
     if (hasInput) {
+      // Horizontal forward and right unit vectors from playerYaw
+      const sinYaw = Math.sin(this.playerYaw);
+      const cosYaw = Math.cos(this.playerYaw);
+      this.tmpForward.set(-sinYaw, 0, -cosYaw);
+      this.tmpRight.set(cosYaw, 0, -sinYaw);
+
+      this.tmpWish
+        .set(0, 0, 0)
+        .addScaledVector(this.tmpForward, moveForward)
+        .addScaledVector(this.tmpRight, moveRight);
+
+      const targetSpeed = sprinting ? JOG_SPEED : WALK_SPEED;
       this.tmpWish.normalize().multiplyScalar(targetSpeed);
+    } else {
+      this.tmpWish.set(0, 0, 0);
     }
 
     // Smooth exponential acceleration & snowy damping
@@ -650,7 +710,7 @@ export class FirstPersonController {
     this.playerPos.x = targetX;
     this.playerPos.z = targetZ;
 
-    // 3-pass iterative capsule sliding collision resolution
+    // Iterative capsule sliding collision resolution (early exits when clear)
     this.resolveCollisions(trainEvent);
 
     // Cancel velocity pushing into resolved walls for butter-smooth sliding
@@ -669,9 +729,11 @@ export class FirstPersonController {
     }
 
     // Check auto-boarding when stepping directly into the carriage floor while slow/stopped
+    // Broadphase distance check avoids 4x4 matrix inversion when away from carriage
     if (
       this.alightCooldown <= 0 &&
-      this.train.getCurrentSpeed() < TRAIN_AUTO_BOARD_MAX_SPEED
+      this.train.getCurrentSpeed() < TRAIN_AUTO_BOARD_MAX_SPEED &&
+      this.train.isNearCarriage(this.playerPos, TRAIN_AUTO_BOARD_CHECK_RADIUS)
     ) {
       this.tmpCarriageInvMatrix.copy(carriageMatrix).invert();
       this.tmpLocalPos
@@ -686,33 +748,31 @@ export class FirstPersonController {
       }
     }
 
-    // Smoothly follow sampled ground height
-    const groundSample = this.world.groundSampler(
-      this.playerPos.x,
-      this.playerPos.z,
-    );
+    // Smoothly follow cached sampled ground height
+    this.sampleGroundCached(this.playerPos.x, this.playerPos.z);
     const groundAlpha = 1 - Math.exp(-GROUND_FOLLOW_RATE * dt);
-    this.playerPos.y += (groundSample.height - this.playerPos.y) * groundAlpha;
+    this.playerPos.y += (this.cachedGroundHeight - this.playerPos.y) * groundAlpha;
 
     // Measure actual horizontal travel for footsteps & sinusoidal head-bob
-    const actualDist = Math.hypot(
-      this.playerPos.x - prevX,
-      this.playerPos.z - prevZ,
-    );
+    const stepDx = this.playerPos.x - prevX;
+    const stepDz = this.playerPos.z - prevZ;
+    const actualDistSq = stepDx * stepDx + stepDz * stepDz;
+    const actualDist = actualDistSq > 1e-10 ? Math.sqrt(actualDistSq) : 0;
     const actualSpeed = dt > 1e-5 ? actualDist / dt : 0;
     this.currentSpeed = actualSpeed;
 
-    // Surface-aware footsteps every ~1.45m stride
+    // Surface-aware footsteps every ~1.45m stride (reusing footstepEvent in place)
     if (actualDist > 1e-5) {
       this.stridePhase += (actualDist / STRIDE_LENGTH) * Math.PI;
       this.strideAccum += actualDist;
       if (this.strideAccum >= STRIDE_LENGTH) {
         this.strideAccum %= STRIDE_LENGTH;
-        this.callbacks.onFootstep?.({
-          surface: groundSample.surface,
-          position: this.playerPos.clone(),
-          speed: actualSpeed,
-        });
+        if (this.callbacks.onFootstep) {
+          this.footstepEvent.surface = this.cachedGroundSurface;
+          this.footstepEvent.position.copy(this.playerPos);
+          this.footstepEvent.speed = actualSpeed;
+          this.callbacks.onFootstep(this.footstepEvent);
+        }
       }
     }
 
@@ -750,32 +810,36 @@ export class FirstPersonController {
     this.playerYaw += carriageDeltaYaw;
 
     // Allow small steps within the wooden carriage deck rails
-    const moveForward =
-      (this.isKeyDown('KeyW') || this.isKeyDown('ArrowUp') ? 1 : 0) -
-      (this.isKeyDown('KeyS') || this.isKeyDown('ArrowDown') ? 1 : 0);
-    const moveRight =
-      (this.isKeyDown('KeyD') || this.isKeyDown('ArrowRight') ? 1 : 0) -
-      (this.isKeyDown('KeyA') || this.isKeyDown('ArrowLeft') ? 1 : 0);
-
-    const sinYaw = Math.sin(this.playerYaw);
-    const cosYaw = Math.cos(this.playerYaw);
-    this.tmpForward.set(-sinYaw, 0, -cosYaw);
-    this.tmpRight.set(cosYaw, 0, -sinYaw);
-
-    this.tmpWish
-      .set(0, 0, 0)
-      .addScaledVector(this.tmpForward, moveForward)
-      .addScaledVector(this.tmpRight, moveRight);
+    let moveForward = 0;
+    let moveRight = 0;
+    if (this.keys.size > 0) {
+      moveForward =
+        (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
+        (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+      moveRight =
+        (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+        (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
+    }
 
     let localStepDist = 0;
-    if (this.tmpWish.lengthSq() > 1e-6) {
-      this.tmpWish.normalize().multiplyScalar(CARRIAGE_WALK_SPEED * dt);
+    if (moveForward !== 0 || moveRight !== 0) {
+      const sinYaw = Math.sin(this.playerYaw);
+      const cosYaw = Math.cos(this.playerYaw);
+      this.tmpForward.set(-sinYaw, 0, -cosYaw);
+      this.tmpRight.set(cosYaw, 0, -sinYaw);
+
+      this.tmpWish
+        .set(0, 0, 0)
+        .addScaledVector(this.tmpForward, moveForward)
+        .addScaledVector(this.tmpRight, moveRight)
+        .normalize()
+        .multiplyScalar(CARRIAGE_WALK_SPEED * dt);
 
       // Rotate desired world-horizontal step into carriage local XZ frame
       carriageMatrix.decompose(
         this.tmpCarriagePos,
         this.tmpCarriageQuat,
-        this.tmpUnitScale,
+        this.tmpDecomposeScale,
       );
       this.tmpCarriageInvQuat.copy(this.tmpCarriageQuat).invert();
       this.tmpLocalMove
@@ -808,17 +872,18 @@ export class FirstPersonController {
     const localSpeed = dt > 1e-5 ? localStepDist / dt : 0;
     this.currentSpeed = this.train.getCurrentSpeed();
 
-    // Wooden plank footsteps when pacing inside the carriage
+    // Wooden plank footsteps when pacing inside the carriage (zero allocations)
     if (localStepDist > 1e-5) {
       this.stridePhase += (localStepDist / STRIDE_LENGTH) * Math.PI;
       this.strideAccum += localStepDist;
       if (this.strideAccum >= STRIDE_LENGTH) {
         this.strideAccum %= STRIDE_LENGTH;
-        this.callbacks.onFootstep?.({
-          surface: 'wood',
-          position: this.playerPos.clone(),
-          speed: localSpeed,
-        });
+        if (this.callbacks.onFootstep) {
+          this.footstepEvent.surface = 'wood';
+          this.footstepEvent.position.copy(this.playerPos);
+          this.footstepEvent.speed = localSpeed;
+          this.callbacks.onFootstep(this.footstepEvent);
+        }
       }
     }
 
@@ -841,42 +906,50 @@ export class FirstPersonController {
   }
 
   private updatePhotoDrone(dt: number): void {
-    const moveForward =
-      (this.isKeyDown('KeyW') || this.isKeyDown('ArrowUp') ? 1 : 0) -
-      (this.isKeyDown('KeyS') || this.isKeyDown('ArrowDown') ? 1 : 0);
-    const moveRight =
-      (this.isKeyDown('KeyD') || this.isKeyDown('ArrowRight') ? 1 : 0) -
-      (this.isKeyDown('KeyA') || this.isKeyDown('ArrowLeft') ? 1 : 0);
-    const moveUp =
-      (this.isKeyDown('Space') || this.isKeyDown('KeyE') ? 1 : 0) -
-      (this.isKeyDown('KeyQ') ||
-      this.isKeyDown('ControlLeft') ||
-      this.isKeyDown('ControlRight')
-        ? 1
-        : 0);
-    const fast = this.isKeyDown('ShiftLeft') || this.isKeyDown('ShiftRight');
+    let moveForward = 0;
+    let moveRight = 0;
+    let moveUp = 0;
+    let fast = false;
+    if (this.keys.size > 0) {
+      moveForward =
+        (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
+        (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+      moveRight =
+        (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+        (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
+      moveUp =
+        (this.keys.has('Space') || this.keys.has('KeyE') ? 1 : 0) -
+        (this.keys.has('KeyQ') ||
+        this.keys.has('ControlLeft') ||
+        this.keys.has('ControlRight')
+          ? 1
+          : 0);
+      fast = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    }
 
-    // Full 6-DOF drone forward from (dronePitch, droneYaw), horizontal right, and world vertical
-    const cosPitch = Math.cos(this.dronePitch);
-    const sinPitch = Math.sin(this.dronePitch);
-    const sinYaw = Math.sin(this.droneYaw);
-    const cosYaw = Math.cos(this.droneYaw);
-
-    this.tmpForward.set(-sinYaw * cosPitch, sinPitch, -cosYaw * cosPitch);
-    this.tmpRight.set(cosYaw, 0, -sinYaw);
-
-    this.tmpWish
-      .set(0, moveUp, 0)
-      .addScaledVector(this.tmpForward, moveForward)
-      .addScaledVector(this.tmpRight, moveRight);
-
-    const hasInput = this.tmpWish.lengthSq() > 1e-6;
-    const maxSpeed = fast ? DRONE_FAST_SPEED : DRONE_NORMAL_SPEED;
+    const hasInput = moveForward !== 0 || moveRight !== 0 || moveUp !== 0;
     if (hasInput) {
+      // Full 6-DOF drone forward from (dronePitch, droneYaw), horizontal right, and world vertical
+      const cosPitch = Math.cos(this.dronePitch);
+      const sinPitch = Math.sin(this.dronePitch);
+      const sinYaw = Math.sin(this.droneYaw);
+      const cosYaw = Math.cos(this.droneYaw);
+
+      this.tmpForward.set(-sinYaw * cosPitch, sinPitch, -cosYaw * cosPitch);
+      this.tmpRight.set(cosYaw, 0, -sinYaw);
+
+      this.tmpWish
+        .set(0, moveUp, 0)
+        .addScaledVector(this.tmpForward, moveForward)
+        .addScaledVector(this.tmpRight, moveRight);
+
+      const maxSpeed = fast ? DRONE_FAST_SPEED : DRONE_NORMAL_SPEED;
       if (this.tmpWish.lengthSq() > 1) {
         this.tmpWish.normalize();
       }
       this.tmpWish.multiplyScalar(maxSpeed);
+    } else {
+      this.tmpWish.set(0, 0, 0);
     }
 
     const rate = hasInput ? DRONE_ACCEL_RATE : DRONE_DAMP_RATE;
@@ -911,7 +984,7 @@ export class FirstPersonController {
 
     const groundMinY = Math.max(
       DRONE_MIN_Y,
-      this.world.groundSampler(this.dronePos.x, this.dronePos.z).height + 0.55,
+      this.sampleDroneGroundCached(this.dronePos.x, this.dronePos.z) + 0.55,
     );
     const clampedY = THREE.MathUtils.clamp(
       this.dronePos.y,
@@ -930,45 +1003,61 @@ export class FirstPersonController {
 
   private resolveCollisions(trainEvent: TrainFrameEvent | undefined): void {
     const staticColliders = this.world.colliders;
+    const staticCount = staticColliders.length;
     const movingColliders = trainEvent?.movingColliders;
+    const movingCount = movingColliders ? movingColliders.length : 0;
     const skipCarriageCollider =
       this.ridingTrain ||
       (this.alightCooldown <= 0 &&
         this.train.getCurrentSpeed() < TRAIN_AUTO_BOARD_MAX_SPEED);
 
     for (let pass = 0; pass < COLLISION_PASSES; pass++) {
-      for (let i = 0; i < staticColliders.length; i++) {
-        this.resolveSingleCollider(staticColliders[i]);
+      let resolvedAny = false;
+
+      for (let i = 0; i < staticCount; i++) {
+        if (this.resolveSingleCollider(staticColliders[i])) {
+          resolvedAny = true;
+        }
       }
 
-      if (movingColliders) {
-        for (let i = 0; i < movingColliders.length; i++) {
-          const col = movingColliders[i];
-          if (
-            skipCarriageCollider &&
-            (col.id === 'train-carriage' || col.id.includes('carriage'))
-          ) {
-            continue;
-          }
-          this.resolveSingleCollider(col);
+      for (let i = 0; i < movingCount; i++) {
+        const col = movingColliders![i];
+        if (
+          skipCarriageCollider &&
+          (col.id === 'train-carriage' || col.id.includes('carriage'))
+        ) {
+          continue;
+        }
+        if (this.resolveSingleCollider(col)) {
+          resolvedAny = true;
         }
       }
 
       // Enforce outer perimeter plaza bounds [-27.5, 27.5]
-      this.playerPos.x = THREE.MathUtils.clamp(
-        this.playerPos.x,
-        -PLAZA_BOUND,
-        PLAZA_BOUND,
-      );
-      this.playerPos.z = THREE.MathUtils.clamp(
-        this.playerPos.z,
-        -PLAZA_BOUND,
-        PLAZA_BOUND,
-      );
+      const x = this.playerPos.x;
+      if (x < -PLAZA_BOUND) {
+        this.playerPos.x = -PLAZA_BOUND;
+        resolvedAny = true;
+      } else if (x > PLAZA_BOUND) {
+        this.playerPos.x = PLAZA_BOUND;
+        resolvedAny = true;
+      }
+
+      const z = this.playerPos.z;
+      if (z < -PLAZA_BOUND) {
+        this.playerPos.z = -PLAZA_BOUND;
+        resolvedAny = true;
+      } else if (z > PLAZA_BOUND) {
+        this.playerPos.z = PLAZA_BOUND;
+        resolvedAny = true;
+      }
+
+      // Early exit: if nothing moved on this pass, subsequent passes are guaranteed no-ops
+      if (!resolvedAny) break;
     }
   }
 
-  private resolveSingleCollider(collider: StaticCollider): void {
+  private resolveSingleCollider(collider: StaticCollider): boolean {
     const px = this.playerPos.x;
     const py = this.playerPos.y;
     const pz = this.playerPos.z;
@@ -977,72 +1066,88 @@ export class FirstPersonController {
     if (collider.kind === 'box') {
       const min = collider.min;
       const max = collider.max;
-      if (!min || !max) return;
+      if (!min || !max) return false;
 
-      // Skip colliders completely above head or below feet
-      if (max.y < py + 0.1 || min.y > playerTop) return;
+      // Fast expanded-AABB early reject in X, Z, and Y before any clamping or Math.sqrt
+      if (
+        px < min.x - PLAYER_RADIUS ||
+        px > max.x + PLAYER_RADIUS ||
+        pz < min.z - PLAYER_RADIUS ||
+        pz > max.z + PLAYER_RADIUS ||
+        max.y < py + 0.1 ||
+        min.y > playerTop
+      ) {
+        return false;
+      }
 
-      const closestX = THREE.MathUtils.clamp(px, min.x, max.x);
-      const closestZ = THREE.MathUtils.clamp(pz, min.z, max.z);
+      const closestX = px < min.x ? min.x : px > max.x ? max.x : px;
+      const closestZ = pz < min.z ? min.z : pz > max.z ? max.z : pz;
       const dx = px - closestX;
       const dz = pz - closestZ;
       const distSq = dx * dx + dz * dz;
 
-      if (distSq > 1e-10) {
-        if (distSq < PLAYER_RADIUS * PLAYER_RADIUS) {
-          const dist = Math.sqrt(distSq);
-          const push = PLAYER_RADIUS - dist;
-          this.playerPos.x += (dx / dist) * push;
-          this.playerPos.z += (dz / dist) * push;
-        }
-      } else {
-        // Capsule center is inside AABB: eject along shallowest face
-        const penLeft = px - min.x;
-        const penRight = max.x - px;
-        const penBack = pz - min.z;
-        const penFront = max.z - pz;
-        const minPen = Math.min(penLeft, penRight, penBack, penFront);
+      if (distSq >= PLAYER_RADIUS_SQ) return false;
 
-        if (minPen === penLeft) {
-          this.playerPos.x = min.x - PLAYER_RADIUS;
-        } else if (minPen === penRight) {
-          this.playerPos.x = max.x + PLAYER_RADIUS;
-        } else if (minPen === penBack) {
-          this.playerPos.z = min.z - PLAYER_RADIUS;
-        } else {
-          this.playerPos.z = max.z + PLAYER_RADIUS;
-        }
+      if (distSq > 1e-10) {
+        const dist = Math.sqrt(distSq);
+        const scale = (PLAYER_RADIUS - dist) / dist;
+        this.playerPos.x = px + dx * scale;
+        this.playerPos.z = pz + dz * scale;
+        return true;
       }
-      return;
+
+      // Capsule center is inside AABB: eject along shallowest face
+      const penLeft = px - min.x;
+      const penRight = max.x - px;
+      const penBack = pz - min.z;
+      const penFront = max.z - pz;
+      const minPen = Math.min(penLeft, penRight, penBack, penFront);
+
+      if (minPen === penLeft) {
+        this.playerPos.x = min.x - PLAYER_RADIUS;
+      } else if (minPen === penRight) {
+        this.playerPos.x = max.x + PLAYER_RADIUS;
+      } else if (minPen === penBack) {
+        this.playerPos.z = min.z - PLAYER_RADIUS;
+      } else {
+        this.playerPos.z = max.z + PLAYER_RADIUS;
+      }
+      return true;
     }
 
     if (collider.kind === 'cylinder') {
       const center = collider.center;
       const radius = collider.radius;
-      if (!center || radius === undefined || radius <= 0) return;
+      if (!center || radius === undefined || radius <= 0) return false;
+
+      // Fast 1D axis distance early reject before Y check or Math.sqrt
+      const minDist = PLAYER_RADIUS + radius;
+      const dx = px - center.x;
+      if (dx > minDist || dx < -minDist) return false;
+      const dz = pz - center.z;
+      if (dz > minDist || dz < -minDist) return false;
 
       if (collider.halfHeight !== undefined) {
         const cylBottom = center.y - collider.halfHeight;
         const cylTop = center.y + collider.halfHeight;
-        if (cylTop < py + 0.1 || cylBottom > playerTop) return;
+        if (cylTop < py + 0.1 || cylBottom > playerTop) return false;
       }
 
-      const dx = px - center.x;
-      const dz = pz - center.z;
-      const minDist = PLAYER_RADIUS + radius;
       const distSq = dx * dx + dz * dz;
+      if (distSq >= minDist * minDist) return false;
 
-      if (distSq < minDist * minDist) {
-        if (distSq > 1e-10) {
-          const dist = Math.sqrt(distSq);
-          const push = minDist - dist;
-          this.playerPos.x += (dx / dist) * push;
-          this.playerPos.z += (dz / dist) * push;
-        } else {
-          this.playerPos.x += minDist;
-        }
+      if (distSq > 1e-10) {
+        const dist = Math.sqrt(distSq);
+        const scale = (minDist - dist) / dist;
+        this.playerPos.x = px + dx * scale;
+        this.playerPos.z = pz + dz * scale;
+      } else {
+        this.playerPos.x = px + minDist;
       }
+      return true;
     }
+
+    return false;
   }
 
   private updateInteractableFocus(): void {
@@ -1065,9 +1170,19 @@ export class FirstPersonController {
       return;
     }
 
-    this.camera.updateMatrixWorld();
     this.tmpCamPos.copy(this.camera.position);
-    this.camera.getWorldDirection(this.tmpCamForward);
+    if (!this.camera.parent) {
+      // Analytical YXZ camera forward avoids per-frame camera.updateMatrixWorld() + getWorldDirection()
+      const cosPitch = Math.cos(this.playerPitch);
+      this.tmpCamForward.set(
+        -Math.sin(this.playerYaw) * cosPitch,
+        Math.sin(this.playerPitch),
+        -Math.cos(this.playerYaw) * cosPitch,
+      );
+    } else {
+      this.camera.getWorldDirection(this.tmpCamForward);
+    }
+
     this.tmpPlayerCenter.set(
       this.playerPos.x,
       this.playerPos.y + 1.1,
@@ -1077,7 +1192,7 @@ export class FirstPersonController {
     let bestTarget: InteractableTarget | null = null;
     let bestScore = -Infinity;
 
-    // Evaluate all static market interactables
+    // Single zero-alloc pass over all static market interactables
     const interactables = this.world.interactables;
     for (let i = 0; i < interactables.length; i++) {
       const candidate = interactables[i];
@@ -1088,7 +1203,7 @@ export class FirstPersonController {
       }
     }
 
-    // Dynamically synthesize train-board interactable whenever within 4.2m of carriage
+    // Update dynamic train-board target in place whenever within 4.2m of carriage
     if (this.train.isNearCarriage(this.playerPos, TRAIN_INTERACT_RADIUS)) {
       this.train.getCarriageWorldTransform(
         this.tmpCarriagePos,
@@ -1115,40 +1230,58 @@ export class FirstPersonController {
   }
 
   private scoreInteractable(target: InteractableTarget): number {
-    const maxRadius = Math.max(target.radius, 0.1);
-    const centerDist = this.tmpPlayerCenter.distanceTo(target.position);
-    const eyeDist = this.tmpCamPos.distanceTo(target.position);
-    const dist = Math.min(centerDist, eyeDist);
+    const pos = target.position;
+    const maxRadius = target.radius > 0.1 ? target.radius : 0.1;
+    const maxRadiusSq = maxRadius * maxRadius;
 
-    if (dist > maxRadius) return -Infinity;
+    // Squared-distance early reject before any Math.sqrt
+    const cdx = pos.x - this.tmpPlayerCenter.x;
+    const cdy = pos.y - this.tmpPlayerCenter.y;
+    const cdz = pos.z - this.tmpPlayerCenter.z;
+    const centerDistSq = cdx * cdx + cdy * cdy + cdz * cdz;
 
-    const aimY = Math.max(target.position.y, this.playerPos.y + 0.9);
-    this.tmpToTarget.set(
-      target.position.x - this.tmpCamPos.x,
-      aimY - this.tmpCamPos.y,
-      target.position.z - this.tmpCamPos.z,
-    );
-    const lenSq = this.tmpToTarget.lengthSq();
-    const dot =
-      lenSq > 1e-6
-        ? this.tmpToTarget.multiplyScalar(1 / Math.sqrt(lenSq)).dot(this.tmpCamForward)
-        : 1.0;
+    const edx = pos.x - this.tmpCamPos.x;
+    const edy = pos.y - this.tmpCamPos.y;
+    const edz = pos.z - this.tmpCamPos.z;
+    const eyeDistSq = edx * edx + edy * edy + edz * edz;
 
-    if (dot <= INTERACT_VIEW_CONE_DOT) return -Infinity;
+    const minDistSq = centerDistSq < eyeDistSq ? centerDistSq : eyeDistSq;
+    if (minDistSq > maxRadiusSq) return -Infinity;
+
+    const minAimY = this.playerPos.y + 0.9;
+    const aimY = pos.y > minAimY ? pos.y : minAimY;
+    const ty = aimY - this.tmpCamPos.y;
+    const lenSq = edx * edx + ty * ty + edz * edz;
+
+    let dot: number;
+    if (lenSq > 1e-6) {
+      const rawDot =
+        edx * this.tmpCamForward.x +
+        ty * this.tmpCamForward.y +
+        edz * this.tmpCamForward.z;
+      if (rawDot <= 0 || rawDot * rawDot <= INTERACT_VIEW_CONE_DOT_SQ * lenSq) {
+        return -Infinity;
+      }
+      dot = rawDot / Math.sqrt(lenSq);
+    } else {
+      dot = 1.0;
+    }
 
     // Prefer targets centered in view cone and closer to the player
-    const distNorm = dist / maxRadius;
+    const distNorm = Math.sqrt(minDistSq) / maxRadius;
     return dot * 1.4 - distNorm * 0.6;
   }
 
   private setFocusedInteractable(next: InteractableTarget | null): void {
     const prev = this.focusedInteractable;
-    if (prev === next) return;
-    if (prev && next && prev.id === next.id && prev.prompt === next.prompt) {
+    const nextPrompt = next ? next.prompt : '';
+    if (prev === next && this.focusedPrompt === nextPrompt) return;
+    if (prev && next && prev.id === next.id && this.focusedPrompt === nextPrompt) {
       this.focusedInteractable = next;
       return;
     }
     this.focusedInteractable = next;
+    this.focusedPrompt = nextPrompt;
     this.callbacks.onFocusChange?.(next);
   }
 
@@ -1267,10 +1400,6 @@ export class FirstPersonController {
         MAX_PITCH_RAD,
       );
     }
-  }
-
-  private isKeyDown(code: string): boolean {
-    return this.keys.has(code);
   }
 
   // Bound event listeners

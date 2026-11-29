@@ -31,6 +31,49 @@ const CYLINDER_STEAM_COOLDOWN_SEC = 0.35;
 const RAIL_CLICK_GAP_SEC = 0.095;
 const WALTZ_BEAT_SEC = 60 / 108; // Gentle 108 BPM 3/4 alpine winter waltz
 
+// Spatial & parameter automation throttling thresholds
+const SPATIAL_MOVE_EPS_SQ = 0.01 * 0.01; // Skip panner/listener position updates when moved < 0.01m
+const LISTENER_ROT_EPS_SQ = 1e-5; // Skip listener orientation updates when rotated < ~0.18 deg
+const WIND_MOD_INTERVAL_SEC = 0.06; // ~16.6 Hz (faster than 140-250ms filter tau)
+const FIRE_FLICKER_INTERVAL_SEC = 0.055; // ~18 Hz (faster than 80ms rumble tau)
+const BOILER_UPDATE_INTERVAL_SEC = 0.05; // ~20 Hz while speed changes; 0 Hz when steady
+const FIRE_AUDIBLE_RADIUS_SQ = 24 * 24;
+const FIRE_FLICKER_RADIUS_SQ = 28 * 28;
+
+// Hard concurrent one-shot voice density caps to prevent Web Audio graph jitter
+const MAX_AMBIENT_FIRE_CRACKLES = 4;
+const MAX_TOTAL_FIRE_CRACKLES = 12;
+const MAX_CONCURRENT_CHUFF_VOICES = 3;
+const MAX_CONCURRENT_RAIL_CLICK_VOICES = 2;
+const MAX_CONCURRENT_CYLINDER_STEAM_VOICES = 2;
+const MAX_CONCURRENT_FOOTSTEP_VOICES = 3;
+
+const BELL_MODES: readonly { ratio: number; gain: number; decay: number }[] = [
+  { ratio: 0.5, gain: 0.22, decay: 2.85 }, // Hum
+  { ratio: 1.0, gain: 0.42, decay: 2.35 }, // Prime
+  { ratio: 1.183, gain: 0.28, decay: 1.95 }, // Minor third tierce
+  { ratio: 1.506, gain: 0.16, decay: 1.55 }, // Quint
+  { ratio: 2.0, gain: 0.3, decay: 1.45 }, // Nominal
+  { ratio: 2.514, gain: 0.13, decay: 1.05 }, // Superquint
+  { ratio: 2.995, gain: 0.11, decay: 0.85 }, // Octave nominal
+  { ratio: 4.07, gain: 0.06, decay: 0.52 }, // Bright bronze shimmer
+];
+
+const WHISTLE_CHIME_VOICES: readonly {
+  hz: number;
+  type: OscillatorType;
+  gain: number;
+}[] = [
+  { hz: 523.25, type: 'triangle', gain: 0.34 },
+  { hz: 525.1, type: 'sawtooth', gain: 0.12 },
+  { hz: 659.25, type: 'triangle', gain: 0.28 },
+  { hz: 783.99, type: 'triangle', gain: 0.24 },
+  { hz: 786.2, type: 'sine', gain: 0.1 },
+];
+
+const CERAMIC_PARTIALS: readonly number[] = [1190, 2180, 3260];
+const CAROUSEL_NOTES: readonly number[] = [79, 83, 86, 90, 91, 95, 98, 91];
+
 const midiToFreq = (midi: number): number => 440 * Math.pow(2, (midi - 69) / 12);
 
 /**
@@ -147,30 +190,52 @@ export class WinterSoundscape {
   private windRightSource: AudioBufferSourceNode | null = null;
   private windLeftFilter: BiquadFilterNode | null = null;
   private windRightFilter: BiquadFilterNode | null = null;
+  private windLeftPan: StereoPannerNode | null = null;
+  private windRightPan: StereoPannerNode | null = null;
   private windHowlFilter: BiquadFilterNode | null = null;
   private windHowlGain: GainNode | null = null;
   private windSubFilter: BiquadFilterNode | null = null;
   private windSubGain: GainNode | null = null;
   private windMasterGain: GainNode | null = null;
   private windClock = 0;
+  private windModAccum = WIND_MOD_INTERVAL_SEC;
+
+  // Persistent reusable HRTF footstep panner (avoids per-step HRTF convolver alloc/teardown)
+  private footstepPanner: PannerNode | null = null;
+  private readonly lastFootstepPos = new THREE.Vector3();
+  private footstepPannerSynced = false;
 
   // Dedicated HRTF steam locomotive rig
   private trainPanner: PannerNode | null = null;
   private boilerNoiseSource: AudioBufferSourceNode | null = null;
   private boilerFilter: BiquadFilterNode | null = null;
   private boilerOsc: OscillatorNode | null = null;
+  private boilerOscGain: GainNode | null = null;
   private boilerGain: GainNode | null = null;
   private valveHissSource: AudioBufferSourceNode | null = null;
   private valveHissFilter: BiquadFilterNode | null = null;
   private valveHissGain: GainNode | null = null;
-  private lastTrainPos = new THREE.Vector3(0, 1.5, -18);
+  private readonly lastTrainPos = new THREE.Vector3(0, 1.5, -18);
+  private readonly lastTrainPannerPos = new THREE.Vector3();
   private hasTrainPos = false;
+  private trainPannerSynced = false;
+  private lastBoilerState: TrainState | null = null;
+  private lastBoilerSpeed = -1;
+  private boilerUpdateAccum = BOILER_UPDATE_INTERVAL_SEC;
   private lastChuffTime = -10;
   private lastCylinderSteamTime = -10;
   private lastRailClickTime = -10;
   private lastWhistleTime = -10;
   private lastWhistleKind: 'arrival' | 'departure' | null = null;
   private chuffBeatIndex = 0;
+
+  // Concurrent one-shot voice counters (bounded to prevent Chrome audio-thread jitter)
+  private activeFireCrackleVoices = 0;
+  private activeAmbientFireCrackles = 0;
+  private activeChuffVoices = 0;
+  private activeRailClickVoices = 0;
+  private activeCylinderSteamVoices = 0;
+  private activeFootstepVoices = 0;
 
   // Central tree music-box / warm brass carousel rig
   private treePosition: THREE.Vector3 | null = null;
@@ -184,6 +249,7 @@ export class WinterSoundscape {
   private pendingFirePitPositions: THREE.Vector3[] = [];
   private fireRigs: FirePitRig[] = [];
   private fireClock = 0;
+  private fireFlickerAccum = FIRE_FLICKER_INTERVAL_SEC;
 
   // State & lifecycle
   private weather: WeatherIntensity = 'snowfall';
@@ -197,11 +263,9 @@ export class WinterSoundscape {
   private readonly camPos = new THREE.Vector3();
   private readonly camForward = new THREE.Vector3();
   private readonly camUp = new THREE.Vector3();
-  private readonly camQuat = new THREE.Quaternion();
-  private readonly lastCamPos = new THREE.Vector3();
-
-  // Tracked cleanup timeouts for short-lived spatial voices
-  private readonly cleanupTimers = new Set<number>();
+  private readonly lastListenerPos = new THREE.Vector3();
+  private readonly lastListenerFwd = new THREE.Vector3();
+  private readonly lastListenerUp = new THREE.Vector3();
 
   public async unlock(): Promise<void> {
     if (this.disposed) return;
@@ -266,6 +330,7 @@ export class WinterSoundscape {
 
   public setWeather(weather: WeatherIntensity): void {
     this.weather = weather;
+    this.windModAccum = WIND_MOD_INTERVAL_SEC;
     this.applyWeatherImmediate(1.1);
   }
 
@@ -285,28 +350,65 @@ export class WinterSoundscape {
     if (this.disposed || !this.ctx) return;
 
     const safeDt = Number.isFinite(dt) ? clamp(dt, 0.001, 0.2) : 0.016;
-    camera.getWorldPosition(this.camPos);
-    camera.getWorldQuaternion(this.camQuat);
 
-    this.camForward.set(0, 0, -1).applyQuaternion(this.camQuat).normalize();
-    this.camUp.set(0, 1, 0).applyQuaternion(this.camQuat).normalize();
-
-    const jumped =
-      !this.listenerInitialized ||
-      this.camPos.distanceToSquared(this.lastCamPos) > 9;
-    this.lastCamPos.copy(this.camPos);
-    this.listenerInitialized = true;
+    // Single world-matrix sync + direct basis extraction (zero decompose(), zero allocations)
+    camera.updateWorldMatrix(true, false);
+    const m = camera.matrixWorld.elements;
+    this.camPos.set(m[12], m[13], m[14]);
+    this.camForward.set(-m[8], -m[9], -m[10]);
+    const fwdLenSq = this.camForward.lengthSq();
+    if (fwdLenSq > 1e-10) {
+      this.camForward.multiplyScalar(1 / Math.sqrt(fwdLenSq));
+    } else {
+      this.camForward.set(0, 0, -1);
+    }
+    this.camUp.set(m[4], m[5], m[6]);
+    const upLenSq = this.camUp.lengthSq();
+    if (upLenSq > 1e-10) {
+      this.camUp.multiplyScalar(1 / Math.sqrt(upLenSq));
+    } else {
+      this.camUp.set(0, 1, 0);
+    }
 
     const now = this.ctx.currentTime;
-    const smoothTau = jumped ? 0 : clamp(safeDt * 0.75, 0.006, 0.025);
-    this.applyListenerPose(
-      this.ctx.listener,
-      this.camPos,
-      this.camForward,
-      this.camUp,
-      now,
-      smoothTau,
-    );
+    const posDeltaSq = this.listenerInitialized
+      ? this.camPos.distanceToSquared(this.lastListenerPos)
+      : Infinity;
+    const fwdDeltaSq = this.listenerInitialized
+      ? this.camForward.distanceToSquared(this.lastListenerFwd)
+      : Infinity;
+    const upDeltaSq = this.listenerInitialized
+      ? this.camUp.distanceToSquared(this.lastListenerUp)
+      : Infinity;
+
+    const posChanged = !this.listenerInitialized || posDeltaSq >= SPATIAL_MOVE_EPS_SQ;
+    const rotChanged =
+      !this.listenerInitialized ||
+      fwdDeltaSq >= LISTENER_ROT_EPS_SQ ||
+      upDeltaSq >= LISTENER_ROT_EPS_SQ;
+
+    if (posChanged || rotChanged) {
+      const jumped = !this.listenerInitialized || posDeltaSq > 9;
+      const smoothTau = jumped ? 0 : clamp(safeDt * 0.75, 0.006, 0.025);
+      this.applyListenerPose(
+        this.ctx.listener,
+        this.camPos,
+        this.camForward,
+        this.camUp,
+        now,
+        smoothTau,
+        posChanged,
+        rotChanged,
+      );
+      if (posChanged) {
+        this.lastListenerPos.copy(this.camPos);
+      }
+      if (rotChanged) {
+        this.lastListenerFwd.copy(this.camForward);
+        this.lastListenerUp.copy(this.camUp);
+      }
+      this.listenerInitialized = true;
+    }
 
     if (this.ctx.state !== 'running') return;
 
@@ -316,7 +418,13 @@ export class WinterSoundscape {
 
   public playFootstep(event: FootstepEvent): void {
     const ctx = this.getRunningContext();
-    if (!ctx || !this.sfxBus || !this.whiteNoiseBuffer || !this.pinkNoiseBuffer) {
+    if (
+      !ctx ||
+      !this.footstepPanner ||
+      !this.whiteNoiseBuffer ||
+      !this.pinkNoiseBuffer ||
+      this.activeFootstepVoices >= MAX_CONCURRENT_FOOTSTEP_VOICES
+    ) {
       return;
     }
 
@@ -327,20 +435,42 @@ export class WinterSoundscape {
     const sideSkew = this.stepToggle ? 1.03 : 0.97;
     this.stepToggle = !this.stepToggle;
 
-    const panner = this.createHrtfPanner(ctx, 1.4, 22, 1.1);
+    // Reuse persistent HRTF panner and only push coordinates when moved >= 0.01m
     const stepPos = event.position;
-    this.setPannerPosition(panner, stepPos.x, stepPos.y, stepPos.z, now, 0);
+    if (
+      !this.footstepPannerSynced ||
+      this.lastFootstepPos.distanceToSquared(stepPos) >= SPATIAL_MOVE_EPS_SQ
+    ) {
+      this.setPannerPosition(
+        this.footstepPanner,
+        stepPos.x,
+        stepPos.y,
+        stepPos.z,
+        now,
+        0,
+      );
+      this.lastFootstepPos.copy(stepPos);
+      this.footstepPannerSynced = true;
+    }
 
     const stepOut = ctx.createGain();
     stepOut.gain.value = clamp(0.68 * speedScale * randGain, 0.18, 0.95);
-    stepOut.connect(panner);
-    panner.connect(this.sfxBus);
+    stepOut.connect(this.footstepPanner);
 
-    let voiceDuration = 0.24;
+    this.activeFootstepVoices += 1;
+    let remaining = 3;
+    let sharedFilter: AudioNode | null = null;
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.safeDisconnect(sharedFilter);
+        this.safeDisconnect(stepOut);
+        this.activeFootstepVoices = Math.max(0, this.activeFootstepVoices - 1);
+      }
+    };
 
     switch (event.surface) {
       case 'snow': {
-        voiceDuration = 0.22;
         // 1. Crisp multi-band ice-crystal sparkle crunch (2.4 - 5.8 kHz, granular burst)
         const sparkleSrc = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
         const sparkleBp = ctx.createBiquadFilter();
@@ -366,6 +496,7 @@ export class WinterSoundscape {
         sparkleSrc.connect(sparkleBp);
         sparkleBp.connect(sparkleEnv);
         sparkleEnv.connect(stepOut);
+        this.bindSourceCleanup(sparkleSrc, sparkleBp, sparkleEnv, null, onPartEnded);
         sparkleSrc.start(now, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.2));
         sparkleSrc.stop(now + 0.16);
 
@@ -384,6 +515,7 @@ export class WinterSoundscape {
         bodySrc.connect(bodyBp);
         bodyBp.connect(bodyEnv);
         bodyEnv.connect(stepOut);
+        this.bindSourceCleanup(bodySrc, bodyBp, bodyEnv, null, onPartEnded);
         bodySrc.start(now, this.randomNoiseOffset(this.pinkNoiseBuffer, 0.2));
         bodySrc.stop(now + 0.145);
 
@@ -409,13 +541,13 @@ export class WinterSoundscape {
         thumpOsc.connect(thumpLp);
         thumpLp.connect(thumpEnv);
         thumpEnv.connect(stepOut);
+        this.bindSourceCleanup(thumpOsc, thumpLp, thumpEnv, null, onPartEnded);
         thumpOsc.start(now);
         thumpOsc.stop(now + 0.1);
         break;
       }
 
       case 'cobblestone': {
-        voiceDuration = 0.16;
         // 1. Crisp damp stone tap (tight bandpass 950 - 1700 Hz)
         const tapSrc = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
         const tapBp = ctx.createBiquadFilter();
@@ -431,6 +563,7 @@ export class WinterSoundscape {
         tapSrc.connect(tapBp);
         tapBp.connect(tapEnv);
         tapEnv.connect(stepOut);
+        this.bindSourceCleanup(tapSrc, tapBp, tapEnv, null, onPartEnded);
         tapSrc.start(now, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.1));
         tapSrc.stop(now + 0.055);
 
@@ -447,6 +580,7 @@ export class WinterSoundscape {
 
         heelOsc.connect(heelEnv);
         heelEnv.connect(stepOut);
+        this.bindSourceCleanup(heelOsc, heelEnv, null, null, onPartEnded);
         heelOsc.start(now);
         heelOsc.stop(now + 0.045);
 
@@ -464,6 +598,7 @@ export class WinterSoundscape {
         wetSrc.connect(wetHp);
         wetHp.connect(wetEnv);
         wetEnv.connect(stepOut);
+        this.bindSourceCleanup(wetSrc, wetHp, wetEnv, null, onPartEnded);
         wetSrc.start(
           now + 0.005,
           this.randomNoiseOffset(this.whiteNoiseBuffer, 0.15),
@@ -473,7 +608,6 @@ export class WinterSoundscape {
       }
 
       case 'slush': {
-        voiceDuration = 0.22;
         // 1. Wet icy-snow crackle layer
         const crackleSrc = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
         const crackleBp = ctx.createBiquadFilter();
@@ -491,6 +625,7 @@ export class WinterSoundscape {
         crackleSrc.connect(crackleBp);
         crackleBp.connect(crackleEnv);
         crackleEnv.connect(stepOut);
+        this.bindSourceCleanup(crackleSrc, crackleBp, crackleEnv, null, onPartEnded);
         crackleSrc.start(now, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.2));
         crackleSrc.stop(now + 0.155);
 
@@ -517,6 +652,7 @@ export class WinterSoundscape {
         squelchSrc.connect(squelchBp);
         squelchBp.connect(squelchEnv);
         squelchEnv.connect(stepOut);
+        this.bindSourceCleanup(squelchSrc, squelchBp, squelchEnv, null, onPartEnded);
         squelchSrc.start(now, this.randomNoiseOffset(this.pinkNoiseBuffer, 0.2));
         squelchSrc.stop(now + 0.165);
 
@@ -533,13 +669,13 @@ export class WinterSoundscape {
 
         lowOsc.connect(lowEnv);
         lowEnv.connect(stepOut);
+        this.bindSourceCleanup(lowOsc, lowEnv, null, null, onPartEnded);
         lowOsc.start(now);
         lowOsc.stop(now + 0.085);
         break;
       }
 
       case 'wood': {
-        voiceDuration = 0.2;
         // 1. Warm hollow timber plank resonance (~210 Hz fundamental + plank overtone)
         const baseFreq = randRange(196, 224) * sideSkew;
 
@@ -562,6 +698,7 @@ export class WinterSoundscape {
         const bodyLp = ctx.createBiquadFilter();
         bodyLp.type = 'lowpass';
         bodyLp.frequency.value = 780;
+        sharedFilter = bodyLp;
 
         const bodyEnv1 = ctx.createGain();
         bodyEnv1.gain.setValueAtTime(0.0001, now);
@@ -579,6 +716,8 @@ export class WinterSoundscape {
         bodyEnv2.connect(bodyLp);
         bodyLp.connect(stepOut);
 
+        this.bindSourceCleanup(bodyOsc1, bodyEnv1, null, null, onPartEnded);
+        this.bindSourceCleanup(bodyOsc2, bodyEnv2, null, null, onPartEnded);
         bodyOsc1.start(now);
         bodyOsc2.start(now);
         bodyOsc1.stop(now + 0.13);
@@ -599,13 +738,12 @@ export class WinterSoundscape {
         bootSrc.connect(bootBp);
         bootBp.connect(bootEnv);
         bootEnv.connect(stepOut);
+        this.bindSourceCleanup(bootSrc, bootBp, bootEnv, null, onPartEnded);
         bootSrc.start(now, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.1));
         bootSrc.stop(now + 0.045);
         break;
       }
     }
-
-    this.scheduleDisconnect([stepOut, panner], voiceDuration + 0.06);
   }
 
   public updateTrainAudio(event: TrainFrameEvent, dt: number): void {
@@ -618,20 +756,32 @@ export class WinterSoundscape {
     const now = ctx.currentTime;
     const safeDt = Number.isFinite(dt) ? clamp(dt, 0.004, 0.1) : 0.016;
 
-    // Continuously track locomotive 3D world position on the dedicated HRTF panner
-    this.setPannerPosition(
-      this.trainPanner,
-      event.locoPosition.x,
-      event.locoPosition.y + 1.1,
-      event.locoPosition.z,
-      now,
-      clamp(safeDt * 0.8, 0.008, 0.035),
-    );
+    // Only push HRTF panner coordinates when locomotive moved >= 0.01m (skips station stops & sub-cm frames)
+    const lx = event.locoPosition.x;
+    const ly = event.locoPosition.y;
+    const lz = event.locoPosition.z;
+    const dx = lx - this.lastTrainPannerPos.x;
+    const dy = ly - this.lastTrainPannerPos.y;
+    const dz = lz - this.lastTrainPannerPos.z;
+    const movedSq = dx * dx + dy * dy + dz * dz;
 
-    // Modulate continuous boiler rumble & steam valve simmer
-    this.updateBoilerAndValve(event.speed, event.state, now);
+    if (!this.trainPannerSynced || movedSq >= SPATIAL_MOVE_EPS_SQ) {
+      this.setPannerPosition(
+        this.trainPanner,
+        lx,
+        ly + 1.1,
+        lz,
+        now,
+        this.trainPannerSynced ? clamp(safeDt * 0.8, 0.008, 0.035) : 0,
+      );
+      this.lastTrainPannerPos.set(lx, ly, lz);
+      this.trainPannerSynced = true;
+    }
 
-    // 1. Synchronized wheel-phase steam chuffing
+    // Modulate continuous boiler rumble & steam valve simmer (throttled when steady)
+    this.updateBoilerAndValve(event.speed, event.state, now, safeDt);
+
+    // 1. Synchronized wheel-phase steam chuffing (density-capped)
     if (event.chuffPulse && now - this.lastChuffTime >= 0.035) {
       this.lastChuffTime = now;
       this.triggerSteamChuff(event.speed, event.state, now);
@@ -683,19 +833,18 @@ export class WinterSoundscape {
 
     // Authentic bronze bell inharmonic modal ratios around ~535 Hz prime
     const prime = randRange(524, 548);
-    const modes: readonly { ratio: number; gain: number; decay: number }[] = [
-      { ratio: 0.5, gain: 0.22, decay: 2.85 }, // Hum
-      { ratio: 1.0, gain: 0.42, decay: 2.35 }, // Prime
-      { ratio: 1.183, gain: 0.28, decay: 1.95 }, // Minor third tierce
-      { ratio: 1.506, gain: 0.16, decay: 1.55 }, // Quint
-      { ratio: 2.0, gain: 0.3, decay: 1.45 }, // Nominal
-      { ratio: 2.514, gain: 0.13, decay: 1.05 }, // Superquint
-      { ratio: 2.995, gain: 0.11, decay: 0.85 }, // Octave nominal
-      { ratio: 4.07, gain: 0.06, decay: 0.52 }, // Bright bronze shimmer
-    ];
+    // 8 modal oscs + 2 detuned beat oscs (i===1, i===4) + 1 clapper noise source
+    let remaining = BELL_MODES.length + 3;
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.safeDisconnect(bellOut);
+        this.safeDisconnect(panner);
+      }
+    };
 
-    for (let i = 0; i < modes.length; i++) {
-      const mode = modes[i];
+    for (let i = 0; i < BELL_MODES.length; i++) {
+      const mode = BELL_MODES[i];
       const osc = ctx.createOscillator();
       osc.type = 'sine';
       osc.frequency.value = prime * mode.ratio;
@@ -707,6 +856,7 @@ export class WinterSoundscape {
 
       osc.connect(env);
       env.connect(bellOut);
+      this.bindSourceCleanup(osc, env, null, null, onPartEnded);
       osc.start(now);
       osc.stop(now + mode.decay + 0.05);
 
@@ -723,6 +873,7 @@ export class WinterSoundscape {
 
         beatOsc.connect(beatEnv);
         beatEnv.connect(bellOut);
+        this.bindSourceCleanup(beatOsc, beatEnv, null, null, onPartEnded);
         beatOsc.start(now);
         beatOsc.stop(now + mode.decay);
       }
@@ -743,10 +894,9 @@ export class WinterSoundscape {
     clapperSrc.connect(clapperBp);
     clapperBp.connect(clapperEnv);
     clapperEnv.connect(bellOut);
+    this.bindSourceCleanup(clapperSrc, clapperBp, clapperEnv, null, onPartEnded);
     clapperSrc.start(now, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.1));
     clapperSrc.stop(now + 0.04);
-
-    this.scheduleDisconnect([bellOut, panner], 3.1);
   }
 
   public playPourGluhwein(): void {
@@ -759,6 +909,15 @@ export class WinterSoundscape {
     const out = ctx.createGain();
     out.gain.value = 0.56;
     out.connect(this.sfxBus);
+
+    // pourSrc + glugOsc + splashSrc + 3 ceramic partials + thudOsc = 7 sources
+    let remaining = 4 + CERAMIC_PARTIALS.length;
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.safeDisconnect(out);
+      }
+    };
 
     // 1. Warm resonant liquid pour sweep (rising mug cavity resonance)
     const pourDur = 0.94;
@@ -792,6 +951,8 @@ export class WinterSoundscape {
     pourBp.connect(pourEnv);
     pourEnv.connect(out);
 
+    this.bindSourceCleanup(pourSrc, pourBp, pourEnv, null, onPartEnded);
+    this.bindSourceCleanup(glugOsc, glugDepth, null, null, onPartEnded);
     pourSrc.start(now, this.randomNoiseOffset(this.pinkNoiseBuffer, 1.1));
     pourSrc.stop(now + pourDur + 0.08);
     glugOsc.start(now);
@@ -813,13 +974,14 @@ export class WinterSoundscape {
     splashSrc.connect(splashBp);
     splashBp.connect(splashEnv);
     splashEnv.connect(out);
+    this.bindSourceCleanup(splashSrc, splashBp, splashEnv, null, onPartEnded);
     splashSrc.start(now, this.randomNoiseOffset(this.whiteNoiseBuffer, 1.1));
     splashSrc.stop(now + pourDur + 0.05);
 
     // 3. Cozy stoneware mug clink at finish
     const clinkAt = now + 0.88;
-    const ceramicPartials = [1190, 2180, 3260];
-    ceramicPartials.forEach((freq, idx) => {
+    for (let idx = 0; idx < CERAMIC_PARTIALS.length; idx++) {
+      const freq = CERAMIC_PARTIALS[idx];
       const osc = ctx.createOscillator();
       osc.type = 'sine';
       osc.frequency.value = freq * randRange(0.985, 1.015);
@@ -833,9 +995,10 @@ export class WinterSoundscape {
 
       osc.connect(env);
       env.connect(out);
+      this.bindSourceCleanup(osc, env, null, null, onPartEnded);
       osc.start(clinkAt);
       osc.stop(clinkAt + decay + 0.02);
-    });
+    }
 
     // Soft wooden counter set-down thud
     const thudOsc = ctx.createOscillator();
@@ -850,10 +1013,9 @@ export class WinterSoundscape {
 
     thudOsc.connect(thudEnv);
     thudEnv.connect(out);
+    this.bindSourceCleanup(thudOsc, thudEnv, null, null, onPartEnded);
     thudOsc.start(clinkAt + 0.02);
     thudOsc.stop(clinkAt + 0.09);
-
-    this.scheduleDisconnect([out], 1.35);
   }
 
   public playFireStoke(position: THREE.Vector3): void {
@@ -870,6 +1032,15 @@ export class WinterSoundscape {
     stokeOut.gain.value = 0.72;
     stokeOut.connect(panner);
     panner.connect(this.sfxBus);
+
+    let remaining = 1; // whooshSrc + each actually spawned crackle
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.safeDisconnect(stokeOut);
+        this.safeDisconnect(panner);
+      }
+    };
 
     // 1. Warm air whoosh / flame flare-up
     const whooshSrc = this.createNoiseSource(ctx, this.pinkNoiseBuffer);
@@ -888,18 +1059,28 @@ export class WinterSoundscape {
     whooshSrc.connect(whooshBp);
     whooshBp.connect(whooshEnv);
     whooshEnv.connect(stokeOut);
+    this.bindSourceCleanup(whooshSrc, whooshBp, whooshEnv, null, onPartEnded);
     whooshSrc.start(now, this.randomNoiseOffset(this.pinkNoiseBuffer, 0.9));
     whooshSrc.stop(now + 0.8);
 
-    // 2. Flurry of bright ember crackles & wood snaps
-    const crackleCount = 12;
+    // 2. Bounded flurry of bright ember crackles & wood snaps
+    const crackleCount = 8;
     for (let i = 0; i < crackleCount; i++) {
       const offset = 0.05 + Math.pow(Math.random(), 1.25) * 0.78;
       const t = now + offset;
-      this.spawnFireCrackle(ctx, stokeOut, t, randRange(0.18, 0.45));
+      if (
+        this.spawnFireCrackle(
+          ctx,
+          stokeOut,
+          t,
+          randRange(0.18, 0.45),
+          false,
+          onPartEnded,
+        )
+      ) {
+        remaining += 1;
+      }
     }
-
-    this.scheduleDisconnect([stokeOut, panner], 1.15);
   }
 
   public playSwitchClick(): void {
@@ -910,6 +1091,14 @@ export class WinterSoundscape {
     const out = ctx.createGain();
     out.gain.value = 0.55;
     out.connect(this.sfxBus);
+
+    let remaining = 3;
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.safeDisconnect(out);
+      }
+    };
 
     // Micro-impact 1: spring detent release
     const snap1 = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
@@ -924,6 +1113,7 @@ export class WinterSoundscape {
     snap1.connect(bp1);
     bp1.connect(env1);
     env1.connect(out);
+    this.bindSourceCleanup(snap1, bp1, env1, null, onPartEnded);
     snap1.start(now, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.05));
     snap1.stop(now + 0.02);
 
@@ -941,6 +1131,7 @@ export class WinterSoundscape {
     snap2.connect(bp2);
     bp2.connect(env2);
     env2.connect(out);
+    this.bindSourceCleanup(snap2, bp2, env2, null, onPartEnded);
     snap2.start(t2, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.05));
     snap2.stop(t2 + 0.03);
 
@@ -955,10 +1146,9 @@ export class WinterSoundscape {
     housingEnv.gain.exponentialRampToValueAtTime(0.0001, t2 + 0.035);
     housingOsc.connect(housingEnv);
     housingEnv.connect(out);
+    this.bindSourceCleanup(housingOsc, housingEnv, null, null, onPartEnded);
     housingOsc.start(t2);
     housingOsc.stop(t2 + 0.042);
-
-    this.scheduleDisconnect([out], 0.14);
   }
 
   public playToyCarouselChime(position: THREE.Vector3): void {
@@ -978,22 +1168,29 @@ export class WinterSoundscape {
     }
 
     // Sparkling music-box arpeggio flourish (G major 9th festive twinkle)
-    const notes = [79, 83, 86, 90, 91, 95, 98, 91];
     const spacing = 0.064;
-    for (let i = 0; i < notes.length; i++) {
+    let remaining = CAROUSEL_NOTES.length;
+    const onNoteEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.safeDisconnect(out);
+        this.safeDisconnect(panner);
+      }
+    };
+
+    for (let i = 0; i < CAROUSEL_NOTES.length; i++) {
       const t = now + i * spacing;
-      const isFinal = i === notes.length - 1;
+      const isFinal = i === CAROUSEL_NOTES.length - 1;
       this.scheduleMusicBoxTine(
         ctx,
         out,
-        midiToFreq(notes[i]),
+        midiToFreq(CAROUSEL_NOTES[i]),
         t,
         isFinal ? 1.15 : 0.65,
         isFinal ? 0.24 : 0.18,
+        onNoteEnded,
       );
     }
-
-    this.scheduleDisconnect([out, panner], 2.1);
   }
 
   public dispose(): void {
@@ -1005,10 +1202,12 @@ export class WinterSoundscape {
       this.musicTimerId = null;
     }
 
-    for (const timerId of this.cleanupTimers) {
-      window.clearTimeout(timerId);
-    }
-    this.cleanupTimers.clear();
+    this.activeFireCrackleVoices = 0;
+    this.activeAmbientFireCrackles = 0;
+    this.activeChuffVoices = 0;
+    this.activeRailClickVoices = 0;
+    this.activeCylinderSteamVoices = 0;
+    this.activeFootstepVoices = 0;
 
     this.teardownSceneSources();
 
@@ -1020,13 +1219,18 @@ export class WinterSoundscape {
 
     this.safeDisconnect(this.windLeftFilter);
     this.safeDisconnect(this.windRightFilter);
+    this.safeDisconnect(this.windLeftPan);
+    this.safeDisconnect(this.windRightPan);
     this.safeDisconnect(this.windHowlFilter);
     this.safeDisconnect(this.windHowlGain);
     this.safeDisconnect(this.windSubFilter);
     this.safeDisconnect(this.windSubGain);
     this.safeDisconnect(this.windMasterGain);
 
+    this.safeDisconnect(this.footstepPanner);
+
     this.safeDisconnect(this.boilerFilter);
+    this.safeDisconnect(this.boilerOscGain);
     this.safeDisconnect(this.boilerGain);
     this.safeDisconnect(this.valveHissFilter);
     this.safeDisconnect(this.valveHissGain);
@@ -1098,6 +1302,10 @@ export class WinterSoundscape {
       this.reverbSend = null;
       this.reverbConvolver = null;
     }
+
+    this.footstepPanner = this.createHrtfPanner(ctx, 1.4, 22, 1.1);
+    this.footstepPanner.connect(this.sfxBus);
+    this.footstepPannerSynced = false;
 
     this.initWindRig(ctx);
     this.initTrainRig(ctx);
@@ -1174,6 +1382,8 @@ export class WinterSoundscape {
     this.windRightSource = rightSrc;
     this.windLeftFilter = leftFilter;
     this.windRightFilter = rightFilter;
+    this.windLeftPan = leftPan;
+    this.windRightPan = rightPan;
     this.windHowlFilter = howlFilter;
     this.windHowlGain = howlGain;
     this.windSubFilter = subFilter;
@@ -1199,6 +1409,8 @@ export class WinterSoundscape {
         now,
         0,
       );
+      this.lastTrainPannerPos.copy(this.lastTrainPos);
+      this.trainPannerSynced = true;
     }
 
     // Continuous boiler firebox rumble (lowpass 55 - 120 Hz)
@@ -1230,6 +1442,7 @@ export class WinterSoundscape {
     this.boilerNoiseSource = boilerNoise;
     this.boilerFilter = boilerFilter;
     this.boilerOsc = boilerOsc;
+    this.boilerOscGain = boilerOscGain;
     this.boilerGain = boilerGain;
 
     // Continuous pressurized steam valve simmer hiss
@@ -1351,6 +1564,7 @@ export class WinterSoundscape {
     speed: number,
     state: TrainState,
     now: number,
+    dt: number,
   ): void {
     if (
       !this.boilerGain ||
@@ -1361,6 +1575,16 @@ export class WinterSoundscape {
     ) {
       return;
     }
+
+    this.boilerUpdateAccum += dt;
+    const stateChanged = state !== this.lastBoilerState;
+    const speedChanged = Math.abs(speed - this.lastBoilerSpeed) >= 0.06;
+    if (!stateChanged && (!speedChanged || this.boilerUpdateAccum < BOILER_UPDATE_INTERVAL_SEC)) {
+      return;
+    }
+    this.lastBoilerState = state;
+    this.lastBoilerSpeed = speed;
+    this.boilerUpdateAccum = 0;
 
     const speedNorm = clamp(Math.abs(speed) / 6.5, 0, 1);
 
@@ -1418,7 +1642,8 @@ export class WinterSoundscape {
       !ctx ||
       !this.trainPanner ||
       !this.pinkNoiseBuffer ||
-      !this.whiteNoiseBuffer
+      !this.whiteNoiseBuffer ||
+      this.activeChuffVoices >= MAX_CONCURRENT_CHUFF_VOICES
     ) {
       return;
     }
@@ -1433,6 +1658,16 @@ export class WinterSoundscape {
     const chuffOut = ctx.createGain();
     chuffOut.gain.value = clamp(0.46 * beatAccent * loadBoost, 0.2, 0.72);
     chuffOut.connect(this.trainPanner);
+
+    this.activeChuffVoices += 1;
+    let remaining = 3;
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.safeDisconnect(chuffOut);
+        this.activeChuffVoices = Math.max(0, this.activeChuffVoices - 1);
+      }
+    };
 
     // 1. Sculpted pink+white steam exhaust bandpass puff (320 - 950 Hz)
     const puffSrc = this.createNoiseSource(ctx, this.pinkNoiseBuffer);
@@ -1452,6 +1687,7 @@ export class WinterSoundscape {
     puffSrc.connect(puffBp);
     puffBp.connect(puffEnv);
     puffEnv.connect(chuffOut);
+    this.bindSourceCleanup(puffSrc, puffBp, puffEnv, null, onPartEnded);
     puffSrc.start(now, this.randomNoiseOffset(this.pinkNoiseBuffer, 0.35));
     puffSrc.stop(now + chuffDur + 0.03);
 
@@ -1470,6 +1706,7 @@ export class WinterSoundscape {
     edgeSrc.connect(edgeBp);
     edgeBp.connect(edgeEnv);
     edgeEnv.connect(chuffOut);
+    this.bindSourceCleanup(edgeSrc, edgeBp, edgeEnv, null, onPartEnded);
     edgeSrc.start(now, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.25));
     edgeSrc.stop(now + chuffDur * 0.65);
 
@@ -1486,42 +1723,58 @@ export class WinterSoundscape {
 
     chestOsc.connect(chestEnv);
     chestEnv.connect(chuffOut);
+    this.bindSourceCleanup(chestOsc, chestEnv, null, null, onPartEnded);
     chestOsc.start(now);
     chestOsc.stop(now + chuffDur * 0.78);
-
-    this.scheduleDisconnect([chuffOut], chuffDur + 0.08);
   }
 
   private triggerRailClick(speed: number, now: number): void {
     const ctx = this.ctx;
-    if (!ctx || !this.trainPanner || !this.whiteNoiseBuffer) return;
+    if (
+      !ctx ||
+      !this.trainPanner ||
+      !this.whiteNoiseBuffer ||
+      this.activeRailClickVoices >= MAX_CONCURRENT_RAIL_CLICK_VOICES
+    ) {
+      return;
+    }
 
     const speedGain = clamp(0.22 + (Math.abs(speed) / 6.0) * 0.34, 0.18, 0.54);
     const out = ctx.createGain();
     out.gain.value = speedGain;
     out.connect(this.trainPanner);
 
-    const hitTimes = [now, now + RAIL_CLICK_GAP_SEC];
-    hitTimes.forEach((hitTime, idx) => {
+    this.activeRailClickVoices += 1;
+    let remaining = 6; // 2 hits * (2 modal oscs + 1 impact noise)
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.safeDisconnect(out);
+        this.activeRailClickVoices = Math.max(0, this.activeRailClickVoices - 1);
+      }
+    };
+
+    for (let idx = 0; idx < 2; idx++) {
+      const hitTime = idx === 0 ? now : now + RAIL_CLICK_GAP_SEC;
       const pitchShift = idx === 0 ? 1.0 : 0.965;
       const hitGain = idx === 0 ? 1.0 : 0.84;
 
       // High-Q metallic resonant modes (1400 Hz & 2300 Hz)
-      const freqs = [1400 * pitchShift, 2300 * pitchShift];
-      for (let i = 0; i < freqs.length; i++) {
+      for (let m = 0; m < 2; m++) {
+        const freq = (m === 0 ? 1400 : 2300) * pitchShift;
         const osc = ctx.createOscillator();
         osc.type = 'triangle';
-        osc.frequency.value = freqs[i] * randRange(0.98, 1.02);
+        osc.frequency.value = freq * randRange(0.98, 1.02);
 
         const bp = ctx.createBiquadFilter();
         bp.type = 'bandpass';
-        bp.frequency.value = freqs[i];
+        bp.frequency.value = freq;
         bp.Q.value = 9.5;
 
         const env = ctx.createGain();
         env.gain.setValueAtTime(0.0001, hitTime);
         env.gain.linearRampToValueAtTime(
-          (i === 0 ? 0.42 : 0.32) * hitGain,
+          (m === 0 ? 0.42 : 0.32) * hitGain,
           hitTime + 0.002,
         );
         env.gain.exponentialRampToValueAtTime(0.0001, hitTime + 0.036);
@@ -1529,12 +1782,13 @@ export class WinterSoundscape {
         osc.connect(bp);
         bp.connect(env);
         env.connect(out);
+        this.bindSourceCleanup(osc, bp, env, null, onPartEnded);
         osc.start(hitTime);
         osc.stop(hitTime + 0.044);
       }
 
       // Steel-on-steel impact transient
-      const impactSrc = this.createNoiseSource(ctx, this.whiteNoiseBuffer!);
+      const impactSrc = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
       const impactBp = ctx.createBiquadFilter();
       impactBp.type = 'bandpass';
       impactBp.frequency.value = 1850 * pitchShift;
@@ -1548,19 +1802,25 @@ export class WinterSoundscape {
       impactSrc.connect(impactBp);
       impactBp.connect(impactEnv);
       impactEnv.connect(out);
+      this.bindSourceCleanup(impactSrc, impactBp, impactEnv, null, onPartEnded);
       impactSrc.start(
         hitTime,
-        this.randomNoiseOffset(this.whiteNoiseBuffer!, 0.08),
+        this.randomNoiseOffset(this.whiteNoiseBuffer, 0.08),
       );
       impactSrc.stop(hitTime + 0.032);
-    });
-
-    this.scheduleDisconnect([out], RAIL_CLICK_GAP_SEC + 0.1);
+    }
   }
 
   private triggerCylinderSteamJet(speed: number, now: number): void {
     const ctx = this.ctx;
-    if (!ctx || !this.trainPanner || !this.whiteNoiseBuffer) return;
+    if (
+      !ctx ||
+      !this.trainPanner ||
+      !this.whiteNoiseBuffer ||
+      this.activeCylinderSteamVoices >= MAX_CONCURRENT_CYLINDER_STEAM_VOICES
+    ) {
+      return;
+    }
 
     const jetDur = 0.29;
     const out = ctx.createGain();
@@ -1589,10 +1849,17 @@ export class WinterSoundscape {
     hp.connect(bp);
     bp.connect(env);
     env.connect(out);
+
+    this.activeCylinderSteamVoices += 1;
+    this.bindSourceCleanup(hissSrc, hp, bp, env, () => {
+      this.safeDisconnect(out);
+      this.activeCylinderSteamVoices = Math.max(
+        0,
+        this.activeCylinderSteamVoices - 1,
+      );
+    });
     hissSrc.start(now, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.4));
     hissSrc.stop(now + jetDur + 0.04);
-
-    this.scheduleDisconnect([out], jetDur + 0.08);
   }
 
   private triggerSteamWhistle(
@@ -1606,27 +1873,40 @@ export class WinterSoundscape {
     whistleBus.gain.value = 0.42;
     whistleBus.connect(this.trainPanner);
 
-    const nodesToCleanup: AudioNode[] = [whistleBus];
+    let revSend: GainNode | null = null;
     if (this.reverbSend) {
       const dist = this.listenerInitialized
         ? this.camPos.distanceTo(this.lastTrainPos)
         : 12;
-      const revSend = ctx.createGain();
+      revSend = ctx.createGain();
       revSend.gain.value = clamp(4 / Math.max(4, dist), 0.12, 1.0) * 0.7;
       whistleBus.connect(revSend);
       revSend.connect(this.reverbSend);
-      nodesToCleanup.push(revSend);
     }
+
+    let blastsRemaining = kind === 'arrival' ? 2 : 1;
+    const onBlastDone = (): void => {
+      blastsRemaining -= 1;
+      if (blastsRemaining <= 0) {
+        this.safeDisconnect(whistleBus);
+        this.safeDisconnect(revSend);
+      }
+    };
 
     if (kind === 'arrival') {
       // Friendly twin-toot European narrow-gauge brass whistle
-      this.scheduleWhistleBlast(ctx, whistleBus, now, 0.28, false);
-      this.scheduleWhistleBlast(ctx, whistleBus, now + 0.42, 0.36, true);
-      this.scheduleDisconnect(nodesToCleanup, 1.15);
+      this.scheduleWhistleBlast(ctx, whistleBus, now, 0.28, false, onBlastDone);
+      this.scheduleWhistleBlast(
+        ctx,
+        whistleBus,
+        now + 0.42,
+        0.36,
+        true,
+        onBlastDone,
+      );
     } else {
       // Nostalgic sustained holiday brass chord (~1.35s) with pitch scoop on release
-      this.scheduleWhistleBlast(ctx, whistleBus, now, 1.35, true);
-      this.scheduleDisconnect(nodesToCleanup, 1.85);
+      this.scheduleWhistleBlast(ctx, whistleBus, now, 1.35, true, onBlastDone);
     }
   }
 
@@ -1636,20 +1916,8 @@ export class WinterSoundscape {
     startTime: number,
     duration: number,
     scoopOnRelease: boolean,
+    onDone?: () => void,
   ): void {
-    // Warm narrow-gauge brass triad chord (C5 + E5 + G5, gently detuned for choral brass warmth)
-    const chimeVoices: readonly {
-      hz: number;
-      type: OscillatorType;
-      gain: number;
-    }[] = [
-      { hz: 523.25, type: 'triangle', gain: 0.34 },
-      { hz: 525.1, type: 'sawtooth', gain: 0.12 },
-      { hz: 659.25, type: 'triangle', gain: 0.28 },
-      { hz: 783.99, type: 'triangle', gain: 0.24 },
-      { hz: 786.2, type: 'sine', gain: 0.1 },
-    ];
-
     const toneFilter = ctx.createBiquadFilter();
     toneFilter.type = 'lowpass';
     toneFilter.frequency.setValueAtTime(1650, startTime);
@@ -1670,6 +1938,17 @@ export class WinterSoundscape {
     toneFilter.connect(env);
     env.connect(dest);
 
+    const hasAirNoise = this.whiteNoiseBuffer !== null;
+    let remaining = 1 + WHISTLE_CHIME_VOICES.length + (hasAirNoise ? 1 : 0);
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.safeDisconnect(toneFilter);
+        this.safeDisconnect(env);
+        onDone?.();
+      }
+    };
+
     // Subtle organic steam vibrato
     const vibLfo = ctx.createOscillator();
     vibLfo.type = 'sine';
@@ -1677,12 +1956,14 @@ export class WinterSoundscape {
     const vibDepth = ctx.createGain();
     vibDepth.gain.value = 3.2;
     vibLfo.connect(vibDepth);
+    this.bindSourceCleanup(vibLfo, vibDepth, null, null, onPartEnded);
     vibLfo.start(startTime);
     vibLfo.stop(startTime + duration + 0.15);
 
     const releaseStart = startTime + Math.max(0.08, duration - 0.24);
 
-    for (const voice of chimeVoices) {
+    for (let i = 0; i < WHISTLE_CHIME_VOICES.length; i++) {
+      const voice = WHISTLE_CHIME_VOICES[i];
       const osc = ctx.createOscillator();
       osc.type = voice.type;
 
@@ -1705,6 +1986,7 @@ export class WinterSoundscape {
       osc.connect(vGain);
       vGain.connect(toneFilter);
 
+      this.bindSourceCleanup(osc, vGain, null, null, onPartEnded);
       osc.start(startTime);
       osc.stop(startTime + duration + 0.14);
     }
@@ -1733,6 +2015,7 @@ export class WinterSoundscape {
       airSrc.connect(airBp);
       airBp.connect(airEnv);
       airEnv.connect(dest);
+      this.bindSourceCleanup(airSrc, airBp, airEnv, null, onPartEnded);
       airSrc.start(
         startTime,
         this.randomNoiseOffset(this.whiteNoiseBuffer, duration + 0.2),
@@ -1815,7 +2098,16 @@ export class WinterSoundscape {
     time: number,
     decaySec: number,
     peakGain: number,
+    onDone?: () => void,
   ): void {
+    let remaining = 2;
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        onDone?.();
+      }
+    };
+
     // Pure celesta / Swiss music-box tine fundamental
     const osc1 = ctx.createOscillator();
     osc1.type = 'sine';
@@ -1828,6 +2120,7 @@ export class WinterSoundscape {
 
     osc1.connect(env1);
     env1.connect(dest);
+    this.bindSourceCleanup(osc1, env1, null, null, onPartEnded);
     osc1.start(time);
     osc1.stop(time + decaySec + 0.03);
 
@@ -1843,6 +2136,7 @@ export class WinterSoundscape {
 
     osc2.connect(env2);
     env2.connect(dest);
+    this.bindSourceCleanup(osc2, env2, null, null, onPartEnded);
     osc2.start(time);
     osc2.stop(time + decaySec * 0.36 + 0.02);
   }
@@ -1872,6 +2166,7 @@ export class WinterSoundscape {
     osc.connect(lp);
     lp.connect(env);
     env.connect(dest);
+    this.bindSourceCleanup(osc, lp, env, null);
     osc.start(time);
     osc.stop(time + durationSec + 0.03);
   }
@@ -1936,6 +2231,12 @@ export class WinterSoundscape {
       this.weather === 'blizzard' ? 1.55 : this.weather === 'snowfall' ? 1.0 : 0.6;
     this.windClock += dt * speedMult;
 
+    this.windModAccum += dt;
+    if (this.windModAccum < WIND_MOD_INTERVAL_SEC) {
+      return;
+    }
+    this.windModAccum = 0;
+
     const waveA = Math.sin(this.windClock * 0.43);
     const waveB = Math.sin(this.windClock * 0.91 + 1.4);
     const gust = 0.5 + 0.5 * (0.62 * waveA + 0.38 * waveB);
@@ -1975,25 +2276,49 @@ export class WinterSoundscape {
 
   private updateFireBaskets(dt: number, now: number): void {
     const ctx = this.ctx;
-    if (!ctx || this.fireRigs.length === 0) return;
+    const count = this.fireRigs.length;
+    if (!ctx || count === 0) return;
 
     this.fireClock += dt;
+    this.fireFlickerAccum += dt;
+    const pushFlicker = this.fireFlickerAccum >= FIRE_FLICKER_INTERVAL_SEC;
+    if (pushFlicker) {
+      this.fireFlickerAccum = 0;
+    }
 
-    for (const rig of this.fireRigs) {
-      // Subtle organic hearth flame flicker on the low rumble
-      const flicker =
-        0.16 +
-        0.042 * Math.sin(this.fireClock * 2.1 + rig.phaseOffset) +
-        0.025 * Math.sin(this.fireClock * 5.3 + rig.phaseOffset * 1.7);
-      rig.rumbleGain.gain.setTargetAtTime(flicker, now, 0.08);
+    let ambientSpawnedThisFrame = 0;
+    const camX = this.camPos.x;
+    const camY = this.camPos.y;
+    const camZ = this.camPos.z;
+
+    for (let i = 0; i < count; i++) {
+      const rig = this.fireRigs[i];
+      const dx = rig.position.x - camX;
+      const dy = rig.position.y - camY;
+      const dz = rig.position.z - camZ;
+      const distSq = dx * dx + dy * dy + dz * dz;
+
+      // Subtle organic hearth flame flicker on nearby fire pits (throttled to ~18 Hz)
+      if (pushFlicker && distSq < FIRE_FLICKER_RADIUS_SQ) {
+        const flicker =
+          0.16 +
+          0.042 * Math.sin(this.fireClock * 2.1 + rig.phaseOffset) +
+          0.025 * Math.sin(this.fireClock * 5.3 + rig.phaseOffset * 1.7);
+        rig.rumbleGain.gain.setTargetAtTime(flicker, now, 0.08);
+      }
 
       // Stochastic bright wood snap pops when listener is within audible distance
+      // Rate-limited to <= 1 per frame and concurrency-capped via MAX_AMBIENT_FIRE_CRACKLES
       rig.nextPopCooldown -= dt;
       if (rig.nextPopCooldown <= 0) {
-        rig.nextPopCooldown = randRange(0.14, 0.56);
-        const distSq = rig.position.distanceToSquared(this.camPos);
-        if (distSq < 26 * 26) {
-          this.spawnFireCrackle(ctx, rig.panner, now, randRange(0.12, 0.34));
+        rig.nextPopCooldown = randRange(0.18, 0.58);
+        if (
+          ambientSpawnedThisFrame === 0 &&
+          distSq < FIRE_AUDIBLE_RADIUS_SQ &&
+          this.activeAmbientFireCrackles < MAX_AMBIENT_FIRE_CRACKLES &&
+          this.spawnFireCrackle(ctx, rig.panner, now, randRange(0.12, 0.34), true)
+        ) {
+          ambientSpawnedThisFrame = 1;
         }
       }
     }
@@ -2004,8 +2329,35 @@ export class WinterSoundscape {
     dest: AudioNode,
     time: number,
     gainPeak: number,
-  ): void {
-    if (!this.whiteNoiseBuffer) return;
+    isAmbient = true,
+    onDone?: () => void,
+  ): boolean {
+    if (!this.whiteNoiseBuffer) return false;
+    if (this.activeFireCrackleVoices >= MAX_TOTAL_FIRE_CRACKLES) return false;
+    if (isAmbient && this.activeAmbientFireCrackles >= MAX_AMBIENT_FIRE_CRACKLES) {
+      return false;
+    }
+
+    this.activeFireCrackleVoices += 1;
+    if (isAmbient) {
+      this.activeAmbientFireCrackles += 1;
+    }
+
+    const hasPop = Math.random() < 0.28;
+    let remaining = hasPop ? 2 : 1;
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.activeFireCrackleVoices = Math.max(0, this.activeFireCrackleVoices - 1);
+        if (isAmbient) {
+          this.activeAmbientFireCrackles = Math.max(
+            0,
+            this.activeAmbientFireCrackles - 1,
+          );
+        }
+        onDone?.();
+      }
+    };
 
     const snapSrc = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
     const bp = ctx.createBiquadFilter();
@@ -2022,11 +2374,12 @@ export class WinterSoundscape {
     snapSrc.connect(bp);
     bp.connect(env);
     env.connect(dest);
+    this.bindSourceCleanup(snapSrc, bp, env, null, onPartEnded);
     snapSrc.start(time, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.06));
     snapSrc.stop(time + decay + 0.015);
 
     // Occasional resonant hollow ember log pop
-    if (Math.random() < 0.28) {
+    if (hasPop) {
       const popOsc = ctx.createOscillator();
       popOsc.type = 'triangle';
       const f = randRange(520, 920);
@@ -2040,9 +2393,12 @@ export class WinterSoundscape {
 
       popOsc.connect(popEnv);
       popEnv.connect(dest);
+      this.bindSourceCleanup(popOsc, popEnv, null, null, onPartEnded);
       popOsc.start(time);
       popOsc.stop(time + 0.028);
     }
+
+    return true;
   }
 
   // ---------------------------------------------------------------------------
@@ -2177,6 +2533,8 @@ export class WinterSoundscape {
     up: THREE.Vector3,
     now: number,
     smoothTau: number,
+    updatePos: boolean,
+    updateRot: boolean,
   ): void {
     if (
       !Number.isFinite(pos.x) ||
@@ -2193,33 +2551,41 @@ export class WinterSoundscape {
 
     if (hasModernParams) {
       if (smoothTau > 0) {
-        listener.positionX.setTargetAtTime(pos.x, now, smoothTau);
-        listener.positionY.setTargetAtTime(pos.y, now, smoothTau);
-        listener.positionZ.setTargetAtTime(pos.z, now, smoothTau);
-        listener.forwardX.setTargetAtTime(fwd.x, now, smoothTau);
-        listener.forwardY.setTargetAtTime(fwd.y, now, smoothTau);
-        listener.forwardZ.setTargetAtTime(fwd.z, now, smoothTau);
-        listener.upX.setTargetAtTime(up.x, now, smoothTau);
-        listener.upY.setTargetAtTime(up.y, now, smoothTau);
-        listener.upZ.setTargetAtTime(up.z, now, smoothTau);
+        if (updatePos) {
+          listener.positionX.setTargetAtTime(pos.x, now, smoothTau);
+          listener.positionY.setTargetAtTime(pos.y, now, smoothTau);
+          listener.positionZ.setTargetAtTime(pos.z, now, smoothTau);
+        }
+        if (updateRot) {
+          listener.forwardX.setTargetAtTime(fwd.x, now, smoothTau);
+          listener.forwardY.setTargetAtTime(fwd.y, now, smoothTau);
+          listener.forwardZ.setTargetAtTime(fwd.z, now, smoothTau);
+          listener.upX.setTargetAtTime(up.x, now, smoothTau);
+          listener.upY.setTargetAtTime(up.y, now, smoothTau);
+          listener.upZ.setTargetAtTime(up.z, now, smoothTau);
+        }
       } else {
-        listener.positionX.setValueAtTime(pos.x, now);
-        listener.positionY.setValueAtTime(pos.y, now);
-        listener.positionZ.setValueAtTime(pos.z, now);
-        listener.forwardX.setValueAtTime(fwd.x, now);
-        listener.forwardY.setValueAtTime(fwd.y, now);
-        listener.forwardZ.setValueAtTime(fwd.z, now);
-        listener.upX.setValueAtTime(up.x, now);
-        listener.upY.setValueAtTime(up.y, now);
-        listener.upZ.setValueAtTime(up.z, now);
+        if (updatePos) {
+          listener.positionX.setValueAtTime(pos.x, now);
+          listener.positionY.setValueAtTime(pos.y, now);
+          listener.positionZ.setValueAtTime(pos.z, now);
+        }
+        if (updateRot) {
+          listener.forwardX.setValueAtTime(fwd.x, now);
+          listener.forwardY.setValueAtTime(fwd.y, now);
+          listener.forwardZ.setValueAtTime(fwd.z, now);
+          listener.upX.setValueAtTime(up.x, now);
+          listener.upY.setValueAtTime(up.y, now);
+          listener.upZ.setValueAtTime(up.z, now);
+        }
       }
       return;
     }
 
-    if (typeof listener.setPosition === 'function') {
+    if (updatePos && typeof listener.setPosition === 'function') {
       listener.setPosition(pos.x, pos.y, pos.z);
     }
-    if (typeof listener.setOrientation === 'function') {
+    if (updateRot && typeof listener.setOrientation === 'function') {
       listener.setOrientation(fwd.x, fwd.y, fwd.z, up.x, up.y, up.z);
     }
   }
@@ -2269,15 +2635,21 @@ export class WinterSoundscape {
     return this.ctx;
   }
 
-  private scheduleDisconnect(nodes: AudioNode[], delaySec: number): void {
-    if (this.disposed) return;
-    const timerId = window.setTimeout(() => {
-      this.cleanupTimers.delete(timerId);
-      for (const node of nodes) {
-        this.safeDisconnect(node);
-      }
-    }, Math.ceil(delaySec * 1000));
-    this.cleanupTimers.add(timerId);
+  private bindSourceCleanup(
+    source: AudioScheduledSourceNode,
+    nodeA: AudioNode | null,
+    nodeB: AudioNode | null,
+    nodeC: AudioNode | null,
+    onEnded?: () => void,
+  ): void {
+    source.onended = () => {
+      source.onended = null;
+      this.safeDisconnect(source);
+      if (nodeA) this.safeDisconnect(nodeA);
+      if (nodeB) this.safeDisconnect(nodeB);
+      if (nodeC) this.safeDisconnect(nodeC);
+      if (onEnded) onEnded();
+    };
   }
 
   private safeDisconnect(node: AudioNode | null): void {

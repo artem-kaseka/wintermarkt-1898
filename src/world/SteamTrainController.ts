@@ -50,8 +50,8 @@ export class SteamTrainController {
   private readonly trackData: TrackSplineData;
   private readonly curve: THREE.CatmullRomCurve3;
 
-  private readonly samplePositions: THREE.Vector3[] = [];
-  private readonly sampleTangents: THREE.Vector3[] = [];
+  private readonly samplePositions: Float64Array;
+  private readonly sampleTangents: Float64Array;
   private readonly cumulativeLengths: Float64Array;
   private readonly totalLength: number;
   private readonly trackCentroid = new THREE.Vector3();
@@ -78,6 +78,7 @@ export class SteamTrainController {
   private stationStopRemaining = 0;
   private departureWhistleFired = false;
   private railClickAccum = 0;
+  private stoppedPoseSettled = false;
 
   // Braking state (cubic smoothstep velocity profile)
   private brakeStartDistance = 0;
@@ -104,6 +105,14 @@ export class SteamTrainController {
   private readonly carriageWorldQuat = new THREE.Quaternion();
   private readonly carriageMatrixWorld = new THREE.Matrix4();
 
+  // Cached socket world poses updated once per moving frame (avoids repeated parent matrix walks)
+  private readonly headlampWorldPos = new THREE.Vector3();
+  private readonly headlampWorldDir = new THREE.Vector3(0, 0, 1);
+  private readonly chimneyWorldPos = new THREE.Vector3();
+  private readonly cylinderLWorldPos = new THREE.Vector3();
+  private readonly cylinderRWorldPos = new THREE.Vector3();
+  private readonly fireboxWorldPos = new THREE.Vector3();
+
   private readonly prevCarriagePos = new THREE.Vector3();
   private prevCarriageYaw = 0;
   private readonly carriageDeltaPos = new THREE.Vector3();
@@ -115,13 +124,13 @@ export class SteamTrainController {
   // Reusable scratch objects (zero per-frame allocations)
   private readonly tmpFront = new THREE.Vector3();
   private readonly tmpRear = new THREE.Vector3();
-  private readonly tmpTangent = new THREE.Vector3();
   private readonly tmpRight = new THREE.Vector3();
   private readonly tmpUp = new THREE.Vector3();
   private readonly tmpBasis = new THREE.Matrix4();
   private readonly tmpParentInv = new THREE.Matrix4();
   private readonly tmpParentQuat = new THREE.Quaternion();
   private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpScale = new THREE.Vector3();
   private readonly tmpVecA = new THREE.Vector3();
   private readonly tmpVecB = new THREE.Vector3();
   private readonly tmpInward = new THREE.Vector3();
@@ -153,38 +162,60 @@ export class SteamTrainController {
     // Inspect vertical profile of track points
     let minY = Infinity;
     let maxY = -Infinity;
-    for (const pt of controlPoints) {
-      if (pt.y < minY) minY = pt.y;
-      if (pt.y > maxY) maxY = pt.y;
+    for (let i = 0; i < controlPoints.length; i++) {
+      const py = controlPoints[i].y;
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
     }
     this.trackMinY = Number.isFinite(minY) ? minY : 0;
     this.trackIsFlat = maxY - minY <= 0.05;
 
-    // 2. Precompute high-precision 1200-sample arc-length lookup table
-    this.cumulativeLengths = new Float64Array(SAMPLE_COUNT + 1);
+    // 2. Precompute high-precision 1200-sample flat Float64 arc-length lookup table
+    const sampleVerts = SAMPLE_COUNT + 1;
+    this.samplePositions = new Float64Array(sampleVerts * 3);
+    this.sampleTangents = new Float64Array(sampleVerts * 3);
+    this.cumulativeLengths = new Float64Array(sampleVerts);
     let accumLen = 0;
     this.trackCentroid.set(0, 0, 0);
 
+    let prevX = 0;
+    let prevY = 0;
+    let prevZ = 0;
+
     for (let i = 0; i <= SAMPLE_COUNT; i++) {
       const u = i / SAMPLE_COUNT;
-      const pos = this.curve.getPoint(u);
-      const tan = this.curve.getTangent(u);
-      if (tan.lengthSq() > 1e-10) {
-        tan.normalize();
+      this.curve.getPoint(u, this.tmpVecA);
+      this.curve.getTangent(u, this.tmpVecB);
+      if (this.tmpVecB.lengthSq() > 1e-10) {
+        this.tmpVecB.normalize();
       } else {
-        tan.set(0, 0, 1);
+        this.tmpVecB.set(0, 0, 1);
       }
 
       if (i > 0) {
-        accumLen += pos.distanceTo(this.samplePositions[i - 1]);
+        const dx = this.tmpVecA.x - prevX;
+        const dy = this.tmpVecA.y - prevY;
+        const dz = this.tmpVecA.z - prevZ;
+        accumLen += Math.sqrt(dx * dx + dy * dy + dz * dz);
       }
 
-      this.samplePositions.push(pos);
-      this.sampleTangents.push(tan);
+      const o = i * 3;
+      this.samplePositions[o] = this.tmpVecA.x;
+      this.samplePositions[o + 1] = this.tmpVecA.y;
+      this.samplePositions[o + 2] = this.tmpVecA.z;
+
+      this.sampleTangents[o] = this.tmpVecB.x;
+      this.sampleTangents[o + 1] = this.tmpVecB.y;
+      this.sampleTangents[o + 2] = this.tmpVecB.z;
+
       this.cumulativeLengths[i] = accumLen;
 
+      prevX = this.tmpVecA.x;
+      prevY = this.tmpVecA.y;
+      prevZ = this.tmpVecA.z;
+
       if (i < SAMPLE_COUNT) {
-        this.trackCentroid.add(pos);
+        this.trackCentroid.add(this.tmpVecA);
       }
     }
 
@@ -274,6 +305,7 @@ export class SteamTrainController {
     this.applyWheelAndRodKinematics();
     this.sockets.root.updateMatrixWorld(true);
     this.syncCarriageTracking(true);
+    this.syncSocketWorldPoses();
     this.syncMovingColliders();
   }
 
@@ -284,43 +316,66 @@ export class SteamTrainController {
     s: number,
     posOut = new THREE.Vector3(),
     tanOut = new THREE.Vector3(),
+    sampleOut?: SplineSample,
   ): SplineSample {
+    this.sampleAtDistanceInto(s, posOut, tanOut);
+    if (sampleOut) {
+      sampleOut.position = posOut;
+      sampleOut.tangent = tanOut;
+      return sampleOut;
+    }
+    return { position: posOut, tangent: tanOut };
+  }
+
+  /**
+   * Zero-allocation internal arc-length sampler writing directly into caller-provided vectors.
+   */
+  private sampleAtDistanceInto(
+    s: number,
+    posOut: THREE.Vector3,
+    tanOut: THREE.Vector3 | null,
+  ): void {
     const wrapped = this.wrapDistance(s);
+    const lengths = this.cumulativeLengths;
 
     // Binary search in cumulativeLengths [0..SAMPLE_COUNT]
     let lo = 0;
     let hi = SAMPLE_COUNT;
     while (lo < hi - 1) {
       const mid = (lo + hi) >>> 1;
-      if (this.cumulativeLengths[mid] <= wrapped) {
+      if (lengths[mid] <= wrapped) {
         lo = mid;
       } else {
         hi = mid;
       }
     }
 
-    const segStart = this.cumulativeLengths[lo];
-    const segEnd = this.cumulativeLengths[lo + 1];
-    const segLen = segEnd - segStart;
+    const segStart = lengths[lo];
+    const segLen = lengths[lo + 1] - segStart;
     const alpha = segLen > 1e-9 ? (wrapped - segStart) / segLen : 0;
 
-    posOut.lerpVectors(
-      this.samplePositions[lo],
-      this.samplePositions[lo + 1],
-      alpha,
+    const i0 = lo * 3;
+    const i1 = i0 + 3;
+    const pos = this.samplePositions;
+    posOut.set(
+      pos[i0] + (pos[i1] - pos[i0]) * alpha,
+      pos[i0 + 1] + (pos[i1 + 1] - pos[i0 + 1]) * alpha,
+      pos[i0 + 2] + (pos[i1 + 2] - pos[i0 + 2]) * alpha,
     );
-    tanOut.lerpVectors(
-      this.sampleTangents[lo],
-      this.sampleTangents[lo + 1],
-      alpha,
-    );
-    if (tanOut.lengthSq() > 1e-10) {
-      tanOut.normalize();
-    } else {
-      tanOut.set(0, 0, 1);
-    }
 
-    return { position: posOut, tangent: tanOut };
+    if (tanOut !== null) {
+      const tan = this.sampleTangents;
+      const tx = tan[i0] + (tan[i1] - tan[i0]) * alpha;
+      const ty = tan[i0 + 1] + (tan[i1 + 1] - tan[i0 + 1]) * alpha;
+      const tz = tan[i0 + 2] + (tan[i1 + 2] - tan[i0 + 2]) * alpha;
+      const lenSq = tx * tx + ty * ty + tz * tz;
+      if (lenSq > 1e-10) {
+        const invLen = 1 / Math.sqrt(lenSq);
+        tanOut.set(tx * invLen, ty * invLen, tz * invLen);
+      } else {
+        tanOut.set(0, 0, 1);
+      }
+    }
   }
 
   public getTotalTrackLength(): number {
@@ -465,11 +520,19 @@ export class SteamTrainController {
         this.speed < TAKEOFF_STEAM_SPEED_THRESHOLD);
 
     // 5. Update multi-car bogie alignment, wheels/rods, world matrices, and colliders
-    this.applyCarTransforms();
-    this.applyWheelAndRodKinematics();
-    this.sockets.root.updateMatrixWorld(true);
-    this.syncCarriageTracking(false);
-    this.syncMovingColliders();
+    //    (skip full hierarchy matrix rebuild while settled at station stop)
+    if (this.state === 'stopped' && deltaArc === 0 && this.stoppedPoseSettled) {
+      this.carriageDeltaPos.set(0, 0, 0);
+      this.carriageDeltaYaw = 0;
+    } else {
+      this.applyCarTransforms();
+      this.applyWheelAndRodKinematics();
+      this.sockets.root.updateMatrixWorld(true);
+      this.syncCarriageTracking(false);
+      this.syncSocketWorldPoses();
+      this.syncMovingColliders();
+      this.stoppedPoseSettled = this.state === 'stopped';
+    }
 
     // 6. Populate reusable frame event
     this.frameEvent.speed = this.speed;
@@ -506,7 +569,7 @@ export class SteamTrainController {
   ): THREE.Vector3 {
     this.sockets.root.updateMatrixWorld(true);
     if (this.sockets.passengerSeat) {
-      this.sockets.passengerSeat.getWorldPosition(out);
+      out.setFromMatrixPosition(this.sockets.passengerSeat.matrixWorld);
       // Ensure seat position sits at least above the rail top
       if (out.y < this.carriageWorldPos.y + 0.15) {
         out.y = this.carriageWorldPos.y + 0.5;
@@ -519,8 +582,6 @@ export class SteamTrainController {
   }
 
   public getCarriageAlightPosition(out = new THREE.Vector3()): THREE.Vector3 {
-    this.sockets.root.updateMatrixWorld(true);
-
     // Compute horizontal left normal perpendicular to carriage forward (+Z)
     const fx = this.carriageWorldForward.x;
     const fz = this.carriageWorldForward.z;
@@ -551,35 +612,32 @@ export class SteamTrainController {
     posOut: THREE.Vector3,
     quatOut: THREE.Quaternion,
   ): void {
-    this.sockets.carriage.getWorldPosition(posOut);
-    this.sockets.carriage.getWorldQuaternion(quatOut);
+    posOut.copy(this.carriageWorldPos);
+    quatOut.copy(this.carriageWorldQuat);
   }
 
   public getHeadlampWorldPose(
     posOut: THREE.Vector3,
     dirOut: THREE.Vector3,
   ): void {
-    this.sockets.headlamp.getWorldPosition(posOut);
-    this.sockets.headlamp.getWorldQuaternion(this.tmpQuat);
-    dirOut.set(0, 0, 1).applyQuaternion(this.tmpQuat).normalize();
+    posOut.copy(this.headlampWorldPos);
+    dirOut.copy(this.headlampWorldDir);
   }
 
   public getChimneyWorldPosition(out = new THREE.Vector3()): THREE.Vector3 {
-    this.sockets.chimney.getWorldPosition(out);
-    return out;
+    return out.copy(this.chimneyWorldPos);
   }
 
   public getCylinderWorldPositions(
     leftOut: THREE.Vector3,
     rightOut: THREE.Vector3,
   ): void {
-    this.sockets.cylinderL.getWorldPosition(leftOut);
-    this.sockets.cylinderR.getWorldPosition(rightOut);
+    leftOut.copy(this.cylinderLWorldPos);
+    rightOut.copy(this.cylinderRWorldPos);
   }
 
   public getFireboxWorldPosition(out = new THREE.Vector3()): THREE.Vector3 {
-    this.sockets.firebox.getWorldPosition(out);
-    return out;
+    return out.copy(this.fireboxWorldPos);
   }
 
   public getCurrentSpeed(): number {
@@ -595,7 +653,8 @@ export class SteamTrainController {
     rawPoints: [number, number, number][],
   ): THREE.Vector3[] {
     const pts: THREE.Vector3[] = [];
-    for (const p of rawPoints) {
+    for (let i = 0; i < rawPoints.length; i++) {
+      const p = rawPoints[i];
       pts.push(new THREE.Vector3(p[0], p[1], p[2]));
     }
 
@@ -635,20 +694,19 @@ export class SteamTrainController {
       Number.isFinite(rawStation[1]) &&
       Number.isFinite(rawStation[2]);
 
+    const pos = this.samplePositions;
+
     if (hasValidStationPos) {
-      const stationPos = new THREE.Vector3(
-        rawStation[0],
-        rawStation[1],
-        rawStation[2],
-      );
+      const sx = rawStation[0];
+      const sz = rawStation[2];
 
       // Find nearest sample in XZ plane (platform sits right beside track laterally)
       let bestIndex = 0;
       let bestDistSq = Infinity;
       for (let i = 0; i < SAMPLE_COUNT; i++) {
-        const p = this.samplePositions[i];
-        const dx = p.x - stationPos.x;
-        const dz = p.z - stationPos.z;
+        const o = i * 3;
+        const dx = pos[o] - sx;
+        const dz = pos[o + 2] - sz;
         const dSq = dx * dx + dz * dz;
         if (dSq < bestDistSq) {
           bestDistSq = dSq;
@@ -668,9 +726,9 @@ export class SteamTrainController {
           const candidateS = this.wrapDistance(
             baseS + (k / subSteps) * step,
           );
-          this.sampleAtDistance(candidateS, this.tmpVecA, this.tmpVecB);
-          const dx = this.tmpVecA.x - stationPos.x;
-          const dz = this.tmpVecA.z - stationPos.z;
+          this.sampleAtDistanceInto(candidateS, this.tmpVecA, null);
+          const dx = this.tmpVecA.x - sx;
+          const dz = this.tmpVecA.z - sz;
           const dSq = dx * dx + dz * dz;
           if (dSq < refinedDistSq) {
             refinedDistSq = dSq;
@@ -686,11 +744,18 @@ export class SteamTrainController {
     const t = Number.isFinite(this.trackData.stationT)
       ? ((this.trackData.stationT % 1) + 1) % 1
       : 0;
-    const targetPoint = this.curve.getPoint(t);
+    this.curve.getPoint(t, this.tmpVecA);
+    const tx = this.tmpVecA.x;
+    const ty = this.tmpVecA.y;
+    const tz = this.tmpVecA.z;
     let bestIdx = 0;
     let bestDistSq = Infinity;
     for (let i = 0; i < SAMPLE_COUNT; i++) {
-      const dSq = this.samplePositions[i].distanceToSquared(targetPoint);
+      const o = i * 3;
+      const dx = pos[o] - tx;
+      const dy = pos[o + 1] - ty;
+      const dz = pos[o + 2] - tz;
+      const dSq = dx * dx + dy * dy + dz * dz;
       if (dSq < bestDistSq) {
         bestDistSq = dSq;
         bestIdx = i;
@@ -759,16 +824,8 @@ export class SteamTrainController {
     forwardOut: THREE.Vector3,
     quatOut: THREE.Quaternion,
   ): void {
-    this.sampleAtDistance(
-      centerArcS + halfWheelbase,
-      this.tmpFront,
-      this.tmpTangent,
-    );
-    this.sampleAtDistance(
-      centerArcS - halfWheelbase,
-      this.tmpRear,
-      this.tmpTangent,
-    );
+    this.sampleAtDistanceInto(centerArcS + halfWheelbase, this.tmpFront, null);
+    this.sampleAtDistanceInto(centerArcS - halfWheelbase, this.tmpRear, null);
 
     this.tmpFront.y = this.getRailY(this.tmpFront.y);
     this.tmpRear.y = this.getRailY(this.tmpRear.y);
@@ -779,7 +836,7 @@ export class SteamTrainController {
     // Forward direction (+Z local axis) along bogie chord
     forwardOut.subVectors(this.tmpFront, this.tmpRear);
     if (forwardOut.lengthSq() < 1e-8) {
-      this.sampleAtDistance(centerArcS, this.tmpVecA, forwardOut);
+      this.sampleAtDistanceInto(centerArcS, this.tmpVecA, forwardOut);
     }
     forwardOut.normalize();
 
@@ -820,23 +877,28 @@ export class SteamTrainController {
     wheels.rr.rotation.x = phase;
 
     // Exact circular crankpin motion with 90-degree quarter-turn offset between left and right rods
-    const rightPhase = phase + Math.PI * 0.5;
+    // sin(phase + pi/2) = cos(phase), cos(phase + pi/2) = -sin(phase)
+    const sinOffset = Math.sin(phase) * this.crankRadius;
+    const cosOffset = Math.cos(phase) * this.crankRadius;
     rods.left.position.set(
       this.rodLeftBasePos.x,
-      this.rodLeftBasePos.y + Math.sin(phase) * this.crankRadius,
-      this.rodLeftBasePos.z + Math.cos(phase) * this.crankRadius,
+      this.rodLeftBasePos.y + sinOffset,
+      this.rodLeftBasePos.z + cosOffset,
     );
     rods.right.position.set(
       this.rodRightBasePos.x,
-      this.rodRightBasePos.y + Math.sin(rightPhase) * this.crankRadius,
-      this.rodRightBasePos.z + Math.cos(rightPhase) * this.crankRadius,
+      this.rodRightBasePos.y + cosOffset,
+      this.rodRightBasePos.z - sinOffset,
     );
   }
 
   private syncCarriageTracking(initial: boolean): void {
     this.carriageMatrixWorld.copy(this.sockets.carriage.matrixWorld);
-    this.sockets.carriage.getWorldPosition(this.carriageWorldPos);
-    this.sockets.carriage.getWorldQuaternion(this.carriageWorldQuat);
+    this.carriageMatrixWorld.decompose(
+      this.carriageWorldPos,
+      this.carriageWorldQuat,
+      this.tmpScale,
+    );
     this.carriageWorldForward
       .set(0, 0, 1)
       .applyQuaternion(this.carriageWorldQuat)
@@ -860,6 +922,27 @@ export class SteamTrainController {
 
     this.prevCarriagePos.copy(this.carriageWorldPos);
     this.prevCarriageYaw = currYaw;
+  }
+
+  private syncSocketWorldPoses(): void {
+    this.chimneyWorldPos.setFromMatrixPosition(this.sockets.chimney.matrixWorld);
+    this.cylinderLWorldPos.setFromMatrixPosition(
+      this.sockets.cylinderL.matrixWorld,
+    );
+    this.cylinderRWorldPos.setFromMatrixPosition(
+      this.sockets.cylinderR.matrixWorld,
+    );
+    this.fireboxWorldPos.setFromMatrixPosition(this.sockets.firebox.matrixWorld);
+
+    this.sockets.headlamp.matrixWorld.decompose(
+      this.headlampWorldPos,
+      this.tmpQuat,
+      this.tmpScale,
+    );
+    this.headlampWorldDir
+      .set(0, 0, 1)
+      .applyQuaternion(this.tmpQuat)
+      .normalize();
   }
 
   private syncMovingColliders(): void {

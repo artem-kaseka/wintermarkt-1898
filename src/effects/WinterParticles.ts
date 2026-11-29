@@ -1,7 +1,6 @@
 import * as THREE from 'three/webgpu';
 import {
   abs,
-  atan,
   attribute,
   cameraPosition,
   clamp,
@@ -12,10 +11,10 @@ import {
   fract,
   length,
   max,
+  min,
   mix,
   normalize,
   positionLocal,
-  pow,
   sin,
   smoothstep,
   texture,
@@ -36,6 +35,7 @@ import type {
 // ---------------------------------------------------------------------------
 
 const SNOW_COUNT = 16_000;
+const MIN_SNOW_COUNT = 10_000;
 const SNOW_VOLUME_X = 52;
 const SNOW_VOLUME_Y = 24;
 const SNOW_VOLUME_Z = 52;
@@ -243,6 +243,7 @@ export class WinterParticles {
   private readonly snowMesh: THREE.InstancedMesh;
   private readonly snowGeo: THREE.PlaneGeometry;
   private readonly snowMat: THREE.MeshBasicNodeMaterial;
+  private maxSnowCount = SNOW_COUNT;
   private snowDensityValue = 0.68;
   private snowFallScaleValue = 1.0;
   private snowFallDistValue = 0.0;
@@ -368,11 +369,34 @@ export class WinterParticles {
     });
   }
 
+  /**
+   * Adjusts active GPU snowflake budget smoothly between 10,000 and 16,000 instances
+   * (default 1.0 => full 16,000 flakes) without allocating or rebuilding buffers.
+   */
+  public setQualityScale(scale: number): void {
+    if (this.disposed) return;
+    const minFraction = MIN_SNOW_COUNT / SNOW_COUNT;
+    const clamped = THREE.MathUtils.clamp(scale, minFraction, 1.0);
+    this.maxSnowCount =
+      clamped >= 0.999 ? SNOW_COUNT : Math.max(MIN_SNOW_COUNT, Math.round(clamped * SNOW_COUNT));
+    this.syncSnowMeshCount();
+  }
+
+  private syncSnowMeshCount(): void {
+    // aSeed.w is strictly monotonic (i / SNOW_COUNT), so instances above (snowDensity + margin)
+    // always have densityGate === 0 and can be skipped at draw-call level with zero visual change.
+    const activeByWeather = Math.min(
+      SNOW_COUNT,
+      Math.ceil(Math.min(1.0, this.snowDensityValue + 0.015) * SNOW_COUNT),
+    );
+    this.snowMesh.count = Math.min(this.maxSnowCount, activeByWeather);
+  }
+
   public update(input: WinterParticlesUpdateInput): void {
     if (this.disposed) return;
 
     const dt = Math.min(Math.max(input.dt, 0), MAX_DT);
-    const { camera, weather, trainEvent } = input;
+    const { camera, weather } = input;
 
     // Extract camera billboard basis (works identically on WebGPU & WebGL2)
     camera.updateMatrixWorld();
@@ -426,6 +450,7 @@ export class WinterParticles {
     this.uSnowDensity.value = this.snowDensityValue;
     this.uSnowFallDist.value = this.snowFallDistValue;
     this.uSnowOpacity.value = this.snowOpacityValue;
+    this.syncSnowMeshCount();
 
     // Update locomotive steam, cocoa steam, and floating embers
     this.updateSteamPlumes(dt, input);
@@ -493,7 +518,8 @@ export class WinterParticles {
     mat.depthWrite = false;
     mat.blending = THREE.NormalBlending;
     mat.fog = true;
-    mat.side = THREE.DoubleSide;
+    mat.side = THREE.FrontSide;
+    mat.lights = false;
 
     const aBasePos = attribute('aBasePos', 'vec3');
     const aSeed = attribute('aSeed', 'vec4');
@@ -573,45 +599,24 @@ export class WinterParticles {
       .mul(nearFade)
       .mul(farFade);
 
-    // Camera-facing billboard with gentle tumble rotation
-    const angle = aSeed.x.add(t.mul(aSeed.z));
-    const c = cos(angle);
-    const s = sin(angle);
-    const rx = positionLocal.x.mul(c).sub(positionLocal.y.mul(s));
-    const ry = positionLocal.x.mul(s).add(positionLocal.y.mul(c));
-
-    // Zero out inactive flakes in vertex stage so they clip cheaply
+    // Collapse invisible / density-gated / out-of-range flakes to zero area in vertex stage
+    // and tighten billboard padding (~0.82x) to cut transparent corner overdraw by ~33%
+    const activeScaleMask = smoothstep(0.0, 0.04, visibility);
     const flakeScale = aSize
+      .mul(0.82)
       .mul(float(0.88).add(this.uSnowDensity.mul(0.26)))
-      .mul(smoothstep(0.0, 0.12, densityGate));
+      .mul(activeScaleMask);
 
+    // Camera-facing FrontSide billboard (no trig spin needed for radially symmetric disc)
     const billboardOffset = this.uCamRight
-      .mul(rx)
-      .add(this.uCamUp.mul(ry))
+      .mul(positionLocal.x)
+      .add(this.uCamUp.mul(positionLocal.y))
       .mul(flakeScale);
     mat.positionNode = flakeCenter.add(billboardOffset);
 
-    // Pass flake center & visibility smoothly to fragment stage
-    const vFlakePos = varying(flakeCenter, 'vSnowWorldPos');
-    const vSnowVis = varying(visibility, 'vSnowVis');
-    const vSnowPhase = varying(aSeed.x, 'vSnowPhase');
-
-    // Soft radial crystalline snowflake disc
-    const centeredUV = uv().sub(0.5).mul(2.0);
-    const radialDist = length(centeredUV);
-    const spokeAngle = atan(centeredUV.y, centeredUV.x);
-    const starPattern = cos(spokeAngle.mul(6.0)).mul(0.5).add(0.5);
-    const coreDisc = pow(clamp(float(1.0).sub(radialDist), 0.0, 1.0), 1.65);
-    const crystalRim = pow(
-      clamp(float(1.0).sub(radialDist.mul(1.08)), 0.0, 1.0),
-      2.4,
-    )
-      .mul(starPattern)
-      .mul(0.28);
-    const flakeMask = clamp(coreDisc.add(crystalRim), 0.0, 1.0);
-
-    // Dynamic Warm Illumination Pickup #1: Moving Locomotive Headlamp Cone!
-    const fromLamp = vFlakePos.sub(this.uniforms.headlampPos);
+    // --- VERTEX-STAGE LIGHTING (moved completely out of fragment shader) ---
+    // Dynamic Warm Illumination Pickup #1: Moving Locomotive Headlamp Cone
+    const fromLamp = flakeCenter.sub(this.uniforms.headlampPos);
     const lampDist = max(length(fromLamp), 0.25);
     const lampRay = fromLamp.div(lampDist);
     const lampForward = normalize(this.uniforms.headlampDir);
@@ -625,16 +630,16 @@ export class WinterParticles {
     const headlampPickup = spotCone.mul(lampAtten);
 
     // Dynamic Warm Illumination Pickup #2: Central Hero Tree + Market Stall Ring
-    const treeDist = length(vFlakePos.sub(this.uTreeGlowPos));
+    const treeDist = length(flakeCenter.sub(this.uTreeGlowPos));
     const treeGlow = float(1.0).sub(smoothstep(2.5, 14.5, treeDist));
 
-    const radialXZ = length(vec2(vFlakePos.x, vFlakePos.z));
+    const radialXZ = length(vec2(flakeCenter.x, flakeCenter.z));
     const stallRingDist = abs(radialXZ.sub(12.2));
     const stallRingGlow = float(1.0)
       .sub(smoothstep(1.2, 6.2, stallRingDist))
-      .mul(float(1.0).sub(smoothstep(1.0, 6.8, abs(vFlakePos.y.sub(2.8)))));
+      .mul(float(1.0).sub(smoothstep(1.0, 6.8, abs(flakeCenter.y.sub(2.8)))));
 
-    // Base twilight snow tint + warm golden local glow + HDR headlamp beam illumination
+    // Base twilight snow tint + warm golden local glow + HDR headlamp beam + twinkle glint
     const coolSkySnow = mix(
       color('#bfd4ee').rgb,
       color('#dce8f8').rgb,
@@ -644,21 +649,31 @@ export class WinterParticles {
       .rgb.mul(treeGlow.mul(0.55).add(stallRingGlow.mul(0.42)))
       .mul(this.uniforms.fairyIntensity.mul(0.42));
     const headlampGold = color('#ffda8c').rgb.mul(headlampPickup).mul(2.85);
-    const glint = sin(t.mul(4.5).add(vSnowPhase.mul(7.0)))
+    const glint = sin(t.mul(4.5).add(aSeed.x.mul(7.0)))
       .mul(0.08)
       .add(0.96);
 
-    mat.colorNode = coolSkySnow
+    const flakeColor = coolSkySnow
       .add(warmMarketTint)
       .add(headlampGold)
       .mul(glint);
-    mat.opacityNode = clamp(
-      flakeMask
-        .mul(vSnowVis)
-        .mul(this.uSnowOpacity.add(headlampPickup.mul(0.32))),
+    const flakeAlphaScale = clamp(
+      visibility.mul(this.uSnowOpacity.add(headlampPickup.mul(0.32))),
       0.0,
       0.98,
     );
+
+    const vSnowColor = varying(flakeColor, 'vSnowColor');
+    const vSnowAlpha = varying(flakeAlphaScale, 'vSnowAlpha');
+
+    // --- ULTRA-FAST FRAGMENT STAGE: zero trig, zero sqrt, zero pow, zero lighting ALU ---
+    const c = uv().sub(0.5).mul(2.0);
+    const r2 = dot(c, c);
+    const disc = max(float(0.0), float(1.0).sub(r2));
+    const flakeMask = disc.mul(disc);
+
+    mat.colorNode = vSnowColor;
+    mat.opacityNode = flakeMask.mul(vSnowAlpha);
 
     const mesh = new THREE.InstancedMesh(geo, mat, SNOW_COUNT);
     mesh.name = 'SnowfallInstancedMesh';
@@ -713,7 +728,8 @@ export class WinterParticles {
     mat.depthWrite = false;
     mat.blending = THREE.NormalBlending;
     mat.fog = true;
-    mat.side = THREE.DoubleSide;
+    mat.side = THREE.FrontSide;
+    mat.lights = false;
 
     const aPuffPos = attribute('aPuffPos', 'vec3');
     // x = scale, y = rotation, z = opacity, w = warmth tint [0..1]
@@ -731,14 +747,10 @@ export class WinterParticles {
 
     mat.positionNode = aPuffPos.add(billboardOffset);
 
-    const vPuffPos = varying(aPuffPos, 'vPuffWorldPos');
-    const vPuffOpacity = varying(aPuffParams.z, 'vPuffOpacity');
-    const vPuffWarmth = varying(aPuffParams.w, 'vPuffWarmth');
-
-    const cloudSample = texture(this.steamTexture, uv());
-
-    // Subtle twilight shading on volumetric billow (brighter top, cool dusk underside)
-    const verticalGrad = mix(float(0.76), float(1.12), uv().y);
+    // --- VERTEX-STAGE STEAM LIGHTING (twilight vertical billow gradient + firebox + headlamp) ---
+    // positionLocal.y + 0.5 matches uv().y linearly across the billboard quad
+    const quadV = positionLocal.y.add(0.5);
+    const verticalGrad = mix(float(0.76), float(1.12), quadV);
     const coolSteam = mix(
       color('#9cb0cc').rgb,
       color('#dbe5f2').rgb,
@@ -746,13 +758,12 @@ export class WinterParticles {
     );
     const warmSteam = color('#ffe3c2').rgb;
 
-    // Warm under-lighting pickup from locomotive firebox & headlamp beam
-    const fireboxDist = length(vPuffPos.sub(this.uFireboxPos));
+    const fireboxDist = length(aPuffPos.sub(this.uFireboxPos));
     const fireboxGlow = float(1.0)
       .sub(smoothstep(1.0, 5.2, fireboxDist))
       .mul(0.55);
 
-    const fromLamp = vPuffPos.sub(this.uniforms.headlampPos);
+    const fromLamp = aPuffPos.sub(this.uniforms.headlampPos);
     const lampDist = max(length(fromLamp), 0.3);
     const lampCos = dot(
       fromLamp.div(lampDist),
@@ -762,19 +773,25 @@ export class WinterParticles {
       .mul(float(1.0).div(float(1.0).add(lampDist.mul(0.14))))
       .mul(0.95);
 
-    const baseTint = mix(coolSteam, warmSteam, vPuffWarmth);
+    const baseTint = mix(coolSteam, warmSteam, aPuffParams.w);
     const litSteam = baseTint
       .add(color('#ff923b').rgb.mul(fireboxGlow))
       .add(color('#ffd896').rgb.mul(lampCatch));
 
-    mat.colorNode = litSteam.mul(cloudSample.rgb);
-    mat.opacityNode = clamp(cloudSample.a.mul(vPuffOpacity), 0.0, 0.88);
+    const vSteamColor = varying(litSteam, 'vSteamColor');
+    const vSteamOpacity = varying(aPuffParams.z, 'vSteamOpacity');
+
+    // --- MINIMAL FRAGMENT STAGE: single cloud texture lookup * vertex-lit vSteamColor ---
+    const cloudSample = texture(this.steamTexture, uv());
+    mat.colorNode = cloudSample.rgb.mul(vSteamColor);
+    mat.opacityNode = min(cloudSample.a.mul(vSteamOpacity), float(0.88));
 
     const mesh = new THREE.InstancedMesh(geo, mat, TOTAL_STEAM_COUNT);
     mesh.name = 'SteamPlumesInstancedMesh';
     mesh.frustumCulled = false;
     mesh.renderOrder = 3;
     initIdentityMatrices(mesh, TOTAL_STEAM_COUNT);
+    mesh.count = 0;
 
     return { geo, mat, mesh };
   }
@@ -963,23 +980,16 @@ export class WinterParticles {
       }
     }
 
-    // Integrate all active steam billboards & upload GPU buffers
+    // Integrate active steam billboards and compact into [0 .. activeSteamCount - 1]
+    // so dead/inactive puffs submit 0 triangles and 0 GPU work.
+    let activeSteamCount = 0;
     for (let i = 0; i < TOTAL_STEAM_COUNT; i++) {
       const p = this.steamPool[i];
-      const posOffset = i * 3;
-      const paramOffset = i * 4;
-
-      if (!p.active) {
-        this.steamParamArray[paramOffset] = 0;
-        this.steamParamArray[paramOffset + 2] = 0;
-        continue;
-      }
+      if (!p.active) continue;
 
       p.age += dt;
       if (p.age >= p.maxAge) {
         p.active = false;
-        this.steamParamArray[paramOffset] = 0;
-        this.steamParamArray[paramOffset + 2] = 0;
         continue;
       }
 
@@ -998,12 +1008,15 @@ export class WinterParticles {
       p.rotation += p.rotSpeed * dt;
 
       // Smooth cubic-out expansion + quick fade-in / gentle fade-out
-      const expandT = 1 - Math.pow(1 - life, 2.2);
+      const oneMinusLife = 1 - life;
+      const expandT = 1 - Math.pow(oneMinusLife, 2.2);
       const scale = p.startScale + (p.endScale - p.startScale) * expandT;
       const fadeIn = Math.min(1, life / 0.12);
-      const fadeOut = Math.pow(1 - life, 1.45);
+      const fadeOut = Math.pow(oneMinusLife, 1.45);
       const opacity = p.baseOpacity * fadeIn * fadeOut;
 
+      const posOffset = activeSteamCount * 3;
+      const paramOffset = activeSteamCount * 4;
       this.steamPosArray[posOffset] = p.x;
       this.steamPosArray[posOffset + 1] = p.y;
       this.steamPosArray[posOffset + 2] = p.z;
@@ -1012,10 +1025,19 @@ export class WinterParticles {
       this.steamParamArray[paramOffset + 1] = p.rotation;
       this.steamParamArray[paramOffset + 2] = opacity;
       this.steamParamArray[paramOffset + 3] = p.warmth;
+      activeSteamCount++;
     }
 
-    this.steamPosAttr.needsUpdate = true;
-    this.steamParamAttr.needsUpdate = true;
+    this.steamMesh.count = activeSteamCount;
+    if (activeSteamCount > 0) {
+      this.steamPosAttr.clearUpdateRanges();
+      this.steamPosAttr.addUpdateRange(0, activeSteamCount * 3);
+      this.steamPosAttr.needsUpdate = true;
+
+      this.steamParamAttr.clearUpdateRanges();
+      this.steamParamAttr.addUpdateRange(0, activeSteamCount * 4);
+      this.steamParamAttr.needsUpdate = true;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1058,7 +1080,8 @@ export class WinterParticles {
     mat.depthWrite = false;
     mat.blending = THREE.AdditiveBlending;
     mat.fog = false;
-    mat.side = THREE.DoubleSide;
+    mat.side = THREE.FrontSide;
+    mat.lights = false;
 
     const aEmberPos = attribute('aEmberPos', 'vec3');
     // x = size, y = heat [0..1], z = alpha, w = vertical stretch
@@ -1070,23 +1093,27 @@ export class WinterParticles {
       .mul(aEmberParams.x);
     mat.positionNode = aEmberPos.add(billboardOffset);
 
-    const vHeat = varying(aEmberParams.y, 'vEmberHeat');
-    const vAlpha = varying(aEmberParams.z, 'vEmberAlpha');
-
-    const radial = length(uv().sub(0.5).mul(2.0));
-    const core = pow(clamp(float(1.0).sub(radial), 0.0, 1.0), 2.4);
-    const halo = pow(clamp(float(1.0).sub(radial), 0.0, 1.0), 1.15).mul(0.45);
-    const sparkShape = clamp(core.add(halo), 0.0, 1.0);
-
-    // Blackbody ember gradient: crimson -> blazing orange -> golden yellow -> hot white core
+    // Evaluate blackbody base gradient per-vertex (constant per ember instance)
     const cCrimson = color('#b52306').rgb;
     const cOrange = color('#ff6514').rgb;
     const cGold = color('#ffcb52').rgb;
     const cCore = color('#fff3c4').rgb;
 
-    const ramp1 = mix(cCrimson, cOrange, smoothstep(0.08, 0.48, vHeat));
-    const ramp2 = mix(ramp1, cGold, smoothstep(0.45, 0.85, vHeat));
-    const sparkColor = mix(ramp2, cCore, core.mul(vHeat));
+    const ramp1 = mix(cCrimson, cOrange, smoothstep(0.08, 0.48, aEmberParams.y));
+    const ramp2 = mix(ramp1, cGold, smoothstep(0.45, 0.85, aEmberParams.y));
+
+    const vEmberBaseColor = varying(ramp2, 'vEmberBaseColor');
+    const vHeat = varying(aEmberParams.y, 'vEmberHeat');
+    const vAlpha = varying(aEmberParams.z, 'vEmberAlpha');
+
+    // Fast squared radial falloff (zero sqrt/length, zero pow in fragment stage)
+    const c = uv().sub(0.5).mul(2.0);
+    const r2 = dot(c, c);
+    const disc = max(float(0.0), float(1.0).sub(r2));
+    const disc2 = disc.mul(disc);
+    const core = disc2.mul(disc2);
+    const sparkShape = min(disc2.mul(0.65).add(core.mul(0.85)), float(1.0));
+    const sparkColor = mix(vEmberBaseColor, cCore, core.mul(vHeat));
 
     // HDR radiance > 1.0 drives subtle golden-orange bloom halos on sparks
     mat.colorNode = sparkColor.mul(sparkShape).mul(vAlpha).mul(3.1);
@@ -1097,6 +1124,7 @@ export class WinterParticles {
     mesh.frustumCulled = false;
     mesh.renderOrder = 5;
     initIdentityMatrices(mesh, EMBER_COUNT);
+    mesh.count = 0;
 
     return { geo, mat, mesh };
   }
@@ -1167,30 +1195,26 @@ export class WinterParticles {
       }
     }
 
+    // Hoist per-frame damping factors and compact active embers into [0 .. activeEmberCount - 1]
+    const damp = Math.exp(-1.15 * dt);
+    const dampY = Math.exp(-0.28 * dt);
+    let activeEmberCount = 0;
+
     for (let i = 0; i < EMBER_COUNT; i++) {
       const e = this.emberPool[i];
-      const posOffset = i * 3;
-      const paramOffset = i * 4;
-
-      if (!e.active) {
-        this.emberParamArray[paramOffset] = 0;
-        this.emberParamArray[paramOffset + 2] = 0;
-        continue;
-      }
+      if (!e.active) continue;
 
       e.age += dt;
       if (e.age >= e.maxAge) {
         e.active = false;
-        this.emberParamArray[paramOffset] = 0;
-        this.emberParamArray[paramOffset + 2] = 0;
         continue;
       }
 
       const life = e.age / e.maxAge;
-      const damp = Math.exp(-1.15 * dt);
+      const oneMinusLife = 1 - life;
       e.vx = e.vx * damp + windX * 1.15 * dt;
       e.vz = e.vz * damp + windZ * 1.15 * dt;
-      e.vy = e.vy * Math.exp(-0.28 * dt) + 0.14 * dt;
+      e.vy = e.vy * dampY + 0.14 * dt;
 
       const swirlX = Math.cos(elapsed * e.swirlFreq + e.swirlPhase) * e.swirlAmp;
       const swirlZ = Math.sin(elapsed * e.swirlFreq * 0.92 + e.swirlPhase) * e.swirlAmp;
@@ -1201,22 +1225,33 @@ export class WinterParticles {
 
       const flicker = 0.72 + 0.28 * Math.sin(elapsed * 16.5 + e.flickerPhase);
       const fadeIn = Math.min(1, life / 0.08);
-      const fadeOut = Math.pow(1 - life, 1.35);
+      const fadeOut = Math.pow(oneMinusLife, 1.35);
       const heat = Math.max(0.06, e.heat * (1 - life * 0.72));
       const stretch = 1.0 + Math.min(1.1, Math.abs(e.vy) * 0.45);
 
+      const posOffset = activeEmberCount * 3;
+      const paramOffset = activeEmberCount * 4;
       this.emberPosArray[posOffset] = e.x;
       this.emberPosArray[posOffset + 1] = e.y;
       this.emberPosArray[posOffset + 2] = e.z;
 
-      this.emberParamArray[paramOffset] = e.size * (0.65 + 0.35 * (1 - life));
+      this.emberParamArray[paramOffset] = e.size * (0.65 + 0.35 * oneMinusLife);
       this.emberParamArray[paramOffset + 1] = heat;
       this.emberParamArray[paramOffset + 2] = fadeIn * fadeOut * flicker;
       this.emberParamArray[paramOffset + 3] = stretch;
+      activeEmberCount++;
     }
 
-    this.emberPosAttr.needsUpdate = true;
-    this.emberParamAttr.needsUpdate = true;
+    this.emberMesh.count = activeEmberCount;
+    if (activeEmberCount > 0) {
+      this.emberPosAttr.clearUpdateRanges();
+      this.emberPosAttr.addUpdateRange(0, activeEmberCount * 3);
+      this.emberPosAttr.needsUpdate = true;
+
+      this.emberParamAttr.clearUpdateRanges();
+      this.emberParamAttr.addUpdateRange(0, activeEmberCount * 4);
+      this.emberParamAttr.needsUpdate = true;
+    }
   }
 
   private seedAmbientParticles(): void {
@@ -1229,6 +1264,67 @@ export class WinterParticles {
       for (let i = 0; i < 18; i++) {
         this.spawnEmber(pos, false, Math.random() * 2.0);
       }
+    }
+
+    // Pack initially seeded particles contiguously so frame 0 renders exact active counts
+    let activeSteamCount = 0;
+    for (let i = 0; i < TOTAL_STEAM_COUNT; i++) {
+      const p = this.steamPool[i];
+      if (!p.active) continue;
+      const life = p.age / p.maxAge;
+      const oneMinusLife = 1 - life;
+      const expandT = 1 - Math.pow(oneMinusLife, 2.2);
+      const scale = p.startScale + (p.endScale - p.startScale) * expandT;
+      const fadeIn = Math.min(1, life / 0.12);
+      const fadeOut = Math.pow(oneMinusLife, 1.45);
+      const posOffset = activeSteamCount * 3;
+      const paramOffset = activeSteamCount * 4;
+      this.steamPosArray[posOffset] = p.x;
+      this.steamPosArray[posOffset + 1] = p.y;
+      this.steamPosArray[posOffset + 2] = p.z;
+      this.steamParamArray[paramOffset] = scale;
+      this.steamParamArray[paramOffset + 1] = p.rotation;
+      this.steamParamArray[paramOffset + 2] = p.baseOpacity * fadeIn * fadeOut;
+      this.steamParamArray[paramOffset + 3] = p.warmth;
+      activeSteamCount++;
+    }
+    this.steamMesh.count = activeSteamCount;
+    if (activeSteamCount > 0) {
+      this.steamPosAttr.clearUpdateRanges();
+      this.steamPosAttr.addUpdateRange(0, activeSteamCount * 3);
+      this.steamPosAttr.needsUpdate = true;
+      this.steamParamAttr.clearUpdateRanges();
+      this.steamParamAttr.addUpdateRange(0, activeSteamCount * 4);
+      this.steamParamAttr.needsUpdate = true;
+    }
+
+    let activeEmberCount = 0;
+    for (let i = 0; i < EMBER_COUNT; i++) {
+      const e = this.emberPool[i];
+      if (!e.active) continue;
+      const life = e.age / e.maxAge;
+      const oneMinusLife = 1 - life;
+      const fadeIn = Math.min(1, life / 0.08);
+      const fadeOut = Math.pow(oneMinusLife, 1.35);
+      const posOffset = activeEmberCount * 3;
+      const paramOffset = activeEmberCount * 4;
+      this.emberPosArray[posOffset] = e.x;
+      this.emberPosArray[posOffset + 1] = e.y;
+      this.emberPosArray[posOffset + 2] = e.z;
+      this.emberParamArray[paramOffset] = e.size * (0.65 + 0.35 * oneMinusLife);
+      this.emberParamArray[paramOffset + 1] = Math.max(0.06, e.heat * (1 - life * 0.72));
+      this.emberParamArray[paramOffset + 2] = fadeIn * fadeOut;
+      this.emberParamArray[paramOffset + 3] = 1.0 + Math.min(1.1, Math.abs(e.vy) * 0.45);
+      activeEmberCount++;
+    }
+    this.emberMesh.count = activeEmberCount;
+    if (activeEmberCount > 0) {
+      this.emberPosAttr.clearUpdateRanges();
+      this.emberPosAttr.addUpdateRange(0, activeEmberCount * 3);
+      this.emberPosAttr.needsUpdate = true;
+      this.emberParamAttr.clearUpdateRanges();
+      this.emberParamAttr.addUpdateRange(0, activeEmberCount * 4);
+      this.emberParamAttr.needsUpdate = true;
     }
   }
 }
