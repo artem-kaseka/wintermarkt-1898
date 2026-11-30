@@ -653,6 +653,7 @@ export class WintermarktApp {
         this.controller?.setAperture(fStop);
       },
       onToggleMute: () => this.toggleMute(),
+      onNextCarol: () => this.cycleChristmasCarol(),
       onCycleQuality: () => this.cycleQualityPreset(),
     });
     this.hud.showWelcome(true);
@@ -758,6 +759,10 @@ export class WintermarktApp {
 
     // 11. Initialize spatial 3D Web Audio soundscape
     this.soundscape = new WinterSoundscape();
+    this.soundscape.setOnCarolChange((title) => {
+      this.hudState.currentCarol = title;
+      this.hudDirty = true;
+    });
     this.soundscape.configureSceneSources(
       this.world.treePosition,
       this.world.firePitPositions,
@@ -4098,6 +4103,14 @@ export class WintermarktApp {
     );
   }
 
+  private cycleChristmasCarol(): void {
+    this.ensureAudioUnlocked();
+    const title = this.soundscape.nextCarol();
+    this.hudState.currentCarol = title;
+    this.hudDirty = true;
+    this.hud.showToast(`Now Playing: ♪ ${title}`, 2400);
+  }
+
   private stepFocalLength(delta: -1 | 1): void {
     const current = this.controller.getPhotoModeState().focalLength;
     const idx = FOCAL_LENGTHS.indexOf(current);
@@ -4238,6 +4251,7 @@ export class WintermarktApp {
     this.hudState.focusedInteractable = this.controller.getFocusedInteractable();
     this.hudState.headBobEnabled = this.controller.isHeadBobEnabled();
     this.hudState.muted = this.soundscape.isMuted();
+    this.hudState.currentCarol = this.soundscape.getCurrentCarolTitle();
     this.hudState.isLocked = this.controller.isLocked();
     this.hudState.quality = this.qualityPreset;
     this.hudState.renderScale = this.drsScale;
@@ -4352,6 +4366,12 @@ export class WintermarktApp {
     // Toggle walking head-bob (H)
     if (e.code === 'KeyH') {
       this.controller.toggleHeadBob();
+      return;
+    }
+
+    // Cycle Christmas carol music track (N)
+    if (e.code === 'KeyN') {
+      this.cycleChristmasCarol();
       return;
     }
 

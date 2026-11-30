@@ -18,6 +18,7 @@ export interface HUDCallbacks {
   onSelectFocalLength: (mm: FocalLengthMm) => void;
   onSelectAperture: (fStop: ApertureFStop) => void;
   onToggleMute: () => void;
+  onNextCarol?: () => void;
   onCycleQuality?: () => void;
 }
 
@@ -62,6 +63,13 @@ const SVG_SPEAKER_MUTED = `
   <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
   <line x1="23" y1="9" x2="17" y2="15"></line>
   <line x1="17" y1="9" x2="23" y2="15"></line>
+</svg>`;
+
+const SVG_MUSIC_NOTE = `
+<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="M9 18V5l12-2v13"></path>
+  <circle cx="6" cy="18" r="3"></circle>
+  <circle cx="18" cy="16" r="3"></circle>
 </svg>`;
 
 const SVG_WEATHER_CALM = `
@@ -1130,6 +1138,8 @@ export class HUD {
   private weatherIconEl!: HTMLSpanElement;
   private weatherTextEl!: HTMLSpanElement;
   private photoToggleBtn!: HTMLButtonElement;
+  private carolBtn!: HTMLButtonElement;
+  private carolTextEl!: HTMLSpanElement;
   private muteBtn!: HTMLButtonElement;
   private muteIconEl!: HTMLSpanElement;
 
@@ -1163,6 +1173,7 @@ export class HUD {
   private cachedAssetSource: string | null = null;
   private cachedQuality: QualityPreset | null = null;
   private cachedRenderScalePct: number | null = null;
+  private cachedCarol: string | null = null;
   private cachedMood: TimeMood | null = null;
   private cachedWeather: WeatherIntensity | null = null;
   private cachedTreeMode: TreeLightMode | null = null;
@@ -1291,7 +1302,7 @@ export class HUD {
       this.weatherBtn.classList.toggle('is-active', state.weather === 'blizzard');
     }
 
-    // 6. Audio mute icon
+    // 6. Audio mute icon & active Christmas carol pill
     if (state.muted !== this.cachedMuted) {
       this.cachedMuted = state.muted;
       this.muteIconEl.innerHTML = state.muted ? SVG_SPEAKER_MUTED : SVG_SPEAKER_ON;
@@ -1301,6 +1312,16 @@ export class HUD {
         'title',
         state.muted ? 'Unmute Audio (M)' : 'Mute Audio (M)',
       );
+      this.carolBtn.classList.toggle('is-muted', state.muted);
+    }
+
+    const carolTitle = state.currentCarol ?? 'O Tannenbaum';
+    if (carolTitle !== this.cachedCarol) {
+      this.cachedCarol = carolTitle;
+      const shortTitle =
+        carolTitle.length > 16 ? `${carolTitle.slice(0, 15)}…` : carolTitle;
+      this.carolTextEl.textContent = shortTitle;
+      this.carolBtn.title = `Christmas Music: ${carolTitle} — Click or press N for next carol`;
     }
 
     // 7. Tree lights & head-bob metadata inside help panel
@@ -1638,6 +1659,24 @@ export class HUD {
     });
     pill.appendChild(this.photoToggleBtn);
 
+    // Christmas Carol Switcher (N)
+    this.carolBtn = this.createEl('button', 'wm-pill-btn') as HTMLButtonElement;
+    this.carolBtn.type = 'button';
+    this.carolBtn.title = 'Christmas Music: O Tannenbaum — Click or press N for next carol';
+    const carolIcon = document.createElement('span');
+    carolIcon.style.display = 'inline-flex';
+    carolIcon.innerHTML = SVG_MUSIC_NOTE;
+    this.carolTextEl = this.createEl('span', 'wm-pill-label-hide-sm');
+    this.carolTextEl.textContent = 'O Tannenbaum';
+    const carolKey = this.createEl('span', 'wm-key-chip');
+    carolKey.textContent = 'N';
+    this.carolBtn.append(carolIcon, this.carolTextEl, carolKey);
+    this.carolBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.callbacks.onNextCarol?.();
+    });
+    pill.appendChild(this.carolBtn);
+
     // Audio Mute Toggle (M)
     this.muteBtn = this.createEl(
       'button',
@@ -1771,6 +1810,7 @@ export class HUD {
       [['C'], 'Cycle Snowfall Weather'],
       [['Q'], 'Quality Preset'],
       [['P'], 'Photo / Drone Mode'],
+      [['N'], 'Next Christmas Carol'],
       [['M'], 'Mute / Unmute Audio'],
       [['H', '?'], 'Toggle Controls'],
       [['Esc'], 'Pause / Release Cursor'],

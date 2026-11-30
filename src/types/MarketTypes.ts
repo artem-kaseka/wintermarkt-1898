@@ -175,6 +175,7 @@ export interface HUDState {
   focusedInteractable: InteractableTarget | null;
   headBobEnabled: boolean;
   muted: boolean;
+  currentCarol?: string;
   isLocked: boolean;
   quality?: QualityPreset;
   renderScale?: number;

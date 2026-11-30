@@ -1,4 +1,11 @@
 import * as THREE from 'three/webgpu';
+import {
+  CAROLER_CHOIR_PHRASES,
+  CHRISTMAS_CAROLS,
+  type CarolStep,
+  type CarolerChoirPhrase,
+  type ChristmasCarolTrack,
+} from './ChristmasCarols';
 import type {
   FootstepEvent,
   TrainFrameEvent,
@@ -18,18 +25,28 @@ interface FirePitRig {
   nextPopCooldown: number;
 }
 
-interface WaltzStep {
-  melody?: number;
-  melodyDur?: number;
-  sparkle?: number;
-  bass?: number;
-  chord?: readonly number[];
-}
-
-const MASTER_GAIN = 0.86;
+const MASTER_GAIN = 0.88;
 const CYLINDER_STEAM_COOLDOWN_SEC = 0.35;
 const RAIL_CLICK_GAP_SEC = 0.095;
-const WALTZ_BEAT_SEC = 60 / 108; // Gentle 108 BPM 3/4 alpine winter waltz
+
+// Distant Christmas Eve alpine church bell peal patterns (MIDI notes in G major)
+const CHURCH_PEAL_PATTERNS: readonly (readonly number[])[] = [
+  [71, 67, 69, 62], // B4 -> G4 -> A4 -> D4 (Westminster winter chime)
+  [62, 69, 71, 67], // D4 -> A4 -> B4 -> G4 (Evening resolution)
+  [74, 71, 69, 67], // D5 -> B4 -> A4 -> G4 (Alpine vespers)
+];
+
+// Santa's warm baritone "Ho! Ho! Ho!" laughing syllables
+const SANTA_HO_SYLLABLES: readonly {
+  readonly offsetSec: number;
+  readonly pitchHz: number;
+  readonly durSec: number;
+  readonly gain: number;
+}[] = [
+  { offsetSec: 0.06, pitchHz: 146, durSec: 0.24, gain: 0.34 },
+  { offsetSec: 0.38, pitchHz: 132, durSec: 0.25, gain: 0.38 },
+  { offsetSec: 0.72, pitchHz: 118, durSec: 0.36, gain: 0.42 },
+];
 
 // Spatial & parameter automation throttling thresholds
 const SPATIAL_MOVE_EPS_SQ = 0.01 * 0.01; // Skip panner/listener position updates when moved < 0.01m
@@ -93,99 +110,11 @@ const SANTA_CELESTA_NOTES: readonly number[] = [74, 79, 83, 90, 93]; // D5, G5, 
 const SNOWMAN_GIGGLE_NOTES: readonly number[] = [84, 88, 91];
 const SNOWMAN_GIGGLE_OFFSETS: readonly number[] = [0.045, 0.135, 0.235];
 
-// Nostalgic 4-part SATB Victorian winter choir progression (Fmaj7 -> C/E -> Dm7 -> C)
-const CAROLER_CHORDS: readonly {
-  readonly notes: readonly [number, number, number, number];
-  readonly startSec: number;
-}[] = [
-  { notes: [53, 60, 64, 69], startSec: 0 }, // Fmaj7: F3, C4, E4, A4
-  { notes: [52, 55, 60, 67], startSec: 0.85 }, // C/E:   E3, G3, C4, G4
-  { notes: [50, 53, 60, 69], startSec: 1.7 }, // Dm7:   D3, F3, C4, A4
-  { notes: [48, 55, 64, 72], startSec: 2.6 }, // C:     C3, G3, E4, C5
-];
 const CAROLER_PART_GAINS: readonly [number, number, number, number] = [
   0.24, 0.21, 0.22, 0.26,
 ];
 
 const midiToFreq = (midi: number): number => 440 * Math.pow(2, (midi - 69) / 12);
-
-/**
- * Original 18-measure (54-beat) 3/4 alpine winter waltz motif in G major.
- * Measures 17-18 form a gentle quiet breath so the night air and hearth crackle shine.
- */
-const WINTER_WALTZ_SCORE: readonly WaltzStep[] = [
-  // Bar 1: G
-  { melody: 74, melodyDur: 0.75, bass: 55 },
-  { melody: 79, melodyDur: 0.75, chord: [59, 62] },
-  { melody: 83, melodyDur: 0.75, chord: [59, 62] },
-  // Bar 2: G
-  { melody: 86, melodyDur: 1.45, bass: 55 },
-  { chord: [59, 62] },
-  { melody: 83, melodyDur: 0.7, chord: [59, 62] },
-  // Bar 3: C
-  { melody: 84, melodyDur: 0.8, bass: 48 },
-  { melody: 88, melodyDur: 0.8, chord: [60, 64] },
-  { melody: 84, melodyDur: 0.8, chord: [60, 64] },
-  // Bar 4: G
-  { melody: 83, melodyDur: 1.4, bass: 55 },
-  { chord: [59, 62] },
-  { melody: 79, melodyDur: 0.75, chord: [59, 62] },
-  // Bar 5: Am
-  { melody: 81, melodyDur: 0.8, bass: 57 },
-  { melody: 84, melodyDur: 0.8, chord: [60, 64] },
-  { melody: 88, melodyDur: 0.85, chord: [60, 64] },
-  // Bar 6: D7
-  { melody: 86, melodyDur: 1.4, bass: 50 },
-  { chord: [57, 60] },
-  { melody: 81, melodyDur: 0.75, chord: [57, 60] },
-  // Bar 7: G/D
-  { melody: 83, melodyDur: 0.8, bass: 50 },
-  { melody: 81, melodyDur: 0.8, chord: [59, 62] },
-  { melody: 79, melodyDur: 0.85, chord: [59, 62] },
-  // Bar 8: D
-  { melody: 81, melodyDur: 1.75, bass: 50 },
-  { chord: [57, 62] },
-  { chord: [57, 62] },
-  // Bar 9: G
-  { melody: 74, melodyDur: 0.75, bass: 55 },
-  { melody: 79, melodyDur: 0.75, chord: [59, 62] },
-  { melody: 83, melodyDur: 0.8, chord: [59, 62] },
-  // Bar 10: Em
-  { melody: 88, melodyDur: 0.85, bass: 52 },
-  { melody: 86, melodyDur: 0.8, chord: [59, 64] },
-  { melody: 83, melodyDur: 0.8, chord: [59, 64] },
-  // Bar 11: C
-  { melody: 84, melodyDur: 0.8, bass: 48 },
-  { melody: 88, melodyDur: 0.8, chord: [60, 64] },
-  { melody: 91, melodyDur: 0.95, chord: [60, 64] },
-  // Bar 12: G/B
-  { melody: 86, melodyDur: 1.4, bass: 59 },
-  { chord: [62, 67] },
-  { melody: 83, melodyDur: 0.75, chord: [62, 67] },
-  // Bar 13: Am7
-  { melody: 84, melodyDur: 0.8, bass: 57 },
-  { melody: 83, melodyDur: 0.8, chord: [60, 64] },
-  { melody: 81, melodyDur: 0.8, chord: [60, 64] },
-  // Bar 14: D7
-  { melody: 78, melodyDur: 0.8, bass: 50 },
-  { melody: 81, melodyDur: 0.8, chord: [57, 60] },
-  { melody: 86, melodyDur: 0.85, chord: [57, 60] },
-  // Bar 15: G
-  { melody: 83, melodyDur: 0.8, bass: 55 },
-  { melody: 81, melodyDur: 0.8, chord: [59, 62] },
-  { melody: 79, melodyDur: 0.9, chord: [59, 62] },
-  // Bar 16: G cadence + music-box twinkle
-  { melody: 79, melodyDur: 1.9, bass: 55 },
-  { chord: [59, 62] },
-  { sparkle: 91, chord: [59, 62] },
-  // Bar 17-18: gentle open-air winter rest
-  {},
-  {},
-  {},
-  {},
-  {},
-  {},
-];
 
 const getAudioContextCtor = (): AudioContextCtor | null => {
   if (typeof window === 'undefined') return null;
@@ -289,13 +218,23 @@ export class WinterSoundscape {
   private activeSnowmanVoices = 0;
   private activeCarolerVoices = 0;
 
-  // Central tree music-box / warm brass carousel rig
+  // Hybrid stereo + 3D spatial Christmas carol music ensemble
   private treePosition: THREE.Vector3 | null = null;
   private treePanner: PannerNode | null = null;
   private treeBusGain: GainNode | null = null;
+  private musicBusGain: GainNode | null = null;
+  private musicRevGain: GainNode | null = null;
   private musicTimerId: number | null = null;
-  private nextWaltzNoteTime = 0;
-  private waltzStepIndex = 0;
+  private nextCarolNoteTime = 0;
+  private carolTrackIndex = 0;
+  private carolStepIndex = 0;
+  private carolerPhraseIndex = 0;
+  private onCarolChangeCb: ((title: string) => void) | null = null;
+
+  // Periodic Christmas Eve ambient sounds (distant church bells & passing sleigh bells)
+  private nextChurchBellTimer = 18;
+  private churchBellPatternIndex = 0;
+  private nextSleighBreezeTimer = 11;
 
   // Plaza crackling fire baskets
   private pendingFirePitPositions: THREE.Vector3[] = [];
@@ -378,6 +317,30 @@ export class WinterSoundscape {
 
   public isMuted(): boolean {
     return this.muted;
+  }
+
+  public getCurrentCarolTitle(): string {
+    return CHRISTMAS_CAROLS[this.carolTrackIndex]?.title ?? 'O Tannenbaum';
+  }
+
+  public setOnCarolChange(cb: ((title: string) => void) | null): void {
+    this.onCarolChangeCb = cb;
+  }
+
+  public nextCarol(): string {
+    this.carolTrackIndex = (this.carolTrackIndex + 1) % CHRISTMAS_CAROLS.length;
+    this.carolStepIndex = 0;
+    const title = this.getCurrentCarolTitle();
+
+    const ctx = this.getRunningContext();
+    if (ctx && this.musicBusGain) {
+      this.nextCarolNoteTime = ctx.currentTime + 0.14;
+      // Soft celebratory sleigh-bell shimmer signaling the new carol
+      this.scheduleMusicSleighBell(ctx, this.musicBusGain, ctx.currentTime + 0.02, 0.42);
+    }
+
+    this.onCarolChangeCb?.(title);
+    return title;
   }
 
   public setWeather(weather: WeatherIntensity): void {
@@ -467,6 +430,7 @@ export class WinterSoundscape {
     this.updateWindModulation(safeDt, now);
     this.updateCrowdModulation(safeDt, now);
     this.updateFireBaskets(safeDt, now);
+    this.updateHolidayAmbience(safeDt, now);
   }
 
   public playFootstep(event: FootstepEvent): void {
@@ -1277,12 +1241,13 @@ export class WinterSoundscape {
     }
 
     this.activeSantaVoices += 1;
-    // 2 shakes * (6 sleigh-bell chime partials + 1 shimmer noise) + 4 brass + 5 celesta notes
+    // 2 shakes * (6 sleigh-bell partials + 1 shimmer) + 4 brass + 5 celesta + 3 "Ho-Ho-Ho" vocal bursts
     let remaining =
       SLEIGH_BELL_FREQS.length * 2 +
       2 +
       SANTA_BRASS_NOTES.length +
-      SANTA_CELESTA_NOTES.length;
+      SANTA_CELESTA_NOTES.length +
+      SANTA_HO_SYLLABLES.length * 2;
     const onPartEnded = (): void => {
       remaining -= 1;
       if (remaining <= 0) {
@@ -1291,6 +1256,65 @@ export class WinterSoundscape {
         this.activeSantaVoices = Math.max(0, this.activeSantaVoices - 1);
       }
     };
+
+    // 0. Jovial resonant baritone "Ho! Ho! Ho!" Santa belly laugh (vowel formants + breathy chest)
+    for (let s = 0; s < SANTA_HO_SYLLABLES.length; s++) {
+      const syl = SANTA_HO_SYLLABLES[s];
+      const t0 = now + syl.offsetSec;
+      const tEnd = t0 + syl.durSec;
+
+      const voiceOsc = ctx.createOscillator();
+      voiceOsc.type = 'triangle';
+      voiceOsc.frequency.setValueAtTime(syl.pitchHz * 1.08, t0);
+      voiceOsc.frequency.exponentialRampToValueAtTime(syl.pitchHz * 0.92, tEnd);
+
+      const f1 = ctx.createBiquadFilter();
+      f1.type = 'lowpass';
+      f1.frequency.value = 540; // Warm mellow baritone chest resonance (zero nasal buzz)
+      f1.Q.value = 1.6;
+
+      const f2 = ctx.createBiquadFilter();
+      f2.type = 'bandpass';
+      f2.frequency.value = 840; // Rounded "Oh" vowel body
+      f2.Q.value = 2.8;
+
+      const laughSum = ctx.createGain();
+      laughSum.gain.setValueAtTime(0.0001, t0);
+      laughSum.gain.linearRampToValueAtTime(syl.gain * 0.72, t0 + 0.035);
+      laughSum.gain.setValueAtTime(syl.gain * 0.62, t0 + syl.durSec * 0.55);
+      laughSum.gain.exponentialRampToValueAtTime(0.0001, tEnd);
+
+      voiceOsc.connect(f1);
+      voiceOsc.connect(f2);
+      f1.connect(laughSum);
+      f2.connect(laughSum);
+      laughSum.connect(out);
+      this.bindSourceCleanup(voiceOsc, f1, f2, laughSum, onPartEnded);
+      voiceOsc.start(t0);
+      voiceOsc.stop(tEnd + 0.03);
+
+      // Soft aspirated "H-" onset breath before each "Ho!"
+      const breathSrc = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
+      const breathBp = ctx.createBiquadFilter();
+      breathBp.type = 'bandpass';
+      breathBp.frequency.value = 1050;
+      breathBp.Q.value = 1.8;
+
+      const breathEnv = ctx.createGain();
+      breathEnv.gain.setValueAtTime(0.0001, Math.max(now, t0 - 0.025));
+      breathEnv.gain.linearRampToValueAtTime(syl.gain * 0.24, t0 + 0.015);
+      breathEnv.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.08);
+
+      breathSrc.connect(breathBp);
+      breathBp.connect(breathEnv);
+      breathEnv.connect(out);
+      this.bindSourceCleanup(breathSrc, breathBp, breathEnv, null, onPartEnded);
+      breathSrc.start(
+        Math.max(now, t0 - 0.025),
+        this.randomNoiseOffset(this.whiteNoiseBuffer, 0.14),
+      );
+      breathSrc.stop(t0 + 0.1);
+    }
 
     // 1. Two crisp rhythmic brass sleigh-bell jingle shakes (2.8 - 6.4 kHz + shimmer)
     for (let shakeIdx = 0; shakeIdx < 2; shakeIdx++) {
@@ -1518,8 +1542,15 @@ export class WinterSoundscape {
       return;
     }
 
+    const phrase =
+      CAROLER_CHOIR_PHRASES[
+        this.carolerPhraseIndex % CAROLER_CHOIR_PHRASES.length
+      ];
+    this.carolerPhraseIndex =
+      (this.carolerPhraseIndex + 1) % CAROLER_CHOIR_PHRASES.length;
+
     const now = ctx.currentTime;
-    const stopAt = now + 4.55;
+    const stopAt = now + phrase.durationSec + 0.12;
 
     const panner = this.createHrtfPanner(ctx, 3.2, 46, 1.0);
     this.setPannerPosition(
@@ -1576,18 +1607,17 @@ export class WinterSoundscape {
     const brassGain = ctx.createGain();
     brassGain.gain.value = 0.44;
 
-    // Expressive musical swell contour across Fmaj7 -> C/E -> Dm7 -> C
+    // Expressive musical swell contour across the 4-part SATB Christmas carol phrase
     const choirEnv = ctx.createGain();
     choirEnv.gain.setValueAtTime(0.0001, now);
-    choirEnv.gain.linearRampToValueAtTime(0.84, now + 0.28);
-    choirEnv.gain.linearRampToValueAtTime(0.72, now + 0.82);
-    choirEnv.gain.linearRampToValueAtTime(0.88, now + 1.05);
-    choirEnv.gain.linearRampToValueAtTime(0.74, now + 1.67);
-    choirEnv.gain.linearRampToValueAtTime(0.92, now + 1.92);
-    choirEnv.gain.linearRampToValueAtTime(0.78, now + 2.57);
-    choirEnv.gain.linearRampToValueAtTime(0.98, now + 2.92);
-    choirEnv.gain.setValueAtTime(0.86, now + 3.55);
-    choirEnv.gain.exponentialRampToValueAtTime(0.0001, now + 4.45);
+    choirEnv.gain.linearRampToValueAtTime(0.88, now + 0.28);
+    for (let c = 1; c < phrase.chords.length; c++) {
+      const tChord = now + phrase.chords[c].startSec;
+      choirEnv.gain.linearRampToValueAtTime(0.76, Math.max(now + 0.3, tChord - 0.05));
+      choirEnv.gain.linearRampToValueAtTime(0.95, tChord + 0.16);
+    }
+    choirEnv.gain.setValueAtTime(0.88, now + phrase.durationSec - 0.85);
+    choirEnv.gain.exponentialRampToValueAtTime(0.0001, now + phrase.durationSec);
 
     choirBus.connect(formant1);
     formant1.connect(formant1Gain);
@@ -1632,8 +1662,8 @@ export class WinterSoundscape {
     const vibDepth = ctx.createGain();
     vibDepth.gain.setValueAtTime(0.0001, now);
     vibDepth.gain.linearRampToValueAtTime(8.5, now + 0.48);
-    vibDepth.gain.setValueAtTime(8.5, now + 3.55);
-    vibDepth.gain.exponentialRampToValueAtTime(0.0001, now + 4.45);
+    vibDepth.gain.setValueAtTime(8.5, now + phrase.durationSec - 0.85);
+    vibDepth.gain.exponentialRampToValueAtTime(0.0001, now + phrase.durationSec);
 
     vibLfo.connect(vibDepth);
     this.bindSourceCleanup(vibLfo, vibDepth, null, null, onPartEnded);
@@ -1648,7 +1678,7 @@ export class WinterSoundscape {
       const triOsc = ctx.createOscillator();
       triOsc.type = 'triangle';
       const triRatio = 0.9974 * randRange(0.999, 1.001);
-      this.scheduleCarolerPartLine(triOsc.frequency, v, triRatio, now);
+      this.scheduleCarolerPartLine(triOsc.frequency, phrase, v, triRatio, now);
       vibDepth.connect(triOsc.detune);
 
       const triGain = ctx.createGain();
@@ -1663,7 +1693,7 @@ export class WinterSoundscape {
       const sinOsc = ctx.createOscillator();
       sinOsc.type = 'sine';
       const sinRatio = 1.0028 * randRange(0.999, 1.001);
-      this.scheduleCarolerPartLine(sinOsc.frequency, v, sinRatio, now);
+      this.scheduleCarolerPartLine(sinOsc.frequency, phrase, v, sinRatio, now);
       vibDepth.connect(sinOsc.detune);
 
       const sinGain = ctx.createGain();
@@ -1679,7 +1709,7 @@ export class WinterSoundscape {
         const brassOsc = ctx.createOscillator();
         brassOsc.type = 'sawtooth';
         const brassRatio = v === 0 ? 0.9988 : 1.0014;
-        this.scheduleCarolerPartLine(brassOsc.frequency, v, brassRatio, now);
+        this.scheduleCarolerPartLine(brassOsc.frequency, phrase, v, brassRatio, now);
         vibDepth.connect(brassOsc.detune);
 
         const brassPartGain = ctx.createGain();
@@ -2057,20 +2087,32 @@ export class WinterSoundscape {
     this.teardownSceneSources();
     const now = ctx.currentTime;
 
-    // 1. Central Christmas Tree Carousel Music-Box / Warm Brass Waltz
+    // 1. Hybrid Stereo + 3D Spatial Christmas Carol Music Ensemble
+    const musicBus = ctx.createGain();
+    musicBus.gain.value = 0.23;
+    musicBus.connect(this.ambienceBus);
+    if (this.reverbSend) {
+      const musicRev = ctx.createGain();
+      musicRev.gain.value = 1.35;
+      musicBus.connect(musicRev);
+      musicRev.connect(this.reverbSend);
+      this.musicRevGain = musicRev;
+    }
+    this.musicBusGain = musicBus;
+
     if (this.treePosition) {
-      const treePanner = this.createHrtfPanner(ctx, 5, 44, 1.15);
+      const treePanner = this.createHrtfPanner(ctx, 5.5, 48, 1.05);
       this.setPannerPosition(
         treePanner,
         this.treePosition.x,
-        this.treePosition.y + 2.5,
+        this.treePosition.y + 2.6,
         this.treePosition.z,
         now,
         0,
       );
 
       const treeGain = ctx.createGain();
-      treeGain.gain.value = 0.145;
+      treeGain.gain.value = 0.16;
       treeGain.connect(treePanner);
       treePanner.connect(this.ambienceBus);
       if (this.reverbSend) {
@@ -2079,8 +2121,6 @@ export class WinterSoundscape {
 
       this.treePanner = treePanner;
       this.treeBusGain = treeGain;
-      this.nextWaltzNoteTime = now + 0.35;
-      this.ensureMusicSchedulerRunning();
 
       // Anchor plaza crowd murmur gently over the central market promenade
       if (this.crowdPanner) {
@@ -2094,6 +2134,9 @@ export class WinterSoundscape {
         );
       }
     }
+
+    this.nextCarolNoteTime = now + 0.35;
+    this.ensureMusicSchedulerRunning();
 
     // 2. Crackling Plaza Fire Baskets
     const maxFires = Math.min(this.pendingFirePitPositions.length, 10);
@@ -2139,8 +2182,12 @@ export class WinterSoundscape {
       this.musicTimerId = null;
     }
 
+    this.safeDisconnect(this.musicRevGain);
+    this.safeDisconnect(this.musicBusGain);
     this.safeDisconnect(this.treeBusGain);
     this.safeDisconnect(this.treePanner);
+    this.musicRevGain = null;
+    this.musicBusGain = null;
     this.treeBusGain = null;
     this.treePanner = null;
 
@@ -2622,69 +2669,246 @@ export class WinterSoundscape {
   }
 
   // ---------------------------------------------------------------------------
-  // Central Christmas Tree Carousel Music-Box & Warm Brass Waltz
+  // Christmas Carol Music Ensemble (Celesta, Alpine Strings, Chimes & Sleigh Bells)
   // ---------------------------------------------------------------------------
 
   private ensureMusicSchedulerRunning(): void {
-    if (this.disposed || this.musicTimerId !== null || !this.treeBusGain) {
+    if (
+      this.disposed ||
+      this.musicTimerId !== null ||
+      (!this.musicBusGain && !this.treeBusGain)
+    ) {
       return;
     }
 
     this.musicTimerId = window.setInterval(() => {
-      this.pumpWaltzScheduler();
-    }, 90);
-    this.pumpWaltzScheduler();
+      this.pumpCarolScheduler();
+    }, 85);
+    this.pumpCarolScheduler();
   }
 
-  private pumpWaltzScheduler(): void {
+  private pumpCarolScheduler(): void {
     const ctx = this.getRunningContext();
-    if (!ctx || !this.treeBusGain) return;
+    const dest = this.musicBusGain ?? this.treeBusGain;
+    if (!ctx || !dest) return;
 
     const now = ctx.currentTime;
     // Prevent catch-up flood after tab backgrounding
-    if (this.nextWaltzNoteTime < now - 0.35) {
-      this.nextWaltzNoteTime = now + 0.1;
+    if (this.nextCarolNoteTime < now - 0.35) {
+      this.nextCarolNoteTime = now + 0.1;
     }
 
     const lookaheadHorizon = now + 0.28;
-    while (this.nextWaltzNoteTime < lookaheadHorizon) {
-      const step = WINTER_WALTZ_SCORE[this.waltzStepIndex];
-      this.scheduleWaltzStep(ctx, this.treeBusGain, step, this.nextWaltzNoteTime);
-      this.waltzStepIndex = (this.waltzStepIndex + 1) % WINTER_WALTZ_SCORE.length;
-      this.nextWaltzNoteTime += WALTZ_BEAT_SEC;
+    while (this.nextCarolNoteTime < lookaheadHorizon) {
+      const track = CHRISTMAS_CAROLS[this.carolTrackIndex];
+      const step = track.steps[this.carolStepIndex];
+      const beatSec = 60 / track.bpm;
+      const stepDurSec = step.beats * beatSec;
+
+      this.scheduleCarolStep(ctx, dest, this.treeBusGain, track, step, this.nextCarolNoteTime, stepDurSec);
+
+      this.carolStepIndex += 1;
+      if (this.carolStepIndex >= track.steps.length) {
+        this.carolStepIndex = 0;
+        this.carolTrackIndex =
+          (this.carolTrackIndex + 1) % CHRISTMAS_CAROLS.length;
+        this.onCarolChangeCb?.(CHRISTMAS_CAROLS[this.carolTrackIndex].title);
+      }
+      this.nextCarolNoteTime += stepDurSec;
     }
   }
 
-  private scheduleWaltzStep(
+  private scheduleCarolStep(
     ctx: AudioContext,
-    dest: AudioNode,
-    step: WaltzStep,
+    stereoDest: AudioNode,
+    spatialTreeDest: AudioNode | null,
+    track: ChristmasCarolTrack,
+    step: CarolStep,
     time: number,
+    stepDurSec: number,
   ): void {
+    const isLullaby = track.style === 'lullaby';
+    const isFestive = track.style === 'festive';
+
     if (step.melody !== undefined) {
-      const dur = step.melodyDur ?? 0.85;
-      this.scheduleMusicBoxTine(ctx, dest, midiToFreq(step.melody), time, dur, 0.25);
+      const dur = step.melodyDur ?? clamp(stepDurSec * 1.45, 0.45, 1.85);
+      const melodyGain = isFestive ? 0.26 : 0.23;
+      this.scheduleMusicBoxTine(
+        ctx,
+        stereoDest,
+        midiToFreq(step.melody),
+        time,
+        dur,
+        melodyGain,
+      );
+      // Mirror crisp celesta shimmer at the 14m Hero Christmas Tree for 3D spatial depth
+      if (spatialTreeDest && spatialTreeDest !== stereoDest) {
+        this.scheduleMusicBoxTine(
+          ctx,
+          spatialTreeDest,
+          midiToFreq(step.melody),
+          time + 0.004,
+          dur * 0.9,
+          melodyGain * 0.72,
+        );
+      }
+    }
+
+    if (step.harmony !== undefined) {
+      const dur = clamp(stepDurSec * 1.35, 0.45, 1.55);
+      this.scheduleMusicBoxTine(
+        ctx,
+        stereoDest,
+        midiToFreq(step.harmony),
+        time + 0.008,
+        dur,
+        0.115,
+      );
     }
 
     if (step.sparkle !== undefined) {
       this.scheduleMusicBoxTine(
         ctx,
-        dest,
+        spatialTreeDest ?? stereoDest,
         midiToFreq(step.sparkle),
-        time + 0.06,
-        1.1,
-        0.16,
+        time + 0.055,
+        1.25,
+        0.15,
+      );
+    }
+
+    if (step.chime !== undefined) {
+      this.scheduleTubularChime(
+        ctx,
+        stereoDest,
+        midiToFreq(step.chime),
+        time,
+        isLullaby ? 3.2 : 2.35,
+        isLullaby ? 0.14 : 0.115,
       );
     }
 
     if (step.bass !== undefined) {
-      this.scheduleWarmPadNote(ctx, dest, midiToFreq(step.bass), time, 1.05, 0.19);
+      this.scheduleWarmPadNote(
+        ctx,
+        stereoDest,
+        midiToFreq(step.bass),
+        time,
+        clamp(stepDurSec * 1.6, 0.85, 2.2),
+        0.185,
+        true,
+      );
     }
 
     if (step.chord) {
+      const padDur = clamp(stepDurSec * (isLullaby ? 2.1 : 1.5), 0.72, 2.4);
+      const perVoiceGain = (isLullaby ? 0.092 : 0.078) * (3 / Math.max(2, step.chord.length));
       for (const note of step.chord) {
-        this.scheduleWarmPadNote(ctx, dest, midiToFreq(note), time, 0.5, 0.095);
+        this.scheduleWarmPadNote(
+          ctx,
+          stereoDest,
+          midiToFreq(note),
+          time,
+          padDur,
+          perVoiceGain,
+          false,
+        );
       }
+    }
+
+    if (step.sleigh !== undefined && step.sleigh > 0) {
+      this.scheduleMusicSleighBell(ctx, stereoDest, time, step.sleigh);
+    }
+  }
+
+  private scheduleTubularChime(
+    ctx: AudioContext,
+    dest: AudioNode,
+    freq: number,
+    time: number,
+    decaySec: number,
+    peakGain: number,
+  ): void {
+    const partials: readonly { ratio: number; gain: number; decayMul: number }[] = [
+      { ratio: 1.0, gain: 1.0, decayMul: 1.0 },
+      { ratio: 2.0, gain: 0.42, decayMul: 0.72 },
+      { ratio: 2.756, gain: 0.22, decayMul: 0.45 },
+      { ratio: 3.98, gain: 0.09, decayMul: 0.26 },
+    ];
+
+    for (let i = 0; i < partials.length; i++) {
+      const p = partials[i];
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = freq * p.ratio;
+
+      const d = decaySec * p.decayMul;
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, time);
+      env.gain.linearRampToValueAtTime(peakGain * p.gain, time + 0.004);
+      env.gain.exponentialRampToValueAtTime(0.0001, time + d);
+
+      osc.connect(env);
+      env.connect(dest);
+      this.bindSourceCleanup(osc, env, null, null);
+      osc.start(time);
+      osc.stop(time + d + 0.04);
+    }
+  }
+
+  private scheduleMusicSleighBell(
+    ctx: AudioContext,
+    dest: AudioNode,
+    time: number,
+    velocity: number,
+  ): void {
+    if (!this.whiteNoiseBuffer) return;
+    const v = clamp(velocity, 0.1, 1.0);
+
+    // Sparkling metallic rattle burst (filtered white noise)
+    const dur = 0.085 + v * 0.055;
+    const src = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 3400;
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = randRange(4900, 5800);
+    bp.Q.value = 2.6;
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, time);
+    env.gain.linearRampToValueAtTime(0.075 * v, time + 0.009);
+    env.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+
+    src.connect(hp);
+    hp.connect(bp);
+    bp.connect(env);
+    env.connect(dest);
+    this.bindSourceCleanup(src, hp, bp, env);
+    src.start(time, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.16));
+    src.stop(time + dur + 0.02);
+
+    // 2 delicate high brass jingle-bell rings
+    const bellFreqs = [3460, 4880];
+    for (let i = 0; i < bellFreqs.length; i++) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = bellFreqs[i] * randRange(0.985, 1.015);
+
+      const bEnv = ctx.createGain();
+      const bAt = time + i * 0.006;
+      const bDur = 0.085 + i * 0.02;
+      bEnv.gain.setValueAtTime(0.0001, bAt);
+      bEnv.gain.linearRampToValueAtTime(0.022 * v, bAt + 0.002);
+      bEnv.gain.exponentialRampToValueAtTime(0.0001, bAt + bDur);
+
+      osc.connect(bEnv);
+      bEnv.connect(dest);
+      this.bindSourceCleanup(osc, bEnv, null, null);
+      osc.start(bAt);
+      osc.stop(bAt + bDur + 0.02);
     }
   }
 
@@ -2806,18 +3030,19 @@ export class WinterSoundscape {
 
   private scheduleCarolerPartLine(
     freqParam: AudioParam,
+    phrase: CarolerChoirPhrase,
     partIndex: number,
     detuneRatio: number,
     startTime: number,
   ): void {
-    let prevFreq = midiToFreq(CAROLER_CHORDS[0].notes[partIndex]) * detuneRatio;
+    let prevFreq = midiToFreq(phrase.chords[0].notes[partIndex]) * detuneRatio;
     freqParam.setValueAtTime(prevFreq, startTime);
 
-    for (let c = 1; c < CAROLER_CHORDS.length; c++) {
-      const chord = CAROLER_CHORDS[c];
+    for (let c = 1; c < phrase.chords.length; c++) {
+      const chord = phrase.chords[c];
       const nextFreq = midiToFreq(chord.notes[partIndex]) * detuneRatio;
       const changeAt = startTime + chord.startSec;
-      freqParam.setValueAtTime(prevFreq, changeAt - 0.02);
+      freqParam.setValueAtTime(prevFreq, Math.max(startTime, changeAt - 0.02));
       freqParam.exponentialRampToValueAtTime(nextFreq, changeAt + 0.055);
       prevFreq = nextFreq;
     }
@@ -2830,27 +3055,109 @@ export class WinterSoundscape {
     time: number,
     durationSec: number,
     peakGain: number,
+    isBass = false,
   ): void {
-    const osc = ctx.createOscillator();
-    osc.type = 'triangle';
-    osc.frequency.value = freq;
-
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.value = 560;
-    lp.Q.value = 0.7;
+    lp.frequency.value = isBass ? 340 : 860;
+    lp.Q.value = 0.72;
 
     const env = ctx.createGain();
     env.gain.setValueAtTime(0.0001, time);
-    env.gain.linearRampToValueAtTime(peakGain, time + 0.045);
+    env.gain.linearRampToValueAtTime(peakGain, time + (isBass ? 0.035 : 0.085));
+    env.gain.setValueAtTime(peakGain * 0.78, time + durationSec * 0.55);
     env.gain.exponentialRampToValueAtTime(0.0001, time + durationSec);
 
-    osc.connect(lp);
     lp.connect(env);
     env.connect(dest);
-    this.bindSourceCleanup(osc, lp, env, null);
-    osc.start(time);
-    osc.stop(time + durationSec + 0.03);
+
+    // Pair two softly detuned warm oscillators for velvety alpine string / organ chorus
+    const detunes = isBass ? [1.0] : [0.9978, 1.0022];
+    let remaining = detunes.length;
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.safeDisconnect(lp);
+        this.safeDisconnect(env);
+      }
+    };
+
+    for (let i = 0; i < detunes.length; i++) {
+      const osc = ctx.createOscillator();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.value = freq * detunes[i];
+      osc.connect(lp);
+      this.bindSourceCleanup(osc, null, null, null, onPartEnded);
+      osc.start(time);
+      osc.stop(time + durationSec + 0.04);
+    }
+  }
+
+  private updateHolidayAmbience(dt: number, now: number): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.ambienceBus) return;
+
+    // 1. Periodic distant Christmas Eve alpine church bells echoing over the rooftops
+    this.nextChurchBellTimer -= dt;
+    if (this.nextChurchBellTimer <= 0) {
+      this.nextChurchBellTimer = randRange(30, 46);
+      const pattern =
+        CHURCH_PEAL_PATTERNS[
+          this.churchBellPatternIndex % CHURCH_PEAL_PATTERNS.length
+        ];
+      this.churchBellPatternIndex =
+        (this.churchBellPatternIndex + 1) % CHURCH_PEAL_PATTERNS.length;
+
+      const bellGainScale = this.weather === 'blizzard' ? 0.48 : 0.85;
+      const bellOut = ctx.createGain();
+      bellOut.gain.value = 0.085 * bellGainScale;
+      bellOut.connect(this.ambienceBus);
+      if (this.reverbSend) {
+        bellOut.connect(this.reverbSend);
+      }
+
+      const endCleanupSec = pattern.length * 0.82 + 3.6;
+      for (let i = 0; i < pattern.length; i++) {
+        this.scheduleTubularChime(
+          ctx,
+          bellOut,
+          midiToFreq(pattern[i]),
+          now + i * 0.82,
+          i === pattern.length - 1 ? 3.5 : 2.2,
+          0.42,
+        );
+      }
+      window.setTimeout(() => {
+        this.safeDisconnect(bellOut);
+      }, Math.ceil(endCleanupSec * 1000) + 200);
+    }
+
+    // 2. Subtle spatialized winter sleigh bells drifting on the snowy breeze
+    this.nextSleighBreezeTimer -= dt;
+    if (this.nextSleighBreezeTimer <= 0) {
+      this.nextSleighBreezeTimer = randRange(16, 26);
+      if (this.weather !== 'blizzard' && this.whiteNoiseBuffer) {
+        const pan = ctx.createStereoPanner();
+        pan.pan.value = randRange(-0.72, 0.72);
+        const gain = ctx.createGain();
+        gain.gain.value = 0.24;
+        gain.connect(pan);
+        pan.connect(this.ambienceBus);
+        if (this.reverbSend) {
+          pan.connect(this.reverbSend);
+        }
+
+        // Triple passing sleigh-bell shimmer ("jing-jing-jingle!")
+        this.scheduleMusicSleighBell(ctx, gain, now + 0.0, 0.36);
+        this.scheduleMusicSleighBell(ctx, gain, now + 0.22, 0.48);
+        this.scheduleMusicSleighBell(ctx, gain, now + 0.44, 0.32);
+
+        window.setTimeout(() => {
+          this.safeDisconnect(gain);
+          this.safeDisconnect(pan);
+        }, 900);
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
