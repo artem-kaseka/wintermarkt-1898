@@ -234,6 +234,46 @@ const APERTURE_DOF_SETTINGS: Record<
   11: { focalLength: 36.0, bokehScale: 0.25 },
 };
 
+function computeDofParamsForAperture(fStop: number): {
+  focalLength: number;
+  bokehScale: number;
+  snappedStop: ApertureFStop;
+} {
+  const clamped = THREE.MathUtils.clamp(fStop, 1.4, 11);
+  let snappedStop: ApertureFStop = APERTURES[0];
+  let minStopDiff = Math.abs(Math.log2(clamped) - Math.log2(APERTURES[0]));
+  for (let i = 1; i < APERTURES.length; i++) {
+    const diff = Math.abs(Math.log2(clamped) - Math.log2(APERTURES[i]));
+    if (diff < minStopDiff) {
+      minStopDiff = diff;
+      snappedStop = APERTURES[i];
+    }
+  }
+
+  for (let i = 0; i < APERTURES.length - 1; i++) {
+    const lo = APERTURES[i];
+    const hi = APERTURES[i + 1];
+    if (clamped >= lo && clamped <= hi) {
+      const t =
+        (Math.log2(clamped) - Math.log2(lo)) / (Math.log2(hi) - Math.log2(lo));
+      const loCfg = APERTURE_DOF_SETTINGS[lo];
+      const hiCfg = APERTURE_DOF_SETTINGS[hi];
+      return {
+        focalLength: THREE.MathUtils.lerp(loCfg.focalLength, hiCfg.focalLength, t),
+        bokehScale: THREE.MathUtils.lerp(loCfg.bokehScale, hiCfg.bokehScale, t),
+        snappedStop,
+      };
+    }
+  }
+
+  const fallback = APERTURE_DOF_SETTINGS[snappedStop];
+  return {
+    focalLength: fallback.focalLength,
+    bokehScale: fallback.bokehScale,
+    snappedStop,
+  };
+}
+
 interface QualityPresetConfig {
   id: QualityPreset;
   label: string;
@@ -447,6 +487,15 @@ export class WintermarktApp {
   private drsCooldownRemaining = 2.0;
   private appliedPixelRatio = 1.0;
   private moonShadowFrameCounter = 0;
+
+  // Deterministic 60 FPS Cinema Capture API state
+  private cinemaCaptureMode = false;
+  private savedDrsScale = 1.0;
+  private cinemaDofEnabled = false;
+  private cinemaDofAperture = 2.8;
+  private cinemaDofFocalLength = APERTURE_DOF_SETTINGS[2.8].focalLength;
+  private cinemaDofBokehScale = APERTURE_DOF_SETTINGS[2.8].bokehScale;
+  private cinemaCameraCutPending = false;
 
   // Post-processing state & TSL uniforms
   private renderPipeline: THREE.RenderPipeline | null = null;
@@ -759,6 +808,10 @@ export class WintermarktApp {
     // Mark loading finished so "Click to Enter Market" activates smoothly
     this.hud.setLoading(null);
 
+    // Expose initialized app handle for deterministic 60 FPS cinema capture & diagnostics
+    (window as unknown as { __wintermarkt?: WintermarktApp }).__wintermarkt =
+      this;
+
     // Start live animation loop immediately behind the frosted welcome card
     this.lastTimeMs = performance.now();
     this.rafId = window.requestAnimationFrame(this.animate);
@@ -768,7 +821,12 @@ export class WintermarktApp {
     if (this.disposed) return;
     this.disposed = true;
 
-    if (this.rafId !== null) {
+    const win = window as unknown as { __wintermarkt?: WintermarktApp };
+    if (win.__wintermarkt === this) {
+      delete win.__wintermarkt;
+    }
+
+    if (this.rafId !== null && this.rafId !== 0) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
@@ -2392,8 +2450,16 @@ export class WintermarktApp {
   private computeEffectivePixelRatio(): number {
     const cfg = QUALITY_PRESETS[this.qualityPreset];
     const baseDpr = Math.min(window.devicePixelRatio || 1, cfg.maxDpr);
-    const scale = cfg.drsEnabled ? this.drsScale : 1.0;
+    const scale = this.cinemaCaptureMode
+      ? 1.0
+      : cfg.drsEnabled
+        ? this.drsScale
+        : 1.0;
     return Math.max(0.5, Math.round(baseDpr * scale * 100) / 100);
+  }
+
+  private applyRendererScale(forceResize = false): void {
+    this.applyEffectivePixelRatio(forceResize);
   }
 
   private applyEffectivePixelRatio(forceResize = false): void {
@@ -2420,7 +2486,8 @@ export class WintermarktApp {
       ) {
         this.moonLight.shadow.mapSize.set(cfg.moonShadowSize, cfg.moonShadowSize);
       }
-      this.moonLight.shadow.autoUpdate = cfg.moonShadowUpdateInterval <= 1;
+      this.moonLight.shadow.autoUpdate =
+        this.cinemaCaptureMode || cfg.moonShadowUpdateInterval <= 1;
       this.moonLight.shadow.needsUpdate = true;
       this.moonShadowFrameCounter = 0;
     }
@@ -2500,6 +2567,7 @@ export class WintermarktApp {
   }
 
   private updateAdaptiveDRS(rawDt: number, dt: number): void {
+    if (this.cinemaCaptureMode) return;
     const cfg = QUALITY_PRESETS[this.qualityPreset];
     if (!cfg.drsEnabled) return;
     if (typeof document !== 'undefined' && document.hidden) return;
@@ -2547,8 +2615,12 @@ export class WintermarktApp {
   // ---------------------------------------------------------------------------
 
   private wantsDofPass(): boolean {
+    if (!this.dofSupported) return false;
+    if (this.cinemaDofEnabled && this.cinemaDofAperture < 11) {
+      return true;
+    }
     const photo = this.hudState.photoMode;
-    return this.dofSupported && photo.enabled && photo.aperture < 11;
+    return photo.enabled && photo.aperture < 11;
   }
 
   private buildPostProcessingPipeline(
@@ -2775,16 +2847,21 @@ export class WintermarktApp {
   }
 
   private renderFrame(): void {
-    // Trigger moonlight shadow map update on configured frame cadence (every 2nd / 4th frame)
-    const moonInterval = QUALITY_PRESETS[this.qualityPreset].moonShadowUpdateInterval;
-    if (moonInterval > 1 && this.moonLight) {
-      if (
-        this.moonShadowFrameCounter > 0 &&
-        this.moonShadowFrameCounter % moonInterval === 0
-      ) {
-        this.moonLight.shadow.needsUpdate = true;
+    if (this.cinemaCaptureMode && this.moonLight) {
+      // Force moon shadow updates every frame in cinema mode for silky smooth 60 FPS shadows
+      this.moonLight.shadow.needsUpdate = true;
+    } else {
+      // Trigger moonlight shadow map update on configured frame cadence (every 2nd / 4th frame)
+      const moonInterval = QUALITY_PRESETS[this.qualityPreset].moonShadowUpdateInterval;
+      if (moonInterval > 1 && this.moonLight) {
+        if (
+          this.moonShadowFrameCounter > 0 &&
+          this.moonShadowFrameCounter % moonInterval === 0
+        ) {
+          this.moonLight.shadow.needsUpdate = true;
+        }
+        this.moonShadowFrameCounter += 1;
       }
-      this.moonShadowFrameCounter += 1;
     }
 
     if (!this.renderPipeline) {
@@ -2820,44 +2897,329 @@ export class WintermarktApp {
   }
 
   // ---------------------------------------------------------------------------
-  // Main Frame Loop
+  // Deterministic 60 FPS Cinema Capture API
   // ---------------------------------------------------------------------------
 
-  private readonly animate = (nowMs: number): void => {
+  public setCinemaCaptureMode(enabled: boolean): void {
     if (this.disposed) return;
-    this.rafId = window.requestAnimationFrame(this.animate);
 
-    const rawDt = (nowMs - this.lastTimeMs) * 0.001;
-    this.lastTimeMs = nowMs;
-    const dt = Math.min(Math.max(rawDt, 0.0001), 0.1);
-    this.elapsedSeconds += dt;
+    if (enabled) {
+      if (this.rafId !== null && this.rafId !== 0) {
+        window.cancelAnimationFrame(this.rafId);
+      }
+      this.rafId = 0;
+
+      if (!this.cinemaCaptureMode) {
+        this.savedDrsScale = this.drsScale;
+      }
+
+      this.cinemaCaptureMode = true;
+      this.drsScale = 1.0;
+      this.hudState.renderScale = 1.0;
+      this.applyRendererScale(true);
+      this.controller.setCinemaMode(true);
+
+      if (this.moonLight) {
+        this.moonLight.shadow.autoUpdate = true;
+        this.moonLight.shadow.needsUpdate = true;
+      }
+      return;
+    }
+
+    if (!this.cinemaCaptureMode) return;
+
+    if (this.cinemaDofEnabled) {
+      this.setCinemaDof(false);
+    }
+
+    this.cinemaCaptureMode = false;
+    this.drsScale = this.savedDrsScale;
+    this.hudState.renderScale = this.drsScale;
+    this.applyRendererScale(true);
+    this.controller.setCinemaMode(false);
+
+    if (this.moonLight) {
+      const cfg = QUALITY_PRESETS[this.qualityPreset];
+      this.moonLight.shadow.autoUpdate = cfg.moonShadowUpdateInterval <= 1;
+      this.moonLight.shadow.needsUpdate = true;
+    }
+
+    this.lastTimeMs = performance.now();
+    if (this.rafId === null || this.rafId === 0) {
+      this.rafId = window.requestAnimationFrame(this.animate);
+    }
+  }
+
+  public async stepCinemaFrame(dt = 1 / 60): Promise<void> {
+    if (this.disposed) return;
+    await new Promise<void>((resolve, reject) => {
+      window.requestAnimationFrame(() => {
+        if (this.disposed) {
+          resolve();
+          return;
+        }
+        try {
+          this.tickSimulation(dt);
+          this.renderFrame();
+          resolve();
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+    await this.waitForGpuQueue();
+  }
+
+  public async captureCinemaFrameJpeg(quality = 0.94): Promise<Blob> {
+    if (this.disposed) {
+      throw new Error('[Wintermarkt] Cannot capture cinema frame after dispose().');
+    }
+    return new Promise<Blob>((resolve, reject) => {
+      window.requestAnimationFrame(() => {
+        if (this.disposed) {
+          reject(new Error('[Wintermarkt] App disposed during cinema frame capture.'));
+          return;
+        }
+        try {
+          // Re-render current deterministic state and immediately invoke canvas.toBlob()
+          // in the SAME rAF turn before WebGPU's swapchain texture is presented/cleared.
+          this.renderFrame();
+          this.encodeCanvasToJpeg(quality).then(resolve, reject);
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+  }
+
+  public async stepAndCaptureCinemaFrame(
+    dt = 1 / 60,
+    quality = 0.94,
+  ): Promise<Blob> {
+    if (this.disposed) {
+      throw new Error('[Wintermarkt] Cannot capture cinema frame after dispose().');
+    }
+    return new Promise<Blob>((resolve, reject) => {
+      window.requestAnimationFrame(() => {
+        if (this.disposed) {
+          reject(new Error('[Wintermarkt] App disposed during cinema frame capture.'));
+          return;
+        }
+        try {
+          this.tickSimulation(dt);
+          this.renderFrame();
+          // Capture synchronously before returning from this rAF callback so the
+          // WebGPU swapchain texture is guaranteed populated and non-blank.
+          this.encodeCanvasToJpeg(quality).then(resolve, reject);
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+  }
+
+  public setCinemaHudVisible(visible: boolean): void {
+    if (visible) {
+      this.hudRoot.style.visibility = '';
+      this.hudRoot.style.opacity = '';
+      this.hudRoot.style.pointerEvents = '';
+    } else {
+      this.hudRoot.style.visibility = 'hidden';
+      this.hudRoot.style.opacity = '0';
+      this.hudRoot.style.pointerEvents = 'none';
+    }
+  }
+
+  public setCinemaCamera(
+    pos: [number, number, number],
+    lookAt: [number, number, number],
+    fovDeg?: number,
+  ): void {
+    if (this.disposed) return;
+
+    const dx = pos[0] - this.camera.position.x;
+    const dy = pos[1] - this.camera.position.y;
+    const dz = pos[2] - this.camera.position.z;
+    if (dx * dx + dy * dy + dz * dz > 25.0) {
+      // Camera cut (> 5m jump): snap pooled plaza lights immediately on next simulation step
+      this.cinemaCameraCutPending = true;
+      this.lightPoolSortDirty = true;
+    }
+
+    this.controller.setCinemaCameraPose(pos, lookAt, fovDeg);
+
+    if (this.cinemaDofEnabled && this.cinemaDofAperture < 11) {
+      const focusDist = this.controller.getFocusDistance();
+      this.targetFocusDistance = focusDist;
+      this.curFocusDistance = focusDist;
+      this.uDofFocusDistance.value = focusDist;
+    }
+  }
+
+  public setCinemaDof(
+    enabled: boolean,
+    aperture?: number,
+    focusDistance?: number,
+  ): void {
+    if (this.disposed) return;
+
+    this.cinemaDofEnabled = enabled;
+    this.controller.enableDof(enabled);
+
+    if (aperture !== undefined && Number.isFinite(aperture)) {
+      const clampedAperture = THREE.MathUtils.clamp(aperture, 1.0, 22.0);
+      this.cinemaDofAperture = clampedAperture;
+      const params = computeDofParamsForAperture(clampedAperture);
+      this.cinemaDofFocalLength = params.focalLength;
+      this.cinemaDofBokehScale = params.bokehScale;
+      this.controller.setAperture(params.snappedStop);
+    }
+
+    if (focusDistance !== undefined && Number.isFinite(focusDistance)) {
+      const clampedDist = Math.max(0.5, focusDistance);
+      this.controller.setFocusDistance(clampedDist);
+      this.targetFocusDistance = clampedDist;
+      this.curFocusDistance = clampedDist;
+      this.uDofFocusDistance.value = clampedDist;
+    } else if (enabled) {
+      const dist = this.controller.getFocusDistance();
+      this.targetFocusDistance = dist;
+      this.curFocusDistance = dist;
+      this.uDofFocusDistance.value = dist;
+    }
+
+    const needDof = this.wantsDofPass();
+    if (needDof && this.cinemaDofEnabled) {
+      this.curDofFocalLength = this.cinemaDofFocalLength;
+      this.curDofBokehScale = this.cinemaDofBokehScale;
+      this.curDofBlend = 1.0;
+      this.uDofFocalLength.value = this.curDofFocalLength;
+      this.uDofBokehScale.value = this.curDofBokehScale;
+      this.uDofBlend.value = 1.0;
+    } else if (!needDof) {
+      this.curDofBlend = 0.0;
+      this.curDofBokehScale = 0.0;
+      this.uDofBlend.value = 0.0;
+      this.uDofBokehScale.value = 0.0;
+    }
+
+    if (needDof !== this.pipelineWithDof && this.pipelineFallbackTier !== 'direct') {
+      this.buildPostProcessingPipeline('standard');
+    }
+  }
+
+  public setCinemaMood(mood: 'twilight' | 'night' | 'blizzard'): void {
+    if (this.disposed) return;
+
+    const mappedMood: TimeMood =
+      mood === 'twilight'
+        ? 'blue-hour'
+        : mood === 'night'
+          ? 'deep-night'
+          : 'blizzard';
+
+    this.mood = mappedMood;
+    this.hudState.mood = mappedMood;
+    this.hudDirty = true;
+
+    if (mappedMood === 'blizzard' && this.weather !== 'blizzard') {
+      this.weather = 'blizzard';
+      this.hudState.weather = this.weather;
+      this.soundscape?.setWeather(this.weather);
+    } else if (mappedMood !== 'blizzard' && this.weather === 'blizzard') {
+      this.weather = 'snowfall';
+      this.hudState.weather = this.weather;
+      this.soundscape?.setWeather(this.weather);
+    }
+  }
+
+  public cycleCinemaTreePattern(): void {
+    if (this.disposed) return;
+
+    this.treeModeIndex = (this.treeModeIndex + 1) % TREE_MODES.length;
+    const nextTreeMode = TREE_MODES[this.treeModeIndex];
+    this.hudState.treeMode = nextTreeMode.id;
+    this.hudDirty = true;
+  }
+
+  public getLivingMarket(): LivingMarketSystem {
+    return this.livingMarket;
+  }
+
+  public getTrain(): SteamTrainController {
+    return this.train;
+  }
+
+  public getController(): FirstPersonController {
+    return this.controller;
+  }
+
+  private encodeCanvasToJpeg(quality: number): Promise<Blob> {
+    return new Promise<Blob>((resolve, reject) => {
+      this.canvas.toBlob(
+        (blob) => {
+          if (blob) {
+            resolve(blob);
+          } else {
+            reject(
+              new Error(
+                '[Wintermarkt] canvas.toBlob("image/jpeg") returned null.',
+              ),
+            );
+          }
+        },
+        'image/jpeg',
+        quality,
+      );
+    });
+  }
+
+  private async waitForGpuQueue(): Promise<void> {
+    const backend = this.renderer?.backend as
+      | { device?: { queue?: { onSubmittedWorkDone?: () => Promise<void> } } }
+      | undefined;
+    const onSubmittedWorkDone = backend?.device?.queue?.onSubmittedWorkDone;
+    if (typeof onSubmittedWorkDone === 'function') {
+      await onSubmittedWorkDone.call(backend!.device!.queue);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Main Frame Loop & Shared Deterministic Simulation Tick
+  // ---------------------------------------------------------------------------
+
+  private tickSimulation(dt: number): TrainFrameEvent {
+    const clampedDt = Math.min(Math.max(dt, 0.0001), 0.1);
+    this.elapsedSeconds += clampedDt;
 
     // 1. Advance Winterbahn 1898 steam locomotive kinematics & audio
-    const trainEvent = this.train.update(dt);
-    this.soundscape.updateTrainAudio(trainEvent, dt);
+    const trainEvent = this.train.update(clampedDt);
+    this.soundscape.updateTrainAudio(trainEvent, clampedDt);
     this.handleTrainStateTransitions(trainEvent);
 
     // 2. Advance player walking / train riding / photo drone controller & audio listener
-    this.controller.update(dt, trainEvent);
-    this.soundscape.updateListener(this.camera, dt);
+    this.controller.update(clampedDt, trainEvent);
+    this.soundscape.updateListener(this.camera, clampedDt);
 
     // 3. Smoothly interpolate mood, weather, lighting & shader uniforms
-    this.updateAtmosphereAndUniforms(dt);
+    this.updateAtmosphereAndUniforms(clampedDt);
 
     // 4. Update camera world matrix once before light pooling, starfield & rendering
     this.camera.updateMatrixWorld();
 
     // 5. Sync moving locomotive lights, volumetric headlamp cone, and unified virtual light pool
-    this.syncLocomotiveLightsAndUniforms(dt, this.elapsedSeconds);
-    this.updateLocalLights(dt, this.elapsedSeconds);
+    const forceLightsImmediate = this.cinemaCameraCutPending;
+    this.cinemaCameraCutPending = false;
+    this.syncLocomotiveLightsAndUniforms(clampedDt, this.elapsedSeconds);
+    this.updateLocalLights(clampedDt, this.elapsedSeconds, forceLightsImmediate);
 
     // 6. Animate continuous festive props (Stall 3 wooden carousel & Bethlehem star shimmer)
-    this.updateFestiveAnimations(dt, this.elapsedSeconds);
+    this.updateFestiveAnimations(clampedDt, this.elapsedSeconds);
 
     // 6b. Update strolling visitors, shopkeepers, carolers, Santa Claus, snowmen & breath wisps
     this.controller.getPosition(this.tmpPlayerPos);
     this.livingMarket.update({
-      dt,
+      dt: clampedDt,
       elapsed: this.elapsedSeconds,
       camera: this.camera,
       playerPosition: this.tmpPlayerPos,
@@ -2870,7 +3232,7 @@ export class WintermarktApp {
     this.train.getFireboxWorldPosition(this.tmpFireboxPos);
 
     this.particles.update({
-      dt,
+      dt: clampedDt,
       elapsed: this.elapsedSeconds,
       camera: this.camera,
       weather: this.weather,
@@ -2881,7 +3243,7 @@ export class WintermarktApp {
       fireboxPos: this.tmpFireboxPos,
     });
 
-    // 8. Update starfield billboard camera basis & Photo Mode autofocus DoF (only when active!)
+    // 8. Update starfield billboard camera basis & Photo Mode / Cinema DoF
     this.camera.matrixWorld.extractBasis(
       this.tmpCamRight,
       this.tmpCamUp,
@@ -2889,13 +3251,28 @@ export class WintermarktApp {
     );
     this.uStarCamRight.value.copy(this.tmpCamRight).normalize();
     this.uStarCamUp.value.copy(this.tmpCamUp).normalize();
-    this.updatePhotoModePostProcessing(dt);
+    this.updatePhotoModePostProcessing(clampedDt);
+
+    return trainEvent;
+  }
+
+  private readonly animate = (nowMs: number): void => {
+    if (this.disposed || this.cinemaCaptureMode) return;
+    this.rafId = window.requestAnimationFrame(this.animate);
+
+    const rawDt = (nowMs - this.lastTimeMs) * 0.001;
+    this.lastTimeMs = nowMs;
+    const dt = Math.min(Math.max(rawDt, 0.0001), 0.1);
+
+    const trainEvent = this.tickSimulation(dt);
 
     // 9. Render through TSL RenderPipeline (or graceful fallback)
     this.renderFrame();
 
     // 10. Update adaptive DRS, smoothed FPS & throttled HUD telemetry
-    this.updateAdaptiveDRS(rawDt, dt);
+    if (!this.cinemaCaptureMode) {
+      this.updateAdaptiveDRS(rawDt, dt);
+    }
     this.updateFpsAndHUD(rawDt, dt, trainEvent);
   };
 
@@ -3398,8 +3775,24 @@ export class WintermarktApp {
       this.uPhotoModeAmount.value = this.curPhotoModeAmount;
     }
 
+    if (this.cinemaDofEnabled) {
+      if (this.cinemaDofAperture < 11) {
+        const focusDist = this.controller.getFocusDistance();
+        this.targetFocusDistance = focusDist;
+        this.curFocusDistance = focusDist;
+        this.uDofFocusDistance.value = focusDist;
+        this.curDofFocalLength = this.cinemaDofFocalLength;
+        this.uDofFocalLength.value = this.cinemaDofFocalLength;
+        this.curDofBokehScale = this.cinemaDofBokehScale;
+        this.uDofBokehScale.value = this.cinemaDofBokehScale;
+        this.curDofBlend = 1.0;
+        this.uDofBlend.value = 1.0;
+      }
+      return;
+    }
+
     // NEVER raycast or evaluate DoF uniforms outside Photo Mode or at f/11!
-    if (!photo.enabled || photo.aperture >= 11) {
+    if (this.cinemaCaptureMode || !photo.enabled || photo.aperture >= 11) {
       return;
     }
 
@@ -3615,12 +4008,16 @@ export class WintermarktApp {
       this.autofocusFrameCounter = 0;
       if (!this.pipelineWithDof && this.pipelineFallbackTier !== 'direct') {
         const dofPreset = APERTURE_DOF_SETTINGS[photoState.aperture];
-        this.curDofFocalLength = dofPreset.focalLength;
-        this.uDofFocalLength.value = dofPreset.focalLength;
-        this.curDofBokehScale = dofPreset.bokehScale * 0.25;
+        this.curDofFocalLength = this.cinemaDofEnabled
+          ? this.cinemaDofFocalLength
+          : dofPreset.focalLength;
+        this.uDofFocalLength.value = this.curDofFocalLength;
+        this.curDofBokehScale = this.cinemaDofEnabled
+          ? this.cinemaDofBokehScale
+          : dofPreset.bokehScale * 0.25;
         this.uDofBokehScale.value = this.curDofBokehScale;
-        this.curDofBlend = 0.0;
-        this.uDofBlend.value = 0.0;
+        this.curDofBlend = this.cinemaDofEnabled ? 1.0 : 0.0;
+        this.uDofBlend.value = this.curDofBlend;
         this.buildPostProcessingPipeline('standard');
       }
     } else {
@@ -4010,7 +4407,7 @@ export class WintermarktApp {
   };
 
   private readonly handleCanvasDoubleClick = (): void => {
-    if (this.disposed || !this.welcomeDismissed) return;
+    if (this.disposed || !this.welcomeDismissed || this.cinemaCaptureMode) return;
     this.ensureAudioUnlocked();
     if (!this.controller.isLocked()) {
       this.controller.lock();

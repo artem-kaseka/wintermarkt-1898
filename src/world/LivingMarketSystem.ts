@@ -129,6 +129,7 @@ interface SharedGeometries {
   dressCloak: THREE.BufferGeometry;
   childCoat: THREE.BufferGeometry;
   santaCoat: THREE.BufferGeometry;
+  santaPlacket: THREE.BufferGeometry;
   santaHatTube: THREE.BufferGeometry;
   sleeveUpper: THREE.BufferGeometry;
   sleeveForearm: THREE.BufferGeometry;
@@ -267,6 +268,56 @@ function createSharedGeometries(): SharedGeometries {
     ],
     16,
   );
+
+  // Continuous contoured snow-white fur placket running seamlessly from neck collar (y=0.565)
+  // down to bottom fur hem (y=-0.470), tucking cleanly behind the leather belt (y=0.17..0.27, z=0.341)
+  const placketStations: Array<[number, number, number, number]> = [
+    [-0.470, 0.382, 0.335, 0.056],
+    [-0.360, 0.362, 0.318, 0.053],
+    [-0.220, 0.348, 0.308, 0.051],
+    [-0.080, 0.342, 0.304, 0.051],
+    [0.065, 0.358, 0.320, 0.052],
+    [0.155, 0.335, 0.302, 0.049],
+    [0.220, 0.328, 0.296, 0.048],
+    [0.285, 0.333, 0.300, 0.049],
+    [0.400, 0.336, 0.302, 0.050],
+    [0.505, 0.320, 0.286, 0.048],
+    [0.565, 0.268, 0.232, 0.044],
+  ];
+  const placketCols = 6;
+  const placketPos: number[] = [];
+  const placketUvs: number[] = [];
+  const placketIdx: number[] = [];
+  for (let i = 0; i < placketStations.length; i++) {
+    const [sy, zFront, zBack, halfW] = placketStations[i];
+    const vCoord = (i / (placketStations.length - 1)) * 4.0;
+    for (let j = 0; j <= placketCols; j++) {
+      const uCoord = j / placketCols;
+      const ang = (uCoord - 0.5) * Math.PI;
+      const px = Math.sin(ang) * halfW;
+      const bulge = Math.max(0, Math.cos(ang));
+      const pz = zBack + (zFront - zBack) * Math.pow(bulge, 0.72);
+      placketPos.push(px, sy, pz);
+      placketUvs.push(uCoord, vCoord);
+    }
+  }
+  const placketStride = placketCols + 1;
+  for (let i = 0; i < placketStations.length - 1; i++) {
+    for (let j = 0; j < placketCols; j++) {
+      const a = i * placketStride + j;
+      const b = a + 1;
+      const c = (i + 1) * placketStride + j;
+      const d = c + 1;
+      // (+X) x (+Y) = +Z outward front-facing CCW normals
+      placketIdx.push(a, b, c, b, d, c);
+    }
+  }
+  const santaPlacketRaw = new THREE.BufferGeometry();
+  santaPlacketRaw.setAttribute('position', new THREE.Float32BufferAttribute(placketPos, 3));
+  santaPlacketRaw.setAttribute('uv', new THREE.Float32BufferAttribute(placketUvs, 2));
+  santaPlacketRaw.setIndex(placketIdx);
+  santaPlacketRaw.computeVertexNormals();
+  const santaPlacket = toNonIndexedClean(santaPlacketRaw);
 
   // Smooth organically curving drooping Santa hat crown + draped tail
   const hatCurve = new THREE.CatmullRomCurve3([
@@ -441,6 +492,7 @@ function createSharedGeometries(): SharedGeometries {
     dressCloak,
     childCoat,
     santaCoat,
+    santaPlacket,
     santaHatTube,
     sleeveUpper,
     sleeveForearm,
@@ -471,6 +523,7 @@ function createSharedGeometries(): SharedGeometries {
     dressCloak,
     childCoat,
     santaCoat,
+    santaPlacket,
     santaHatTube,
     sleeveUpper,
     sleeveForearm,
@@ -1121,8 +1174,10 @@ interface PersonRig {
   propPivot: THREE.Group | null;
   legL: THREE.Group | null;
   kneeL: THREE.Group | null;
+  ankleL: THREE.Group | null;
   legR: THREE.Group | null;
   kneeR: THREE.Group | null;
+  ankleR: THREE.Group | null;
   mouthLocalY: number;
   mouthLocalZ: number;
   scale: number;
@@ -1133,6 +1188,16 @@ interface PersonRig {
   baseArmRX: number;
   baseArmRZ: number;
   baseElbowRX: number;
+  // Damped spring-pendulum lantern physics state (zero per-frame heap allocations)
+  lanternPitch: number;
+  lanternPitchVel: number;
+  lanternRoll: number;
+  lanternRollVel: number;
+  prevDrivePitch: number;
+  prevDriveRoll: number;
+  prevHandX: number;
+  prevHandZ: number;
+  lanternInit: boolean;
 }
 
 interface SantaActor {
@@ -1150,6 +1215,9 @@ interface SantaActor {
   baseYaw: number;
   headYaw: number;
   headPitch: number;
+  gazeYaw: number;
+  gazePitch: number;
+  gazeHoldTimer: number;
   laughTimer: number;
   breathTimer: number;
   blinkTimer: number;
@@ -1181,6 +1249,10 @@ interface ShopkeeperActor {
   baseYaw: number;
   phase: number;
   headYaw: number;
+  headPitch: number;
+  gazeYaw: number;
+  gazePitch: number;
+  gazeHoldTimer: number;
   breathTimer: number;
   blinkTimer: number;
   role: 'gluhwein' | 'ornaments' | 'toys' | 'bakery' | 'lanterns' | 'station';
@@ -1191,6 +1263,11 @@ interface CarolerActor {
   position: THREE.Vector3;
   baseYaw: number;
   phase: number;
+  headYaw: number;
+  headPitch: number;
+  gazeYaw: number;
+  gazePitch: number;
+  gazeHoldTimer: number;
   breathTimer: number;
   blinkTimer: number;
   isLanternHolder: boolean;
@@ -1202,6 +1279,11 @@ interface PassengerActor {
   baseYaw: number;
   chatTargetYaw: number;
   phase: number;
+  headYaw: number;
+  headPitch: number;
+  gazeYaw: number;
+  gazePitch: number;
+  gazeHoldTimer: number;
   breathTimer: number;
   blinkTimer: number;
 }
@@ -1244,6 +1326,11 @@ interface StrollingVisitor {
   currentYaw: number;
   headYaw: number;
   headPitch: number;
+  gazeYaw: number;
+  gazePitch: number;
+  gazeHoldTimer: number;
+  prevX: number;
+  prevZ: number;
   worldX: number;
   worldY: number;
   worldZ: number;
@@ -1398,6 +1485,11 @@ export class LivingMarketSystem {
   private engineerRig!: PersonRig;
   private engineerBaseY = 1.02;
   private engineerBlinkTimer = 2.1;
+  private engineerHeadYaw = 0.08;
+  private engineerHeadPitch = 0;
+  private engineerGazeYaw = 0.08;
+  private engineerGazePitch = 0;
+  private engineerGazeHoldTimer = 2.4;
   private readonly loops: PreSampledLoop[] = [];
   private readonly visitors: StrollingVisitor[] = [];
 
@@ -1487,17 +1579,18 @@ export class LivingMarketSystem {
     if (!this.disposed) {
       // Festive radiant burst of golden holiday magic sparkles around Santa & gift sack
       this.spawnHolidaySparkleBurst(px, py, pz, 26, 0.42, 1.55);
-      // Warm jolly Ho-Ho-Ho frosty breath puffs
-      const fx = Math.sin(this.santa.baseYaw);
-      const fz = Math.cos(this.santa.baseYaw);
+      // Warm jolly Ho-Ho-Ho frosty breath puffs well clear of Santa's face & spectacles
+      const lookYaw = this.santa.baseYaw + this.santa.headYaw;
+      const fx = Math.sin(lookYaw);
+      const fz = Math.cos(lookYaw);
       for (let i = 0; i < 3; i++) {
         this.spawnBreathWisp(
-          px + fx * 0.24,
-          this.santa.position.y + 1.52,
-          pz + fz * 0.24,
-          fx * (0.28 + i * 0.08),
-          fz * (0.28 + i * 0.08),
-          0.34,
+          px + fx * 0.29,
+          this.santa.position.y + 1.56,
+          pz + fz * 0.29,
+          fx * (0.30 + i * 0.07),
+          fz * (0.30 + i * 0.07),
+          0.21,
         );
       }
     }
@@ -1735,8 +1828,9 @@ export class LivingMarketSystem {
       const mBoots = this.createTrackedMesh(bootLeatherB, this.mats.darkLeather, 'Santa_Boots', false, false, true);
       const mBootFur = this.createTrackedMesh(bootFurB, this.mats.fauxFur, 'Santa_BootCuffs', false, false, true);
       const mTrousers = this.createTrackedMesh(trouserVelvetB, this.mats.santaVelvet, 'Santa_Trousers', false, false, true);
-      if (mBoots) pelvisPivot.add(mBoots);
-      if (mBootFur) pelvisPivot.add(mBootFur);
+      // Boots stay firmly planted on cobblestones while pelvisPivot handles weight-shift & laugh bounce!
+      if (mBoots) root.add(mBoots);
+      if (mBootFur) root.add(mBootFur);
       if (mTrousers) pelvisPivot.add(mTrousers);
     }
 
@@ -1754,15 +1848,13 @@ export class LivingMarketSystem {
     // Sculpted plush crimson velvet Santa robe (LatheGeometry with jolly belly & tailored waist recess)
     velvetB.add(this.geos.santaCoat, 0, -0.50, 0, 1.04, 1.02, 1.08);
     // Soft tailored winter shoulder yoke + rounded deltoid shoulder pads blending seamlessly into sleeves
-    velvetB.add(this.geos.taperCoat, 0, 0.54, 0, 0.295, 0.14, 0.255);
+    velvetB.add(this.geos.taperCoat, 0, 0.54, 0, 0.285, 0.13, 0.250);
     velvetB.add(this.geos.sphere12, -0.235, 0.545, 0.008, 0.095, 0.085, 0.092);
     velvetB.add(this.geos.sphere12, 0.235, 0.545, 0.008, 0.095, 0.085, 0.092);
 
-    // Plush snowy faux-fur bottom hem, recessed split front placket (cleanly behind belt!), & snug neck collar
+    // Plush snowy faux-fur bottom hem, continuous contoured vertical fur placket (tucked cleanly under belt!), & neck collar
     furB.add(this.geos.torusThick, 0, -0.485, 0, 0.352, 0.364, 0.16, Math.PI * 0.5, 0, 0);
-    // Split fur placket hugs lower & upper coat cleanly with zero clash against belt buckle
-    furB.add(this.geos.capsule8, 0, -0.22, 0.328, 0.062, 0.18, 0.030, -0.08, 0, 0);
-    furB.add(this.geos.capsule8, 0, 0.405, 0.302, 0.058, 0.13, 0.028, 0.14, 0, 0);
+    furB.add(this.geos.santaPlacket, 0, 0, 0, 1, 1, 1);
     // Snug plush winter fur collar framing Santa's cascading beard
     furB.add(this.geos.torusThick, 0, 0.615, 0.012, 0.185, 0.178, 0.14, Math.PI * 0.5, 0, 0);
 
@@ -2040,6 +2132,9 @@ export class LivingMarketSystem {
       baseYaw,
       headYaw: 0,
       headPitch: 0,
+      gazeYaw: 0,
+      gazePitch: 0,
+      gazeHoldTimer: 2.2,
       laughTimer: 0,
       breathTimer: 0.9,
       blinkTimer: 1.7,
@@ -2815,15 +2910,19 @@ export class LivingMarketSystem {
     pelvisPivot.name = `${opts.name}_Pelvis`;
     root.add(pelvisPivot);
 
-    // --- 2-Segment Articulated Legs (Hip -> Knee -> Boot) for Strolling Visitors ---
-    // --- Or Ground-Planted Legs on Pelvis for Standing Characters (saves draw calls!) ---
+    // --- 3-Segment Articulated Legs (Hip -> Knee -> Ankle Boot) for Strolling Visitors ---
+    // --- Or Ground-Planted Legs on Root for Standing Characters (boots stay glued during bows!) ---
     let legL: THREE.Group | null = null;
     let kneeL: THREE.Group | null = null;
+    let ankleL: THREE.Group | null = null;
     let legR: THREE.Group | null = null;
     let kneeR: THREE.Group | null = null;
+    let ankleR: THREE.Group | null = null;
 
     if (opts.articulateLegs) {
-      const buildArticulatedLeg = (side: 1 | -1): { hip: THREE.Group; knee: THREE.Group } => {
+      const buildArticulatedLeg = (
+        side: 1 | -1,
+      ): { hip: THREE.Group; knee: THREE.Group; ankle: THREE.Group } => {
         const label = side > 0 ? 'L' : 'R';
         const hip = new THREE.Group();
         hip.name = `${opts.name}_Leg${label}`;
@@ -2850,12 +2949,30 @@ export class LivingMarketSystem {
         const shinB = new SculptBucket();
         shinB.add(this.geos.sphere8, 0, 0, 0.004, 0.052, 0.052, 0.052, 0, 0, 0, trouserHex); // knee cap joint
         shinB.add(this.geos.shinGeo, 0, 0, 0, 1, 1, 1, 0, 0, 0, trouserHex);
+        const shinMesh = this.createTrackedMesh(
+          shinB,
+          this.mats.victorianVertex,
+          `${opts.name}_Shin${label}`,
+          true,
+          false,
+          true,
+        );
+        if (shinMesh) knee.add(shinMesh);
+
+        // Articulated ankle pivot at y = -0.30 (world y = 0.13) for grounded heel-strike & toe push-off!
+        const ankle = new THREE.Group();
+        ankle.name = `${opts.name}_Ankle${label}`;
+        ankle.position.set(0, -0.30, 0);
+        knee.add(ankle);
+
+        const bootB = new SculptBucket();
+        bootB.add(this.geos.sphere8, 0, 0, 0, 0.045, 0.045, 0.045, 0, 0, 0, bootHex); // seamless ankle joint cap
         // Sculpted Victorian lace-up boot shaft, cuff, contoured vamp & leather heel (sole sits cleanly at y=0.00!)
-        shinB.add(this.geos.bootLathe, 0, -0.30, 0, 1, 1, 1, 0, 0, 0, bootHex);
-        shinB.add(
+        bootB.add(this.geos.bootLathe, 0, 0, 0, 1, 1, 1, 0, 0, 0, bootHex);
+        bootB.add(
           this.geos.torusThick,
           0,
-          -0.292,
+          0.008,
           0,
           0.052,
           0.052,
@@ -2865,27 +2982,29 @@ export class LivingMarketSystem {
           0,
           opts.furTrim ? furHex : bootHex,
         );
-        shinB.add(this.geos.sphere8, 0, -0.398, 0.052, 0.048, 0.033, 0.078, 0, 0, 0, bootHex);
-        shinB.add(this.geos.box, 0, -0.415, -0.024, 0.068, 0.03, 0.052, 0, 0, 0, bootHex);
-        const shinMesh = this.createTrackedMesh(
-          shinB,
+        bootB.add(this.geos.sphere8, 0, -0.098, 0.052, 0.048, 0.033, 0.078, 0, 0, 0, bootHex);
+        bootB.add(this.geos.box, 0, -0.115, -0.024, 0.068, 0.03, 0.052, 0, 0, 0, bootHex);
+        const bootMesh = this.createTrackedMesh(
+          bootB,
           this.mats.victorianVertex,
-          `${opts.name}_ShinBoot${label}`,
+          `${opts.name}_Boot${label}`,
           true,
           false,
           true,
         );
-        if (shinMesh) knee.add(shinMesh);
+        if (bootMesh) ankle.add(bootMesh);
 
-        return { hip, knee };
+        return { hip, knee, ankle };
       };
 
       const builtL = buildArticulatedLeg(1);
       const builtR = buildArticulatedLeg(-1);
       legL = builtL.hip;
       kneeL = builtL.knee;
+      ankleL = builtL.ankle;
       legR = builtR.hip;
       kneeR = builtR.knee;
+      ankleR = builtR.ankle;
     } else {
       const staticLegB = new SculptBucket();
       for (const side of [-1, 1]) {
@@ -2904,7 +3023,7 @@ export class LivingMarketSystem {
           Math.PI * 0.5,
           0,
           0,
-          opts.furTrim ? furHex : bootHex,
+          opts.furTrim ? furHex : lapelHex,
         );
         staticLegB.add(this.geos.sphere8, lx, 0.032, 0.052, 0.048, 0.033, 0.078, 0, 0, 0, bootHex);
         staticLegB.add(this.geos.box, lx, 0.015, -0.024, 0.068, 0.03, 0.052, 0, 0, 0, bootHex);
@@ -2917,7 +3036,8 @@ export class LivingMarketSystem {
         false,
         true,
       );
-      if (staticLegMesh) pelvisPivot.add(staticLegMesh);
+      // Planted onto root so pelvic bow counterbalance & weight shifts never slide standing boots!
+      if (staticLegMesh) root.add(staticLegMesh);
     }
 
     // --- Waist-Hinged Torso Pivot at y = 0.74m (enables natural bows, spine twist & breathing!) ---
@@ -2926,12 +3046,15 @@ export class LivingMarketSystem {
     torsoPivot.position.set(0, 0.74, 0);
     pelvisPivot.add(torsoPivot);
 
+    const shoulderX = isLady ? 0.168 : isChild ? 0.18 : 0.194;
+    const shoulderY = isChild ? 0.505 : 0.565;
+
     const torsoB = new SculptBucket();
 
     if (isLady) {
-      // Sweeping 1898 Victorian promenade coat-dress with corseted waist & fitted velvet shawl yoke
+      // Sweeping 1898 Victorian promenade coat-dress with corseted waist & smooth sloped velvet yoke
       torsoB.add(this.geos.dressCloak, 0, -0.52, 0, 1.02, 1.0, 0.96, 0, 0, 0, opts.coatColor);
-      torsoB.add(this.geos.taperCoat, 0, 0.51, 0, 0.205, 0.15, 0.18, 0, 0, 0, opts.coatColor);
+      torsoB.add(this.geos.taperCoat, 0, 0.515, 0, 0.184, 0.12, 0.172, 0, 0, 0, opts.coatColor);
       // Velvet waist sash + neat rear bow accent
       torsoB.add(this.geos.torusThick, 0, 0.26, 0, 0.142, 0.134, 0.068, Math.PI * 0.5, 0, 0, opts.scarfColor);
       torsoB.add(this.geos.sphere8, 0, 0.255, -0.145, 0.036, 0.030, 0.024, 0, 0, 0, opts.scarfColor);
@@ -2956,24 +3079,37 @@ export class LivingMarketSystem {
     } else {
       // Gentleman / Artisan / Conductor tailored 1898 Ulster winter greatcoat
       torsoB.add(this.geos.coatTailored, 0, -0.28, 0, 1.02, 1.0, 0.92, 0, 0, 0, opts.coatColor);
-      // Soft shoulder slope + flush notched Victorian lapels framing a crisp waistcoat
-      torsoB.add(this.geos.taperCoat, 0, 0.535, 0, 0.215, 0.13, 0.182, 0, 0, 0, opts.coatColor);
-      torsoB.add(this.geos.box, 0, 0.505, 0.160, 0.078, 0.145, 0.024, 0.18, 0, 0, waistcoatHex);
-      torsoB.add(this.geos.box, -0.048, 0.50, 0.168, 0.040, 0.165, 0.022, 0.16, -0.18, 0.20, lapelHex);
-      torsoB.add(this.geos.box, 0.048, 0.50, 0.168, 0.040, 0.165, 0.022, 0.16, 0.18, -0.20, lapelHex);
+      // Soft sloped shoulder yoke (zero boxy corners!)
+      torsoB.add(this.geos.taperCoat, 0, 0.525, 0, 0.195, 0.11, 0.175, 0, 0, 0, opts.coatColor);
+      // Sleek tapered vertical V-waistcoat & narrow sloped lapels hugging chest contour cleanly
+      torsoB.add(this.geos.cone8, 0, 0.485, 0.194, 0.044, 0.115, 0.014, 0.10, 0, Math.PI, waistcoatHex);
+      torsoB.add(this.geos.box, 0, 0.562, 0.178, 0.072, 0.075, 0.014, -0.44, 0, 0, waistcoatHex);
+      torsoB.add(this.geos.box, -0.036, 0.478, 0.190, 0.026, 0.115, 0.012, 0.08, -0.22, 0.22, lapelHex);
+      torsoB.add(this.geos.box, 0.036, 0.478, 0.190, 0.026, 0.115, 0.012, 0.08, 0.22, -0.22, lapelHex);
+      torsoB.add(this.geos.box, -0.052, 0.558, 0.172, 0.028, 0.082, 0.012, -0.42, -0.28, 0.20, lapelHex);
+      torsoB.add(this.geos.box, 0.052, 0.558, 0.172, 0.028, 0.082, 0.012, -0.42, 0.28, -0.20, lapelHex);
       // Tailored coat hip pocket flaps
       torsoB.add(this.geos.box, -0.165, 0.06, 0.095, 0.032, 0.038, 0.098, 0, 0.35, 0, lapelHex);
       torsoB.add(this.geos.box, 0.165, 0.06, 0.095, 0.032, 0.038, 0.098, 0, -0.35, 0, lapelHex);
-      // Double-breasted brass or horn buttons
+      // Double-breasted brass or horn buttons seated flush on coat surface
       const btnHex = opts.archetype === 'conductor' ? brassHex : 0x3b3026;
-      for (const by of [0.16, 0.29, 0.42]) {
-        torsoB.add(this.geos.sphere6, -0.052, by, 0.185, 0.013, 0.013, 0.011, 0, 0, 0, btnHex);
-        torsoB.add(this.geos.sphere6, 0.052, by, 0.185, 0.013, 0.013, 0.011, 0, 0, 0, btnHex);
+      const btnRows: Array<[number, number]> = [
+        [0.16, 0.164],
+        [0.29, 0.168],
+        [0.41, 0.184],
+      ];
+      for (const [by, bz] of btnRows) {
+        torsoB.add(this.geos.sphere6, -0.052, by, bz, 0.013, 0.013, 0.011, 0, 0, 0, btnHex);
+        torsoB.add(this.geos.sphere6, 0.052, by, bz, 0.013, 0.013, 0.011, 0, 0, 0, btnHex);
       }
       if (opts.furTrim) {
         torsoB.add(this.geos.torusThick, 0, 0.605, 0.01, 0.136, 0.130, 0.095, Math.PI * 0.5, 0, 0, furHex);
       }
     }
+
+    // Smooth rounded coat-colored deltoid shoulder domes blending seamlessly into sleeves
+    torsoB.add(this.geos.sphere12, -shoulderX * 0.90, shoulderY, 0, 0.056, 0.052, 0.056, 0, 0, 0, opts.coatColor);
+    torsoB.add(this.geos.sphere12, shoulderX * 0.90, shoulderY, 0, 0.056, 0.052, 0.056, 0, 0, 0, opts.coatColor);
 
     // Merchant artisan apron with crisp bib & waist sash
     if (opts.apronColor !== undefined) {
@@ -3008,15 +3144,22 @@ export class LivingMarketSystem {
     );
     if (torsoMesh) torsoPivot.add(torsoMesh);
 
-    // Animated Wind-Fluttering Knitted Scarf Tail!
+    // Animated Wind-Fluttering Knitted Scarf Tail draping cleanly outside bodice & lapels!
     const scarfTailPivot = new THREE.Group();
     scarfTailPivot.name = `${opts.name}_ScarfTail`;
-    scarfTailPivot.position.set(0.082, scarfY - 0.02, 0.118);
+    scarfTailPivot.position.set(
+      isChild ? 0.072 : isLady ? 0.078 : 0.088,
+      scarfY - 0.018,
+      isChild ? 0.168 : isLady ? 0.158 : 0.176,
+    );
     torsoPivot.add(scarfTailPivot);
     {
       const tailB = new SculptBucket();
-      tailB.add(this.geos.box, 0.005, -0.14, 0.015, 0.070, 0.26, 0.025, 0.08, 0.15, -0.10, opts.scarfColor);
-      tailB.add(this.geos.box, 0.016, -0.25, 0.022, 0.072, 0.034, 0.027, 0.08, 0.15, -0.10, furHex); // knit fringe hem
+      // Folded over-collar bridge connecting scarf collar cleanly into front drape
+      tailB.add(this.geos.box, 0.0, -0.015, -0.014, 0.064, 0.048, 0.056, -0.18, 0.16, -0.06, opts.scarfColor);
+      // Forward-draping scarf tail (-rx tilts bottom gently into +Z, clear of coat/bodice)
+      tailB.add(this.geos.box, 0.005, -0.135, 0.022, 0.068, 0.24, 0.024, -0.08, 0.16, -0.08, opts.scarfColor);
+      tailB.add(this.geos.box, 0.014, -0.252, 0.032, 0.070, 0.034, 0.026, -0.08, 0.16, -0.08, furHex); // knit fringe hem
       const tailMesh = this.createTrackedMesh(
         tailB,
         this.mats.victorianVertex,
@@ -3154,8 +3297,6 @@ export class LivingMarketSystem {
     }
 
     // --- 2-Segment Articulated Arms (Shoulder -> Elbow -> Cuff & Glove + Held Props!) ---
-    const shoulderX = isLady ? 0.178 : isChild ? 0.19 : 0.208;
-    const shoulderY = isChild ? 0.525 : 0.59;
     const sleeveW = isLady ? 0.86 : 0.98;
     const mittenHex = opts.scarfColor;
 
@@ -3296,20 +3437,41 @@ export class LivingMarketSystem {
       baubleMesh.receiveShadow = false;
       elbowR.add(baubleMesh);
     } else if (opts.prop === 'gift') {
-      baseArmRX = -0.18;
-      baseArmRZ = 0.14;
-      baseElbowRX = -1.12;
+      // 2-handed natural gift cradling: both gloved hands hug the wrapped parcel snugly near chest
+      baseArmLX = -0.22;
+      baseArmLZ = -0.20;
+      baseElbowLX = -1.10;
+      baseArmRX = -0.22;
+      baseArmRZ = 0.16;
+      baseElbowRX = -1.10;
       const tilt = -(baseArmRX + baseElbowRX);
+      const gx = isLady ? 0.105 : 0.122;
+      const gy = -0.268;
+      const gz = 0.045;
       const palette = this.shaders.materials.giftWrapPalette;
       const gMat = palette.length > 0 ? palette[(opts.giftIndex ?? 0) % palette.length] : this.mats.santaVelvet;
       const giftMesh = new THREE.Mesh(this.geos.box, gMat);
-      giftMesh.position.set(0.04, -0.26, 0.08);
-      giftMesh.scale.set(0.21, 0.17, 0.17);
-      giftMesh.rotation.set(tilt, 0.15, 0, 'YXZ');
+      giftMesh.position.set(gx, gy, gz);
+      giftMesh.scale.set(0.225, 0.17, 0.17);
+      giftMesh.rotation.set(tilt, 0, -baseArmRZ, 'YXZ');
       giftMesh.castShadow = false;
       giftMesh.receiveShadow = true;
       elbowR.add(giftMesh);
-      foreRB.add(this.geos.box, 0.04, -0.26, 0.08, 0.22, 0.18, 0.024, tilt, 0.15, 0, brassHex);
+      foreRB.add(this.geos.box, gx, gy, gz, 0.235, 0.18, 0.024, tilt, 0, -baseArmRZ, brassHex);
+      foreRB.add(this.geos.box, gx, gy, gz, 0.024, 0.18, 0.18, tilt, 0, -baseArmRZ, brassHex);
+      foreRB.add(
+        this.geos.sphere8,
+        gx,
+        gy + 0.088 * Math.cos(tilt),
+        gz + 0.088 * Math.sin(tilt),
+        0.028,
+        0.020,
+        0.028,
+        tilt,
+        0,
+        -baseArmRZ,
+        brassHex,
+      );
     } else if (opts.prop === 'lantern' || opts.prop === 'signal-lantern') {
       baseArmRX = -0.24;
       baseArmRZ = -0.06;
@@ -3355,9 +3517,9 @@ export class LivingMarketSystem {
       propPivot = polePivot;
 
       const poleB = new SculptBucket();
-      poleB.add(this.geos.cyl8, 0, 0.34, 0, 0.017, 1.95, 0.017);
-      poleB.add(this.geos.cone8, 0, 1.44, 0, 0.122, 0.108, 0.122);
-      poleB.add(this.geos.cyl8, 0, 1.20, 0, 0.098, 0.028, 0.098);
+      poleB.add(this.geos.cyl8, 0, 0.36, 0, 0.017, 1.98, 0.017);
+      poleB.add(this.geos.cone8, 0, 1.44, 0, 0.106, 0.098, 0.106);
+      poleB.add(this.geos.cyl8, 0, 1.24, 0, 0.086, 0.026, 0.086);
       const poleMesh = this.createTrackedMesh(
         poleB,
         this.shaders.materials.brushedBrass,
@@ -3369,8 +3531,8 @@ export class LivingMarketSystem {
       if (poleMesh) polePivot.add(poleMesh);
 
       const glowMesh = new THREE.Mesh(this.geos.cyl8, this.shaders.materials.goldStar);
-      glowMesh.position.set(0, 1.31, 0);
-      glowMesh.scale.set(0.078, 0.185, 0.078);
+      glowMesh.position.set(0, 1.33, 0);
+      glowMesh.scale.set(0.056, 0.135, 0.056);
       glowMesh.castShadow = false;
       glowMesh.receiveShadow = false;
       polePivot.add(glowMesh);
@@ -3398,8 +3560,10 @@ export class LivingMarketSystem {
       propPivot,
       legL,
       kneeL,
+      ankleL,
       legR,
       kneeR,
+      ankleR,
       mouthLocalY: (isChild ? 1.44 : 1.50) * scale,
       mouthLocalZ: 0.13 * scale,
       scale,
@@ -3410,6 +3574,15 @@ export class LivingMarketSystem {
       baseArmRX,
       baseArmRZ,
       baseElbowRX,
+      lanternPitch: 0,
+      lanternPitchVel: 0,
+      lanternRoll: 0,
+      lanternRollVel: 0,
+      prevDrivePitch: baseArmRX + baseElbowRX,
+      prevDriveRoll: baseArmRZ,
+      prevHandX: 0,
+      prevHandZ: 0,
+      lanternInit: false,
     };
   }
 
@@ -3553,6 +3726,10 @@ export class LivingMarketSystem {
         baseYaw: sp.yaw,
         phase: i * 1.17 + 0.3,
         headYaw: 0,
+        headPitch: 0.04,
+        gazeYaw: (i % 2 === 0 ? 1 : -1) * 0.14,
+        gazePitch: 0.06,
+        gazeHoldTimer: 1.5 + i * 0.42,
         breathTimer: 1.5 + i * 0.45,
         blinkTimer: 0.8 + i * 0.73,
         role: sp.role,
@@ -3561,12 +3738,12 @@ export class LivingMarketSystem {
   }
 
   // -------------------------------------------------------------------------
-  // 4B. 4 Festive Victorian Carolers at (2.9, groundY, 4.4)
+  // 4B. 4 Festive Victorian Carolers at (3.95, groundY, 5.55) — clear of Hero Tree boughs
   // -------------------------------------------------------------------------
 
   private buildFourCarolers(): void {
-    const cx = 2.9;
-    const cz = 4.4;
+    const cx = 3.95;
+    const cz = 5.55;
     const cy = this.world.groundSampler(cx, cz).height;
     this.carolerCenter.set(cx, cy, cz);
 
@@ -3574,8 +3751,8 @@ export class LivingMarketSystem {
     group.name = 'Interact_Carolers';
     this.group.add(group);
 
-    // Semicircle facing West-Southwest toward arriving guests (-1.2, 7.6)
-    const centerYaw = Math.atan2(-1.2 - cx, 7.6 - cz);
+    // Semicircle facing South-Southwest toward arriving guests (1.0, 9.4), >= 6.1m clear of Hero Tree
+    const centerYaw = Math.atan2(1.0 - cx, 9.4 - cz);
     const carolerSpecs: Array<{
       arcOffset: number;
       person: VictorianPersonOptions;
@@ -3661,6 +3838,11 @@ export class LivingMarketSystem {
         position: new THREE.Vector3(px, py, pz),
         baseYaw: yaw,
         phase: i * 0.52,
+        headYaw: 0,
+        headPitch: -0.04,
+        gazeYaw: 0,
+        gazePitch: -0.04,
+        gazeHoldTimer: 1.6 + i * 0.58,
         breathTimer: 0.6 + i * 0.65,
         blinkTimer: 1.1 + i * 0.85,
         isLanternHolder: sp.person.prop === 'pole-lantern',
@@ -3752,6 +3934,11 @@ export class LivingMarketSystem {
         baseYaw: sp.baseYaw,
         chatTargetYaw: sp.chatYaw,
         phase: i * 1.9 + 0.5,
+        headYaw: 0,
+        headPitch: 0,
+        gazeYaw: i === 0 ? 0.22 : -0.22,
+        gazePitch: 0,
+        gazeHoldTimer: 1.8 + i * 0.75,
         breathTimer: 1.2 + i * 0.9,
         blinkTimer: 1.6 + i * 1.1,
       });
@@ -3807,8 +3994,9 @@ export class LivingMarketSystem {
           [3.3, -4.1],
           [4.6, -1.2],
           [4.7, 2.2],
-          [4.8, 5.6],
-          [2.0, 6.6],
+          [6.1, 5.4],
+          [4.3, 7.5],
+          [1.6, 6.8],
         ],
         gs,
         [
@@ -4257,6 +4445,11 @@ export class LivingMarketSystem {
         currentYaw: yaw,
         headYaw: 0,
         headPitch: 0,
+        gazeYaw: 0,
+        gazePitch: 0,
+        gazeHoldTimer: 1.4 + (i % 5) * 0.55,
+        prevX: wx,
+        prevZ: wz,
         worldX: wx,
         worldY: wy,
         worldZ: wz,
@@ -4584,6 +4777,14 @@ export class LivingMarketSystem {
     return 2.4 + this.rng() * 3.4;
   }
 
+  private organicBreath(elapsed: number, phase: number): number {
+    return Math.sin(elapsed * 1.65 + phase) * 0.7 + Math.sin(elapsed * 0.71 + phase * 1.9) * 0.3;
+  }
+
+  private organicSway(elapsed: number, phase: number): number {
+    return Math.sin(elapsed * 0.88 + phase) * 0.65 + Math.sin(elapsed * 0.39 + phase * 2.3) * 0.35;
+  }
+
   private updateScarfFlutter(
     scarfTailPivot: THREE.Group,
     elapsed: number,
@@ -4591,19 +4792,85 @@ export class LivingMarketSystem {
     windStrength: number,
     walkFactor: number,
   ): void {
-    const amp = 0.06 + windStrength * 0.18 + walkFactor * 0.08;
-    scarfTailPivot.rotation.z = -0.08 + Math.sin(elapsed * (3.2 + windStrength * 2.1) + phase) * amp;
-    scarfTailPivot.rotation.x =
-      0.06 + walkFactor * 0.12 + Math.cos(elapsed * (2.5 + windStrength * 1.7) + phase) * amp * 0.65;
+    const amp = 0.055 + windStrength * 0.18 + walkFactor * 0.08;
+    const waveA = Math.sin(elapsed * (3.2 + windStrength * 2.1) + phase) * 0.72 +
+      Math.sin(elapsed * (1.45 + windStrength * 0.9) + phase * 1.7) * 0.28;
+    const waveB = Math.cos(elapsed * (2.5 + windStrength * 1.7) + phase) * 0.70 +
+      Math.cos(elapsed * (1.12 + windStrength * 0.8) + phase * 2.1) * 0.30;
+    scarfTailPivot.rotation.z = -0.06 + waveA * amp;
+    scarfTailPivot.rotation.x = -0.05 - walkFactor * 0.05 + waveB * amp * 0.25;
   }
 
-  private stabilizeHeldLantern(rig: PersonRig, swingLagPitch: number, swingLagRoll: number): void {
+  private updateHeldLanternSpring(
+    rig: PersonRig,
+    dt: number,
+    elapsed: number,
+    phase: number,
+    windStrength: number,
+    surgeFwd: number,
+    surgeLat: number,
+  ): void {
     if (!rig.propPivot) return;
-    const pitchCancel = -(rig.torsoPivot.rotation.x + rig.armR.rotation.x + rig.elbowR.rotation.x);
-    const rollCancel = -(rig.torsoPivot.rotation.z + rig.armR.rotation.z);
-    const damp = rig.prop === 'pole-lantern' ? 0.25 : 1.0;
-    rig.propPivot.rotation.x = pitchCancel + swingLagPitch * damp;
-    rig.propPivot.rotation.z = rollCancel + swingLagRoll * damp;
+
+    const handPitch = rig.torsoPivot.rotation.x + rig.armR.rotation.x + rig.elbowR.rotation.x;
+    const handRoll = rig.torsoPivot.rotation.z + rig.armR.rotation.z;
+
+    if (!rig.lanternInit || dt <= 1e-5) {
+      rig.prevDrivePitch = handPitch;
+      rig.prevDriveRoll = handRoll;
+      rig.lanternPitch = 0;
+      rig.lanternPitchVel = 0;
+      rig.lanternRoll = 0;
+      rig.lanternRollVel = 0;
+      rig.lanternInit = true;
+      rig.propPivot.rotation.x = -handPitch;
+      rig.propPivot.rotation.z = -handRoll;
+      return;
+    }
+
+    // Angular rate of hand/arm pivot injects authentic inertial lag into the hanging lantern
+    const dHandPitch = THREE.MathUtils.clamp((handPitch - rig.prevDrivePitch) / dt, -8.0, 8.0);
+    const dHandRoll = THREE.MathUtils.clamp((handRoll - rig.prevDriveRoll) / dt, -8.0, 8.0);
+    rig.prevDrivePitch = handPitch;
+    rig.prevDriveRoll = handRoll;
+
+    const isPole = rig.prop === 'pole-lantern';
+    const omega = isPole ? 7.6 : 6.2;
+    const zeta = isPole ? 0.40 : 0.28;
+    const omegaSq = omega * omega;
+    const twoZetaOmega = 2.0 * zeta * omega;
+
+    // Gentle multi-harmonic winter breeze torque so stationary lanterns sway softly in alpine air
+    const breezeP =
+      (Math.sin(elapsed * 2.05 + phase) * 0.68 + Math.sin(elapsed * 0.89 + phase * 1.7) * 0.32) *
+      (0.025 + windStrength * 0.075);
+    const breezeR =
+      (Math.cos(elapsed * 1.72 + phase * 1.3) * 0.68 + Math.cos(elapsed * 0.74 + phase) * 0.32) *
+      (0.022 + windStrength * 0.068);
+
+    const driveScale = isPole ? 0.28 : 1.0;
+    const extPitch = (-dHandPitch * 1.55 + surgeFwd * 4.2 + breezeP * omegaSq) * driveScale;
+    const extRoll = (-dHandRoll * 1.35 + surgeLat * 3.8 + breezeR * omegaSq) * driveScale;
+
+    // Sub-stepped semi-implicit Euler guarantees unconditional stability even on throttled frames
+    const steps = dt > 0.032 ? Math.min(4, Math.ceil(dt / 0.025)) : 1;
+    const h = dt / steps;
+    for (let s = 0; s < steps; s++) {
+      const accP = -omegaSq * rig.lanternPitch - twoZetaOmega * rig.lanternPitchVel + extPitch;
+      rig.lanternPitchVel += accP * h;
+      rig.lanternPitch += rig.lanternPitchVel * h;
+
+      const accR = -omegaSq * rig.lanternRoll - twoZetaOmega * rig.lanternRollVel + extRoll;
+      rig.lanternRollVel += accR * h;
+      rig.lanternRoll += rig.lanternRollVel * h;
+    }
+
+    const maxSwing = isPole ? 0.14 : 0.46;
+    rig.lanternPitch = THREE.MathUtils.clamp(rig.lanternPitch, -maxSwing, maxSwing);
+    rig.lanternRoll = THREE.MathUtils.clamp(rig.lanternRoll, -maxSwing, maxSwing);
+
+    rig.propPivot.rotation.x = -handPitch + rig.lanternPitch;
+    rig.propPivot.rotation.z = -handRoll + rig.lanternRoll;
   }
 
   private updateSanta(dt: number, elapsed: number, playerPosition: THREE.Vector3): void {
@@ -4617,112 +4884,191 @@ export class LivingMarketSystem {
     const distSq = dx * dx + dz * dz;
 
     const laughing = s.laughTimer > 0;
-    const laughWeight = laughing ? Math.min(1, s.laughTimer / 0.45) : 0;
     const playerNear = distSq < 36; // 6m cheerful bell wave radius
 
-    // Natural eye blink
+    // Natural eye blink & multi-harmonic organic breathing/weight shift
     s.blinkTimer = this.updateBlink(s.eyelidPivot, dt, s.blinkTimer);
+    const breath = this.organicBreath(elapsed, 0.35);
+    const sway = this.organicSway(elapsed, 0.85);
 
-    // Jolly breathing, subtle weight shift & hearty waist-hinged belly laugh bounce
-    const idleBreath = Math.sin(elapsed * 1.85);
-    const laughBounce = laughing ? Math.abs(Math.sin(elapsed * 11.2)) * 0.048 * laughWeight : 0;
-    s.pelvisPivot.position.x = Math.sin(elapsed * 0.95) * 0.012;
-    s.torsoPivot.position.y = 0.78 + idleBreath * 0.010 + laughBounce;
+    // Rhythmic 3-beat "Ho! — Ho! — Ho!" belly laugh shaping
+    let beat = 0;
+    let laughT = 0;
+    let laughEnv = 0;
+    if (laughing) {
+      laughT = 1 - s.laughTimer / 3.2;
+      laughEnv = Math.min(1, laughT / 0.08) * Math.min(1, (1 - laughT) / 0.14);
+      beat = Math.pow(Math.abs(Math.sin(laughT * Math.PI * 3.0)), 1.6) * laughEnv;
+    }
+
+    // Grounded pelvis weight shift & rhythmic belly-laugh knee bounce (boots stay glued on root!)
+    s.pelvisPivot.position.x = sway * 0.015 * (1 - laughEnv * 0.5);
+    s.pelvisPivot.position.y = -0.024 * beat;
+    s.torsoPivot.position.y = 0.78 + breath * 0.008 + 0.030 * beat;
+    s.torsoPivot.scale.set(1 + 0.032 * beat, 1 + 0.014 * beat, 1 + 0.042 * beat);
     s.torsoPivot.rotation.z =
-      Math.sin(elapsed * 1.1) * 0.022 + (laughing ? Math.sin(elapsed * 6.8) * 0.045 * laughWeight : 0);
+      sway * 0.020 * (1 - laughEnv * 0.4) + (laughing ? Math.sin(laughT * Math.PI * 3.0) * 0.048 * laughEnv : 0);
     s.torsoPivot.rotation.x = laughing
-      ? -0.07 * laughWeight + Math.sin(elapsed * 11.2) * 0.038 * laughWeight
-      : idleBreath * 0.014;
-    s.torsoPivot.rotation.y = Math.sin(elapsed * 0.7) * 0.025;
+      ? -0.095 * beat + breath * 0.010
+      : breath * 0.014;
+    s.torsoPivot.rotation.y = sway * 0.024;
 
-    // Smooth head tracking toward player within 10m
-    let targetHeadYaw = Math.sin(elapsed * 0.65) * 0.16;
-    let targetHeadPitch = 0;
+    // Human Gaze Hold + Crisp Saccade State Machine (zero windshield-wiper head shaking!)
+    let targetHeadYaw = s.gazeYaw;
+    let targetHeadPitch = s.gazePitch;
     if (distSq < 100 && distSq > 0.01) {
+      // Lock warm deliberate eye contact onto the player within 10m
       const worldToPlayer = Math.atan2(dx, dz);
       const relYaw = wrapAnglePi(worldToPlayer - s.baseYaw);
       targetHeadYaw = THREE.MathUtils.clamp(relYaw, -0.68, 0.68);
       const dy = playerPosition.y + 1.55 - (s.position.y + 1.66);
       targetHeadPitch = THREE.MathUtils.clamp(-Math.atan2(dy, Math.sqrt(distSq)), -0.22, 0.22);
+    } else {
+      s.gazeHoldTimer -= dt;
+      if (s.gazeHoldTimer <= 0) {
+        s.gazeHoldTimer = 1.8 + this.rng() * 2.4; // 1.8–4.2s steady glance hold
+        const pick = this.rng();
+        if (pick < 0.24) {
+          // Admire the 14m Hero Christmas Tree star
+          const relTree = wrapAnglePi(Math.atan2(-s.position.x, -s.position.z) - s.baseYaw);
+          s.gazeYaw = THREE.MathUtils.clamp(relTree, -0.66, 0.66);
+          s.gazePitch = -0.20;
+        } else if (pick < 0.46) {
+          // Warm glance toward Victorian Carolers
+          const relCar = wrapAnglePi(Math.atan2(2.9 - s.position.x, 4.4 - s.position.z) - s.baseYaw);
+          s.gazeYaw = THREE.MathUtils.clamp(relCar, -0.66, 0.66);
+          s.gazePitch = -0.02;
+        } else if (pick < 0.64) {
+          // Fond glance down at his overflowing burlap gift sack
+          s.gazeYaw = 0.40;
+          s.gazePitch = 0.16;
+        } else if (pick < 0.80) {
+          // Glance toward arriving guests at South Entrance
+          s.gazeYaw = (this.rng() - 0.5) * 0.34;
+          s.gazePitch = 0.01;
+        } else {
+          // Glance warmly toward his ornate gift sleigh
+          s.gazeYaw = -0.44;
+          s.gazePitch = 0.04;
+        }
+      }
+      targetHeadYaw = s.gazeYaw;
+      targetHeadPitch = s.gazePitch;
     }
-    const headAlpha = 1 - Math.exp(-5.2 * dt);
-    s.headYaw += (targetHeadYaw - s.headYaw) * headAlpha;
-    s.headPitch += (targetHeadPitch - s.headPitch) * headAlpha;
-    s.headPivot.rotation.y = s.headYaw;
-    s.headPivot.rotation.x =
-      s.headPitch + (laughing ? -0.08 * laughWeight + Math.sin(elapsed * 11.2) * 0.085 * laughWeight : 0);
 
-    // 2-segment articulated arms: bent-elbow brass bell ringing with wrist flick + warm welcoming left gesture!
-    const armAlpha = 1 - Math.exp(-8.5 * dt);
+    const saccadeAlpha = 1 - Math.exp(-8.5 * dt);
+    s.headYaw += (targetHeadYaw - s.headYaw) * saccadeAlpha;
+    s.headPitch += (targetHeadPitch - s.headPitch) * saccadeAlpha;
+    s.headPivot.rotation.y = s.headYaw;
+    s.headPivot.rotation.x = s.headPitch - 0.14 * beat + breath * 0.014;
+
+    // 2-segment articulated arms: 3-beat belly pat -> welcome open gesture + shoulder->elbow->wrist bell follow-through!
+    const armAlpha = 1 - Math.exp(-9.0 * dt);
     let tArmRX: number;
+    let tArmRY: number;
     let tArmRZ: number;
     let tElbowRX: number;
     let tBellX: number;
     let tBellZ: number;
     let tArmLX: number;
+    let tArmLY: number;
     let tArmLZ: number;
     let tElbowLX: number;
 
     if (laughing) {
-      const ring = Math.sin(elapsed * 17.5);
-      tArmRX = -0.88 + ring * 0.14 * laughWeight;
-      tArmRZ = -0.34 + Math.cos(elapsed * 17.5) * 0.14 * laughWeight;
-      tElbowRX = -1.18 - ring * 0.20 * laughWeight;
-      tBellX = Math.sin(elapsed * 17.5 - 0.5) * 0.42 * laughWeight;
-      tBellZ = Math.cos(elapsed * 17.5) * 0.36 * laughWeight;
+      // Crisp double-ring accents synced to the 3 "Ho! — Ho! — Ho!" beats with 0.45 rad wrist lag
+      const ringPhase = laughT * Math.PI * 18.0;
+      const ringAccent = (0.35 + 0.65 * beat) * laughEnv;
+      const ringShoulder = Math.sin(ringPhase);
+      const ringElbow = Math.sin(ringPhase - 0.25);
+      const ringWrist = Math.sin(ringPhase - 0.70); // lags elbow by 0.45 rad!
 
-      tArmLX = -0.45 - Math.sin(elapsed * 8.5) * 0.12 * laughWeight;
-      tArmLZ = 0.34 + Math.sin(elapsed * 6.0) * 0.10 * laughWeight;
-      tElbowLX = -0.82 - Math.sin(elapsed * 8.5) * 0.14 * laughWeight;
+      tArmRX = -0.82 + ringShoulder * 0.14 * ringAccent;
+      tArmRY = 0.12;
+      tArmRZ = -0.28 + Math.cos(ringPhase) * 0.10 * ringAccent;
+      tElbowRX = -1.12 - ringElbow * 0.24 * ringAccent;
+      tBellX = -ringWrist * 0.46 * ringAccent;
+      tBellZ = Math.cos(ringPhase - 0.45) * 0.34 * ringAccent;
+
+      // Beats 1–2: left hand happily pats round belly; Beat 3: sweeps outward in warm welcome!
+      const welcomeBlend = THREE.MathUtils.smoothstep(laughT, 0.58, 0.78);
+      const patArmX = -0.22 - 0.08 * beat;
+      const patArmY = -0.50;
+      const patArmZ = 0.22 + 0.04 * beat;
+      const patElbowX = -1.18 - 0.20 * beat;
+
+      const openArmX = -0.56 - 0.10 * beat;
+      const openArmY = 0.40;
+      const openArmZ = 0.36 + 0.08 * beat;
+      const openElbowX = -0.66 - 0.14 * beat;
+
+      tArmLX = patArmX + (openArmX - patArmX) * welcomeBlend;
+      tArmLY = patArmY + (openArmY - patArmY) * welcomeBlend;
+      tArmLZ = patArmZ + (openArmZ - patArmZ) * welcomeBlend;
+      tElbowLX = patElbowX + (openElbowX - patElbowX) * welcomeBlend;
     } else if (playerNear) {
-      const ring = Math.sin(elapsed * 8.8);
-      tArmRX = -0.64 + ring * 0.10;
-      tArmRZ = -0.24 + Math.cos(elapsed * 8.8) * 0.10;
-      tElbowRX = -1.06 - ring * 0.16;
-      tBellX = Math.sin(elapsed * 8.8 - 0.45) * 0.28;
-      tBellZ = Math.cos(elapsed * 8.8) * 0.24;
+      // Friendly rhythmic double-chime bell greeting with shoulder -> elbow -> wrist follow-through
+      const chimeCycle = (elapsed * 0.55) % 1.0;
+      const chimeGate = Math.pow(Math.max(0, Math.sin(chimeCycle * Math.PI)), 1.4);
+      const rPhase = elapsed * 9.2;
+      const rShoulder = Math.sin(rPhase);
+      const rElbow = Math.sin(rPhase - 0.25);
+      const rWrist = Math.sin(rPhase - 0.70); // 0.45 rad wrist lag behind elbow!
 
-      tArmLX = -0.18 + Math.sin(elapsed * 2.0) * 0.06;
-      tArmLZ = 0.16 + Math.sin(elapsed * 1.7) * 0.05;
-      tElbowLX = -0.56 + Math.sin(elapsed * 2.0) * 0.08;
+      tArmRX = -0.62 + rShoulder * 0.09 * chimeGate;
+      tArmRY = 0.08;
+      tArmRZ = -0.22 + Math.cos(rPhase) * 0.08 * chimeGate;
+      tElbowRX = -1.04 - rElbow * 0.16 * chimeGate;
+      tBellX = -rWrist * 0.30 * chimeGate;
+      tBellZ = Math.cos(rPhase - 0.45) * 0.22 * chimeGate;
+
+      // Left hand rests warmly near belt/belly, subtly opening toward guest
+      tArmLX = -0.22 + breath * 0.035;
+      tArmLY = -0.18 + sway * 0.08;
+      tArmLZ = 0.22 + breath * 0.025;
+      tElbowLX = -0.78 + breath * 0.045;
     } else {
-      tArmRX = -0.22 + Math.sin(elapsed * 2.0) * 0.06;
-      tArmRZ = -0.12 + Math.sin(elapsed * 1.3) * 0.04;
-      tElbowRX = -0.78 + Math.sin(elapsed * 2.0) * 0.08;
-      tBellX = Math.sin(elapsed * 2.0 - 0.4) * 0.10;
-      tBellZ = Math.cos(elapsed * 1.6) * 0.06;
+      tArmRX = -0.22 + breath * 0.04;
+      tArmRY = 0.04;
+      tArmRZ = -0.14 + sway * 0.025;
+      tElbowRX = -0.78 + breath * 0.05;
+      tBellX = this.organicBreath(elapsed - 0.28, 0.35) * 0.08;
+      tBellZ = sway * 0.04;
 
-      // Left hand rests warmly near belt/belly
-      tArmLX = -0.10 + Math.sin(elapsed * 1.5 + 1.0) * 0.04;
-      tArmLZ = 0.12;
-      tElbowLX = -0.46 + Math.sin(elapsed * 1.5) * 0.04;
+      // Idle: left hand rests naturally tucked near Santa's broad leather belt & belly
+      tArmLX = -0.14 + breath * 0.028;
+      tArmLY = -0.44;
+      tArmLZ = 0.19;
+      tElbowLX = -0.94 + breath * 0.035;
     }
 
     s.armR.rotation.x += (tArmRX - s.armR.rotation.x) * armAlpha;
+    s.armR.rotation.y += (tArmRY - s.armR.rotation.y) * armAlpha;
     s.armR.rotation.z += (tArmRZ - s.armR.rotation.z) * armAlpha;
     s.elbowR.rotation.x += (tElbowRX - s.elbowR.rotation.x) * armAlpha;
-    s.bellPivot.rotation.x = tBellX;
-    s.bellPivot.rotation.z = tBellZ;
+    s.bellPivot.rotation.x += (tBellX - s.bellPivot.rotation.x) * (1 - Math.exp(-16.0 * dt));
+    s.bellPivot.rotation.z += (tBellZ - s.bellPivot.rotation.z) * (1 - Math.exp(-16.0 * dt));
 
     s.armL.rotation.x += (tArmLX - s.armL.rotation.x) * armAlpha;
+    s.armL.rotation.y += (tArmLY - s.armL.rotation.y) * armAlpha;
     s.armL.rotation.z += (tArmLZ - s.armL.rotation.z) * armAlpha;
     s.elbowL.rotation.x += (tElbowLX - s.elbowL.rotation.x) * armAlpha;
 
-    // Periodic frosty breath wisps when within 18m of player
+    // Clear-face frosty breath wisps spawned further forward & softer so Santa's face & spectacles stay crisp!
     if (distSq < 324) {
       s.breathTimer -= dt;
       if (s.breathTimer <= 0) {
-        s.breathTimer = laughing ? 0.65 : 2.5 + this.rng() * 1.2;
+        s.breathTimer = laughing ? 0.72 : 2.7 + this.rng() * 1.4;
         const lookWorldYaw = s.baseYaw + s.headYaw;
         const fx = Math.sin(lookWorldYaw);
         const fz = Math.cos(lookWorldYaw);
         this.spawnBreathWisp(
-          s.position.x + fx * 0.18,
-          s.position.y + 1.61,
-          s.position.z + fz * 0.18,
-          fx * 0.26,
-          fz * 0.26,
-          laughing ? 0.32 : 0.24,
+          s.position.x + fx * 0.29,
+          s.position.y + 1.56,
+          s.position.z + fz * 0.29,
+          fx * 0.30,
+          fz * 0.30,
+          laughing ? 0.21 : 0.15,
         );
       }
     }
@@ -4805,6 +5151,9 @@ export class LivingMarketSystem {
     const trainSignaling =
       trainEvent.state === 'decelerating' || trainEvent.state === 'stopped';
     const armAlpha = 1 - Math.exp(-7.5 * dt);
+    const saccadeAlpha = 1 - Math.exp(-8.5 * dt);
+    const locoX = trainEvent.locoPosition.x;
+    const locoZ = trainEvent.locoPosition.z;
 
     for (let i = 0; i < this.shopkeepers.length; i++) {
       const sk = this.shopkeepers[i];
@@ -4817,74 +5166,108 @@ export class LivingMarketSystem {
       sk.blinkTimer = this.updateBlink(rig.eyelidPivot, dt, sk.blinkTimer);
       this.updateScarfFlutter(rig.scarfTailPivot, elapsed, sk.phase, windStrength, 0);
 
-      // Gentle breathing & attentive waist lean behind counter (boots stay planted!)
-      rig.torsoPivot.position.y = 0.74 + Math.sin(elapsed * 2.0 + sk.phase) * 0.008;
-      rig.torsoPivot.rotation.z = Math.sin(elapsed * 1.1 + sk.phase) * 0.025;
-      rig.torsoPivot.rotation.x = playerNear ? 0.045 : Math.sin(elapsed * 1.6 + sk.phase) * 0.015;
-      rig.torsoPivot.rotation.y = Math.sin(elapsed * 0.8 + sk.phase) * 0.04;
+      const breath = this.organicBreath(elapsed, sk.phase);
+      const sway = this.organicSway(elapsed, sk.phase);
 
-      // Smooth head glance toward player when approaching the counter
-      let targetHeadYaw = Math.sin(elapsed * 0.75 + sk.phase) * 0.22;
-      if (playerNear && distSq > 0.01) {
+      // Gentle multi-harmonic breathing & attentive waist lean behind counter (boots planted on root!)
+      rig.pelvisPivot.position.x = sway * 0.011;
+      rig.torsoPivot.position.y = 0.74 + breath * 0.007;
+      rig.torsoPivot.rotation.z = sway * 0.022;
+      const targetTorsoX = playerNear ? 0.05 : breath * 0.014;
+      rig.torsoPivot.rotation.x += (targetTorsoX - rig.torsoPivot.rotation.x) * (1 - Math.exp(-5.0 * dt));
+      rig.torsoPivot.rotation.y = sway * 0.036;
+
+      // Human Gaze Hold + Crisp Saccade State Machine
+      let targetHeadYaw = sk.gazeYaw;
+      let targetHeadPitch = sk.gazePitch;
+      if (sk.role === 'station' && trainSignaling) {
+        const relTrain = wrapAnglePi(Math.atan2(locoX - sk.position.x, locoZ - sk.position.z) - sk.baseYaw);
+        targetHeadYaw = THREE.MathUtils.clamp(relTrain, -0.78, 0.78);
+        targetHeadPitch = -0.04;
+      } else if (playerNear && distSq > 0.01) {
         const rel = wrapAnglePi(Math.atan2(dx, dz) - sk.baseYaw);
         targetHeadYaw = THREE.MathUtils.clamp(rel, -0.75, 0.75);
+        const dy = playerPosition.y + 1.55 - (sk.position.y + 1.54);
+        targetHeadPitch = THREE.MathUtils.clamp(-Math.atan2(dy, Math.sqrt(distSq)), -0.20, 0.22);
+      } else {
+        sk.gazeHoldTimer -= dt;
+        if (sk.gazeHoldTimer <= 0) {
+          sk.gazeHoldTimer = 1.6 + this.rng() * 2.6;
+          const pick = this.rng();
+          if (pick < 0.36) {
+            // Inspecting wares / craft on stall counter
+            sk.gazeYaw = (this.rng() - 0.5) * 0.44;
+            sk.gazePitch = 0.16 + this.rng() * 0.08;
+          } else if (pick < 0.62) {
+            // Admiring the glowing Hero Christmas Tree
+            const relTree = wrapAnglePi(Math.atan2(-sk.position.x, -sk.position.z) - sk.baseYaw);
+            sk.gazeYaw = THREE.MathUtils.clamp(relTree, -0.64, 0.64);
+            sk.gazePitch = -0.14;
+          } else {
+            // Watching strolling market visitors along the promenade
+            sk.gazeYaw = (this.rng() - 0.5) * 0.96;
+            sk.gazePitch = 0.01;
+          }
+        }
+        targetHeadYaw = sk.gazeYaw;
+        targetHeadPitch = sk.gazePitch;
       }
-      sk.headYaw += (targetHeadYaw - sk.headYaw) * (1 - Math.exp(-5.0 * dt));
-      rig.headPivot.rotation.y = sk.headYaw;
-      rig.headPivot.rotation.x = playerNear ? Math.sin(elapsed * 3.4 + sk.phase) * 0.065 : 0.02;
 
-      // Left arm performs warm natural bent-elbow wave when customer approaches
+      sk.headYaw += (targetHeadYaw - sk.headYaw) * saccadeAlpha;
+      sk.headPitch += (targetHeadPitch - sk.headPitch) * saccadeAlpha;
+      rig.headPivot.rotation.y = sk.headYaw;
+      rig.headPivot.rotation.x = sk.headPitch + breath * 0.014;
+
+      // Left arm performs warm natural bent-elbow wave with forearm follow-through lag when customer approaches
       let tArmLX: number;
       let tArmLZ: number;
       let tElbowLX: number;
       if (playerNear) {
-        const wave = Math.sin(elapsed * 7.2 + sk.phase);
-        tArmLX = -0.95 + wave * 0.12;
-        tArmLZ = 0.46 + Math.cos(elapsed * 7.2 + sk.phase) * 0.16;
-        tElbowLX = -1.08 + wave * 0.22;
+        const wave = Math.sin(elapsed * 6.8 + sk.phase);
+        const waveLag = Math.sin(elapsed * 6.8 + sk.phase - 0.52);
+        tArmLX = -0.92 + wave * 0.12;
+        tArmLZ = 0.44 + Math.cos(elapsed * 6.8 + sk.phase) * 0.15;
+        tElbowLX = -1.04 + waveLag * 0.24;
       } else {
-        tArmLX = rig.baseArmLX - 0.08 + Math.sin(elapsed * 1.6 + sk.phase) * 0.07;
-        tArmLZ = rig.baseArmLZ + Math.sin(elapsed * 1.2 + sk.phase) * 0.04;
-        tElbowLX = rig.baseElbowLX - 0.24 + Math.sin(elapsed * 1.6 + sk.phase) * 0.08;
+        tArmLX = rig.baseArmLX - 0.08 + breath * 0.055;
+        tArmLZ = rig.baseArmLZ + sway * 0.035;
+        tElbowLX = rig.baseElbowLX - 0.24 + this.organicBreath(elapsed - 0.24, sk.phase) * 0.065;
       }
       rig.armL.rotation.x += (tArmLX - rig.armL.rotation.x) * armAlpha;
       rig.armL.rotation.z += (tArmLZ - rig.armL.rotation.z) * armAlpha;
       rig.elbowL.rotation.x += (tElbowLX - rig.elbowL.rotation.x) * armAlpha;
 
-      // Right arm performs authentic bent-elbow artisan craft gesture!
+      // Right arm performs authentic bent-elbow artisan craft gesture with natural elbow follow-through!
       let tArmRX = rig.baseArmRX;
       let tArmRZ = rig.baseArmRZ;
       let tElbowRX = rig.baseElbowRX;
 
       if (sk.role === 'gluhwein') {
-        // Circular wooden/brass cauldron stirring with bent elbow
-        tArmRX = rig.baseArmRX + Math.sin(elapsed * 2.8) * 0.14;
-        tArmRZ = rig.baseArmRZ + Math.cos(elapsed * 2.8) * 0.14;
-        tElbowRX = rig.baseElbowRX + Math.cos(elapsed * 2.8) * 0.12;
+        // Circular wooden/brass cauldron stirring with phase-lagged elbow follow-through
+        tArmRX = rig.baseArmRX + Math.sin(elapsed * 2.55) * 0.14;
+        tArmRZ = rig.baseArmRZ + Math.cos(elapsed * 2.55) * 0.14;
+        tElbowRX = rig.baseElbowRX + Math.cos(elapsed * 2.55 - 0.42) * 0.14;
       } else if (sk.role === 'station' && trainSignaling) {
-        // Hold railway brass signal lantern high with bent elbow as Winterbahn enters station!
-        tArmRX = -0.78 + Math.sin(elapsed * 4.6) * 0.10;
-        tArmRZ = -0.20 + Math.cos(elapsed * 4.6) * 0.10;
-        tElbowRX = -0.95 + Math.sin(elapsed * 4.6) * 0.12;
+        // Hold railway brass signal lantern high & swing smoothly as Winterbahn enters station!
+        const sigWave = Math.sin(elapsed * 4.2);
+        tArmRX = -0.78 + sigWave * 0.10;
+        tArmRZ = -0.22 + Math.cos(elapsed * 4.2) * 0.14;
+        tElbowRX = -0.94 + Math.sin(elapsed * 4.2 - 0.45) * 0.12;
       } else if (sk.role === 'ornaments' || sk.role === 'toys') {
         // Proudly presenting & admiring handcrafted bauble / Erzgebirge nutcracker
-        tArmRX = rig.baseArmRX - 0.08 + Math.sin(elapsed * 2.1 + sk.phase) * 0.08;
-        tArmRZ = rig.baseArmRZ + Math.cos(elapsed * 1.8 + sk.phase) * 0.06;
-        tElbowRX = rig.baseElbowRX - 0.08 + Math.sin(elapsed * 2.1 + sk.phase) * 0.10;
+        tArmRX = rig.baseArmRX - 0.08 + breath * 0.06;
+        tArmRZ = rig.baseArmRZ + sway * 0.05;
+        tElbowRX = rig.baseElbowRX - 0.08 + this.organicBreath(elapsed - 0.25, sk.phase) * 0.08;
       } else {
-        tArmRX = rig.baseArmRX + Math.sin(elapsed * 2.0 + sk.phase) * 0.08;
-        tArmRZ = rig.baseArmRZ + Math.cos(elapsed * 1.7 + sk.phase) * 0.06;
-        tElbowRX = rig.baseElbowRX + Math.sin(elapsed * 2.0 + sk.phase) * 0.08;
+        tArmRX = rig.baseArmRX + breath * 0.06;
+        tArmRZ = rig.baseArmRZ + sway * 0.045;
+        tElbowRX = rig.baseElbowRX + this.organicBreath(elapsed - 0.25, sk.phase) * 0.065;
       }
       rig.armR.rotation.x += (tArmRX - rig.armR.rotation.x) * armAlpha;
       rig.armR.rotation.z += (tArmRZ - rig.armR.rotation.z) * armAlpha;
       rig.elbowR.rotation.x += (tElbowRX - rig.elbowR.rotation.x) * armAlpha;
 
-      this.stabilizeHeldLantern(
-        rig,
-        Math.sin(elapsed * 2.4 + sk.phase) * 0.05,
-        Math.cos(elapsed * 2.1 + sk.phase) * 0.04,
-      );
+      this.updateHeldLanternSpring(rig, dt, elapsed, sk.phase, windStrength, 0, 0);
 
       // Soft frosty breath wisps when customer is within 12m
       if (distSq < 144) {
@@ -4922,13 +5305,17 @@ export class LivingMarketSystem {
       ? Math.sin((1.0 - this.carolerApplauseTimer / 3.2) * Math.PI)
       : 0;
 
-    // 3/4 waltz rhythm (~126 beats/min -> measure ~1.43s, smooth sway at 2.15 rad/s)
-    const waltzSway = Math.sin(elapsed * 2.15);
-    const waltzLift = Math.abs(Math.sin(elapsed * 2.15)) * 0.015;
+    // 3/4 waltz musical phrase (~126 beats/min) with multi-harmonic phrase swell
+    const waltzSway = Math.sin(elapsed * 2.15) * 0.78 + Math.sin(elapsed * 1.075) * 0.22;
+    const waltzLift = Math.abs(Math.sin(elapsed * 2.15)) * 0.013;
+    const armAlpha = 1 - Math.exp(-8.5 * dt);
+    const saccadeAlpha = 1 - Math.exp(-8.5 * dt);
 
     const cdx = playerPosition.x - this.carolerCenter.x;
     const cdz = playerPosition.z - this.carolerCenter.z;
-    const nearCarolers = cdx * cdx + cdz * cdz < 256; // 16m for frosty singing breath wisps
+    const distCenterSq = cdx * cdx + cdz * cdz;
+    const nearCarolers = distCenterSq < 256; // 16m for frosty singing breath wisps
+    const playerClose = distCenterSq < 100; // 10m warm audience eye contact
 
     for (let i = 0; i < this.carolers.length; i++) {
       const c = this.carolers[i];
@@ -4937,62 +5324,130 @@ export class LivingMarketSystem {
       c.blinkTimer = this.updateBlink(rig.eyelidPivot, dt, c.blinkTimer);
       this.updateScarfFlutter(rig.scarfTailPivot, elapsed, c.phase, windStrength, 0);
 
-      if (applauding) {
-        // Warm coordinated waist-hinged Victorian bow & cheerful bent-elbow wave!
-        rig.torsoPivot.rotation.x = 0.32 * applauseEnv;
-        rig.torsoPivot.rotation.z = waltzSway * 0.035;
-        rig.torsoPivot.rotation.y = Math.sin(elapsed * 2.4 + c.phase) * 0.06 * applauseEnv;
-        rig.torsoPivot.position.y = 0.74 + 0.01 * applauseEnv;
-        rig.headPivot.rotation.x = 0.14 * applauseEnv;
-        rig.headPivot.rotation.y = Math.sin(elapsed * 3.5 + c.phase) * 0.15;
+      const breath = this.organicBreath(elapsed, c.phase);
 
-        const wave = Math.sin(elapsed * 8.5 + c.phase);
-        rig.armL.rotation.x = -0.95 * applauseEnv + wave * 0.14 * applauseEnv;
-        rig.armL.rotation.z = 0.44 * applauseEnv + Math.cos(elapsed * 8.5 + c.phase) * 0.18 * applauseEnv;
-        rig.elbowL.rotation.x = rig.baseElbowLX * (1 - applauseEnv) + (-1.05 + wave * 0.24) * applauseEnv;
+      // Center-of-Mass Pelvic Counterbalance on bows (hips pull back -0.055m & dip -0.018m; boots stay planted on root!)
+      rig.pelvisPivot.position.z = -0.055 * applauseEnv;
+      rig.pelvisPivot.position.y = -0.018 * applauseEnv;
+      rig.pelvisPivot.position.x = waltzSway * 0.014 * (1 - applauseEnv);
+
+      // Human Gaze Hold + Crisp Saccade State Machine (songbook -> audience/player -> fellow singer -> Hero Tree)
+      let targetHeadYaw = c.gazeYaw;
+      let targetHeadPitch = c.gazePitch;
+      if (applauding) {
+        if (playerClose) {
+          const relP = wrapAnglePi(Math.atan2(playerPosition.x - c.position.x, playerPosition.z - c.position.z) - c.baseYaw);
+          targetHeadYaw = THREE.MathUtils.clamp(relP, -0.58, 0.58);
+        } else {
+          targetHeadYaw = 0;
+        }
+        targetHeadPitch = 0.14 * applauseEnv;
+      } else {
+        c.gazeHoldTimer -= dt;
+        if (c.gazeHoldTimer <= 0) {
+          c.gazeHoldTimer = 1.6 + this.rng() * 2.4;
+          const pick = this.rng();
+          if (!c.isLanternHolder && pick < 0.34) {
+            // Glance down at open leather carol hymnal
+            c.gazeYaw = (this.rng() - 0.5) * 0.12;
+            c.gazePitch = 0.20;
+          } else if (pick < 0.66 && playerClose) {
+            // Warm singing gaze out toward player
+            const relP = wrapAnglePi(Math.atan2(playerPosition.x - c.position.x, playerPosition.z - c.position.z) - c.baseYaw);
+            c.gazeYaw = THREE.MathUtils.clamp(relP, -0.62, 0.62);
+            c.gazePitch = -0.04;
+          } else if (pick < 0.84) {
+            // Musical cue glance toward neighboring singer in the semicircle
+            const sideDir = i === 0 ? 1 : i === this.carolers.length - 1 ? -1 : this.rng() < 0.5 ? -1 : 1;
+            c.gazeYaw = sideDir * 0.42;
+            c.gazePitch = -0.02;
+          } else {
+            // Lift chin slightly toward glowing Hero Christmas Tree star while holding high note
+            c.gazeYaw = (this.rng() - 0.5) * 0.26;
+            c.gazePitch = -0.18;
+          }
+        }
+        targetHeadYaw = c.gazeYaw;
+        targetHeadPitch = c.gazePitch;
+      }
+
+      c.headYaw += (targetHeadYaw - c.headYaw) * saccadeAlpha;
+      c.headPitch += (targetHeadPitch - c.headPitch) * saccadeAlpha;
+      rig.headPivot.rotation.y = c.headYaw;
+      rig.headPivot.rotation.x = c.headPitch + breath * 0.016;
+
+      let tArmLX: number;
+      let tArmLZ: number;
+      let tElbowLX: number;
+      let tArmRX: number;
+      let tArmRZ: number;
+      let tElbowRX: number;
+
+      if (applauding) {
+        // Warm coordinated waist-hinged Victorian bow & cheerful bent-elbow wave with forearm lag!
+        rig.torsoPivot.rotation.x = 0.32 * applauseEnv;
+        rig.torsoPivot.rotation.z = waltzSway * 0.032;
+        rig.torsoPivot.rotation.y = Math.sin(elapsed * 2.1 + c.phase) * 0.05 * applauseEnv;
+        rig.torsoPivot.position.y = 0.74 + 0.008 * applauseEnv;
+
+        const wave = Math.sin(elapsed * 8.2 + c.phase);
+        const waveLag = Math.sin(elapsed * 8.2 + c.phase - 0.52);
+        tArmLX = -0.92 * applauseEnv + wave * 0.14 * applauseEnv;
+        tArmLZ = 0.44 * applauseEnv + Math.cos(elapsed * 8.2 + c.phase) * 0.16 * applauseEnv;
+        tElbowLX = rig.baseElbowLX * (1 - applauseEnv) + (-1.04 + waveLag * 0.24) * applauseEnv;
         if (!c.isLanternHolder) {
-          rig.armR.rotation.x = rig.baseArmRX * (1 - applauseEnv * 0.4);
-          rig.armR.rotation.z = rig.baseArmRZ;
-          rig.elbowR.rotation.x = rig.baseElbowRX * (1 - applauseEnv * 0.35);
+          tArmRX = rig.baseArmRX * (1 - applauseEnv * 0.4);
+          tArmRZ = rig.baseArmRZ;
+          tElbowRX = rig.baseElbowRX * (1 - applauseEnv * 0.35);
+        } else {
+          tArmRX = rig.baseArmRX;
+          tArmRZ = rig.baseArmRZ;
+          tElbowRX = rig.baseElbowRX;
         }
       } else {
-        rig.torsoPivot.rotation.x = Math.sin(elapsed * 1.45 + c.phase) * 0.03;
-        rig.torsoPivot.rotation.z = waltzSway * 0.062;
-        rig.torsoPivot.rotation.y = Math.sin(elapsed * 1.07 + c.phase) * 0.05;
-        rig.torsoPivot.position.y = 0.74 + waltzLift;
-
-        rig.headPivot.rotation.y = Math.sin(elapsed * 1.07 + c.phase) * 0.14;
-        rig.headPivot.rotation.x = -0.06 + Math.sin(elapsed * 2.15 + c.phase) * 0.055;
+        rig.torsoPivot.rotation.x = breath * 0.024;
+        rig.torsoPivot.rotation.z = waltzSway * 0.058;
+        rig.torsoPivot.rotation.y = this.organicSway(elapsed, c.phase) * 0.042;
+        rig.torsoPivot.position.y = 0.74 + waltzLift + breath * 0.005;
 
         if (c.isLanternHolder) {
-          // Expressive conductor-style 3/4 waltz rhythm with left forearm while holding pole lantern steady
-          rig.armL.rotation.x = -0.28 + waltzSway * 0.14;
-          rig.armL.rotation.z = 0.18 + Math.cos(elapsed * 2.15) * 0.10;
-          rig.elbowL.rotation.x = -0.92 + Math.sin(elapsed * 2.15 - 0.4) * 0.18;
-          rig.armR.rotation.x = rig.baseArmRX + waltzSway * 0.05;
-          rig.armR.rotation.z = rig.baseArmRZ;
-          rig.elbowR.rotation.x = rig.baseElbowRX + waltzSway * 0.04;
+          // Expressive conductor-style 3/4 waltz rhythm with forearm follow-through while holding pole lantern steady
+          tArmLX = -0.28 + waltzSway * 0.14;
+          tArmLZ = 0.18 + Math.cos(elapsed * 2.15) * 0.10;
+          tElbowLX = -0.92 + Math.sin(elapsed * 2.15 - 0.48) * 0.18;
+          tArmRX = rig.baseArmRX + waltzSway * 0.045;
+          tArmRZ = rig.baseArmRZ;
+          tElbowRX = rig.baseElbowRX + Math.sin(elapsed * 2.15 - 0.42) * 0.04;
         } else {
           // Songbooks gently rising and breathing in 3/4 harmony with bent elbows
-          const swell = Math.sin(elapsed * 2.15 + c.phase);
-          rig.armL.rotation.x = rig.baseArmLX + swell * 0.06;
-          rig.armL.rotation.z = rig.baseArmLZ;
-          rig.elbowL.rotation.x = rig.baseElbowLX + swell * 0.08;
-          rig.armR.rotation.x = rig.baseArmRX + swell * 0.06;
-          rig.armR.rotation.z = rig.baseArmRZ;
-          rig.elbowR.rotation.x = rig.baseElbowRX + swell * 0.08;
+          const swell = Math.sin(elapsed * 2.15 + c.phase) * 0.7 + breath * 0.3;
+          const swellLag = Math.sin(elapsed * 2.15 + c.phase - 0.40) * 0.7 + breath * 0.3;
+          tArmLX = rig.baseArmLX + swell * 0.06;
+          tArmLZ = rig.baseArmLZ;
+          tElbowLX = rig.baseElbowLX + swellLag * 0.08;
+          tArmRX = rig.baseArmRX + swell * 0.06;
+          tArmRZ = rig.baseArmRZ;
+          tElbowRX = rig.baseElbowRX + swellLag * 0.08;
         }
       }
 
-      this.stabilizeHeldLantern(rig, waltzSway * 0.03, waltzSway * 0.025);
+      rig.armL.rotation.x += (tArmLX - rig.armL.rotation.x) * armAlpha;
+      rig.armL.rotation.z += (tArmLZ - rig.armL.rotation.z) * armAlpha;
+      rig.elbowL.rotation.x += (tElbowLX - rig.elbowL.rotation.x) * armAlpha;
+      rig.armR.rotation.x += (tArmRX - rig.armR.rotation.x) * armAlpha;
+      rig.armR.rotation.z += (tArmRZ - rig.armR.rotation.z) * armAlpha;
+      rig.elbowR.rotation.x += (tElbowRX - rig.elbowR.rotation.x) * armAlpha;
+
+      this.updateHeldLanternSpring(rig, dt, elapsed, c.phase, windStrength, 0, waltzSway * 0.08);
 
       // Rhythmic frosty singing breath wisps floating into the pole lantern light!
       if (nearCarolers) {
         c.breathTimer -= dt;
         if (c.breathTimer <= 0) {
           c.breathTimer = 1.9 + this.rng() * 1.1;
-          const fx = Math.sin(c.baseYaw);
-          const fz = Math.cos(c.baseYaw);
+          const lookYaw = c.baseYaw + c.headYaw;
+          const fx = Math.sin(lookYaw);
+          const fz = Math.cos(lookYaw);
           this.spawnBreathWisp(
             c.position.x + fx * rig.mouthLocalZ,
             c.position.y + rig.mouthLocalY,
@@ -5016,6 +5471,9 @@ export class LivingMarketSystem {
     const trainExciting =
       trainEvent.state === 'decelerating' || trainEvent.state === 'stopped';
     const armAlpha = 1 - Math.exp(-8.0 * dt);
+    const saccadeAlpha = 1 - Math.exp(-8.5 * dt);
+    const locoX = trainEvent.locoPosition.x;
+    const locoZ = trainEvent.locoPosition.z;
 
     for (let i = 0; i < this.passengers.length; i++) {
       const p = this.passengers[i];
@@ -5024,54 +5482,116 @@ export class LivingMarketSystem {
       p.blinkTimer = this.updateBlink(rig.eyelidPivot, dt, p.blinkTimer);
       this.updateScarfFlutter(rig.scarfTailPivot, elapsed, p.phase, windStrength, 0);
 
+      const breath = this.organicBreath(elapsed, p.phase);
+      const sway = this.organicSway(elapsed, p.phase);
+
       const targetYaw = trainExciting ? p.baseYaw : p.chatTargetYaw;
       rig.root.rotation.y = lerpAngle(rig.root.rotation.y, targetYaw, 1 - Math.exp(-3.5 * dt));
+
+      const dx = playerPosition.x - p.position.x;
+      const dz = playerPosition.z - p.position.z;
+      const distSq = dx * dx + dz * dz;
+
+      // Human Gaze Hold + Crisp Saccade State Machine
+      let targetHeadYaw = p.gazeYaw;
+      let targetHeadPitch = p.gazePitch;
+      if (trainExciting) {
+        // Excitedly track the Winterbahn steam locomotive arriving at Platform 1!
+        const relLoco = wrapAnglePi(Math.atan2(locoX - p.position.x, locoZ - p.position.z) - rig.root.rotation.y);
+        targetHeadYaw = THREE.MathUtils.clamp(relLoco, -0.78, 0.78);
+        targetHeadPitch = -0.05;
+      } else if (distSq < 36 && distSq > 0.01) {
+        const relPlayer = wrapAnglePi(Math.atan2(dx, dz) - rig.root.rotation.y);
+        targetHeadYaw = THREE.MathUtils.clamp(relPlayer, -0.70, 0.70);
+        targetHeadPitch = 0;
+      } else {
+        p.gazeHoldTimer -= dt;
+        if (p.gazeHoldTimer <= 0) {
+          p.gazeHoldTimer = 1.8 + this.rng() * 2.4;
+          const pick = this.rng();
+          if (pick < 0.40) {
+            // Glance down the tracks watching for the Winterbahn steam locomotive
+            p.gazeYaw = i === 0 ? -0.32 : 0.32;
+            p.gazePitch = -0.02;
+          } else if (pick < 0.74) {
+            // Warm conversational glance toward fellow platform passenger
+            p.gazeYaw = i === 0 ? 0.36 : -0.36;
+            p.gazePitch = 0.02;
+          } else {
+            // Admire the glowing Hero Christmas Tree & market stalls
+            const relTree = wrapAnglePi(Math.atan2(-p.position.x, -p.position.z) - rig.root.rotation.y);
+            p.gazeYaw = THREE.MathUtils.clamp(relTree, -0.68, 0.68);
+            p.gazePitch = -0.10;
+          }
+        }
+        targetHeadYaw = p.gazeYaw;
+        targetHeadPitch = p.gazePitch;
+      }
+
+      p.headYaw += (targetHeadYaw - p.headYaw) * saccadeAlpha;
+      p.headPitch += (targetHeadPitch - p.headPitch) * saccadeAlpha;
+      rig.headPivot.rotation.y = p.headYaw;
+      rig.headPivot.rotation.x = p.headPitch + breath * 0.014;
+
+      rig.pelvisPivot.position.x = sway * 0.012;
 
       let tArmLX: number;
       let tArmLZ: number;
       let tElbowLX: number;
+      let tArmRX: number;
+      let tArmRZ: number;
+      let tElbowRX: number;
 
       if (trainExciting) {
-        // Eager joyful bent-elbow waving as the Winterbahn steam locomotive pulls into Platform 1!
-        const wave = Math.sin(elapsed * 9.5 + p.phase);
-        rig.torsoPivot.position.y = 0.74 + Math.abs(Math.sin(elapsed * 5.2 + p.phase)) * 0.020;
-        rig.torsoPivot.rotation.z = Math.sin(elapsed * 3.2 + p.phase) * 0.04;
+        // Eager joyful bent-elbow waving with forearm follow-through lag as Winterbahn arrives!
+        const wave = Math.sin(elapsed * 9.0 + p.phase);
+        const waveLag = Math.sin(elapsed * 9.0 + p.phase - 0.52);
+        rig.torsoPivot.position.y = 0.74 + Math.abs(Math.sin(elapsed * 4.8 + p.phase)) * 0.018;
+        rig.torsoPivot.rotation.z = Math.sin(elapsed * 2.8 + p.phase) * 0.036;
         rig.torsoPivot.rotation.x = 0.03;
-        rig.headPivot.rotation.y = Math.sin(elapsed * 2.0 + p.phase) * 0.14;
-        tArmLX = -1.12 + wave * 0.16;
-        tArmLZ = 0.54 + Math.cos(elapsed * 9.5 + p.phase) * 0.20;
-        tElbowLX = -1.12 + wave * 0.24;
+        tArmLX = -1.10 + wave * 0.16;
+        tArmLZ = 0.52 + Math.cos(elapsed * 9.0 + p.phase) * 0.18;
+        tElbowLX = -1.10 + waveLag * 0.24;
+        tArmRX = rig.baseArmRX + breath * 0.045;
+        tArmRZ = rig.baseArmRZ;
+        tElbowRX = rig.baseElbowRX + breath * 0.045;
       } else {
-        // Warm cozy waiting & chatting
-        rig.torsoPivot.position.y = 0.74 + Math.sin(elapsed * 1.8 + p.phase) * 0.008;
-        rig.torsoPivot.rotation.z = Math.sin(elapsed * 1.0 + p.phase) * 0.025;
-        rig.torsoPivot.rotation.x = 0.01;
-        rig.headPivot.rotation.y = Math.sin(elapsed * 1.3 + p.phase) * 0.18;
-        tArmLX = rig.baseArmLX - 0.18 + Math.sin(elapsed * 2.2 + p.phase) * 0.08;
-        tArmLZ = rig.baseArmLZ + 0.08;
-        tElbowLX = -0.68 + Math.sin(elapsed * 2.2 + p.phase) * 0.12;
+        // Warm cozy waiting & chatting (2-handed gift cradling preserved for gift carrier!)
+        rig.torsoPivot.position.y = 0.74 + breath * 0.007;
+        rig.torsoPivot.rotation.z = sway * 0.022;
+        rig.torsoPivot.rotation.x = breath * 0.012;
+        if (rig.prop === 'gift') {
+          tArmLX = rig.baseArmLX + breath * 0.03;
+          tArmLZ = rig.baseArmLZ;
+          tElbowLX = rig.baseElbowLX - breath * 0.03;
+          tArmRX = rig.baseArmRX + breath * 0.03;
+          tArmRZ = rig.baseArmRZ;
+          tElbowRX = rig.baseElbowRX - breath * 0.03;
+        } else {
+          tArmLX = rig.baseArmLX - 0.18 + breath * 0.06;
+          tArmLZ = rig.baseArmLZ + 0.08 + sway * 0.03;
+          tElbowLX = -0.68 + this.organicBreath(elapsed - 0.25, p.phase) * 0.09;
+          tArmRX = rig.baseArmRX + breath * 0.05;
+          tArmRZ = rig.baseArmRZ;
+          tElbowRX = rig.baseElbowRX + this.organicBreath(elapsed - 0.25, p.phase) * 0.05;
+        }
       }
 
       rig.armL.rotation.x += (tArmLX - rig.armL.rotation.x) * armAlpha;
       rig.armL.rotation.z += (tArmLZ - rig.armL.rotation.z) * armAlpha;
       rig.elbowL.rotation.x += (tElbowLX - rig.elbowL.rotation.x) * armAlpha;
-      rig.armR.rotation.x = rig.baseArmRX + Math.sin(elapsed * 1.7 + p.phase) * 0.06;
-      rig.elbowR.rotation.x = rig.baseElbowRX + Math.sin(elapsed * 1.7 + p.phase) * 0.06;
+      rig.armR.rotation.x += (tArmRX - rig.armR.rotation.x) * armAlpha;
+      rig.armR.rotation.z += (tArmRZ - rig.armR.rotation.z) * armAlpha;
+      rig.elbowR.rotation.x += (tElbowRX - rig.elbowR.rotation.x) * armAlpha;
 
-      this.stabilizeHeldLantern(
-        rig,
-        Math.sin(elapsed * 2.2 + p.phase) * 0.05,
-        Math.cos(elapsed * 1.9 + p.phase) * 0.04,
-      );
+      this.updateHeldLanternSpring(rig, dt, elapsed, p.phase, windStrength, 0, 0);
 
       // Occasional frosty breath wisps when player is near Winterbahn Station
-      const dx = playerPosition.x - p.position.x;
-      const dz = playerPosition.z - p.position.z;
-      if (dx * dx + dz * dz < 225) {
+      if (distSq < 225) {
         p.breathTimer -= dt;
         if (p.breathTimer <= 0) {
           p.breathTimer = 2.6 + this.rng() * 1.6;
-          const yaw = rig.root.rotation.y;
+          const yaw = rig.root.rotation.y + p.headYaw;
           const fx = Math.sin(yaw);
           const fz = Math.cos(yaw);
           this.spawnBreathWisp(
@@ -5096,15 +5616,20 @@ export class LivingMarketSystem {
   ): void {
     const rig = this.engineerRig;
     const speed = trainEvent.speed;
+    const armAlpha = 1 - Math.exp(-8.5 * dt);
+    const saccadeAlpha = 1 - Math.exp(-8.5 * dt);
 
     this.engineerBlinkTimer = this.updateBlink(rig.eyelidPivot, dt, this.engineerBlinkTimer);
     this.updateScarfFlutter(rig.scarfTailPivot, elapsed, 0.7, windStrength + Math.min(1.2, speed * 0.25), 0);
 
+    const breath = this.organicBreath(elapsed, 0.7);
+    const sway = this.organicSway(elapsed, 1.1);
+
     // Subtle mechanical chug bob synced with steam locomotive wheel motion
     const chugBob = Math.sin(trainEvent.wheelPhase * 2.0) * Math.min(0.022, speed * 0.006);
     rig.root.position.y = this.engineerBaseY + chugBob;
-    rig.torsoPivot.position.y = 0.74;
-    rig.torsoPivot.rotation.z = Math.sin(elapsed * 2.4) * 0.03;
+    rig.torsoPivot.position.y = 0.74 + breath * 0.005;
+    rig.torsoPivot.rotation.z = sway * 0.028;
 
     // Check distance from locomotive to player OR arriving/stopped at Winterbahn Station
     this.tmpLocoWorld.copy(trainEvent.locoPosition);
@@ -5117,26 +5642,69 @@ export class LivingMarketSystem {
       trainEvent.state === 'stopped' ||
       trainEvent.whistleEvent !== null;
 
+    // Deliberate Gaze Hold + Saccade for Engineer
+    let targetYaw = this.engineerGazeYaw;
+    let targetPitch = this.engineerGazePitch;
     if (waving) {
-      // Lean cheerily toward open plaza-side cab window (+X) and wave bent left arm warmly!
-      const wave = Math.sin(elapsed * 8.8);
-      rig.headPivot.rotation.y = 0.45 + Math.sin(elapsed * 2.6) * 0.14;
-      rig.armL.rotation.x = -1.05 + wave * 0.16;
-      rig.armL.rotation.z = 0.62 + Math.cos(elapsed * 8.8) * 0.20;
-      rig.elbowL.rotation.x = -1.02 + wave * 0.24;
-      // Right hand rests naturally on brass throttle lever with bent elbow
-      rig.armR.rotation.x = -0.35 + Math.sin(elapsed * 3.0) * 0.05;
-      rig.armR.rotation.z = 0.06;
-      rig.elbowR.rotation.x = -0.82;
+      targetYaw = 0.50;
+      targetPitch = 0.04;
     } else {
-      rig.headPivot.rotation.y = Math.sin(elapsed * 0.85) * 0.16;
-      rig.armL.rotation.x = -0.25 + Math.sin(elapsed * 1.8) * 0.06;
-      rig.armL.rotation.z = 0.14;
-      rig.elbowL.rotation.x = -0.58 + Math.sin(elapsed * 1.8) * 0.08;
-      rig.armR.rotation.x = -0.38 + Math.sin(trainEvent.wheelPhase) * 0.04;
-      rig.armR.rotation.z = 0.05;
-      rig.elbowR.rotation.x = -0.85;
+      this.engineerGazeHoldTimer -= dt;
+      if (this.engineerGazeHoldTimer <= 0) {
+        this.engineerGazeHoldTimer = 1.8 + this.rng() * 2.4;
+        const pick = this.rng();
+        if (pick < 0.45) {
+          this.engineerGazeYaw = 0.05; // eyes ahead down Winterbahn rails
+          this.engineerGazePitch = -0.02;
+        } else if (pick < 0.75) {
+          this.engineerGazeYaw = -0.24; // checking brass boiler pressure gauges
+          this.engineerGazePitch = 0.16;
+        } else {
+          this.engineerGazeYaw = 0.38; // glancing out cab window across plaza
+          this.engineerGazePitch = 0.02;
+        }
+      }
+      targetYaw = this.engineerGazeYaw;
+      targetPitch = this.engineerGazePitch;
     }
+    this.engineerHeadYaw += (targetYaw - this.engineerHeadYaw) * saccadeAlpha;
+    this.engineerHeadPitch += (targetPitch - this.engineerHeadPitch) * saccadeAlpha;
+    rig.headPivot.rotation.y = this.engineerHeadYaw;
+    rig.headPivot.rotation.x = this.engineerHeadPitch + breath * 0.012;
+
+    let tArmLX: number;
+    let tArmLZ: number;
+    let tElbowLX: number;
+    let tArmRX: number;
+    let tArmRZ: number;
+    let tElbowRX: number;
+
+    if (waving) {
+      // Lean cheerily toward open plaza-side cab window (+X) and wave bent left arm with elbow lag!
+      const wave = Math.sin(elapsed * 8.4);
+      const waveLag = Math.sin(elapsed * 8.4 - 0.52);
+      tArmLX = -1.04 + wave * 0.16;
+      tArmLZ = 0.60 + Math.cos(elapsed * 8.4) * 0.18;
+      tElbowLX = -1.02 + waveLag * 0.24;
+      // Right hand rests naturally on brass throttle lever with bent elbow
+      tArmRX = -0.35 + breath * 0.04;
+      tArmRZ = 0.06;
+      tElbowRX = -0.82;
+    } else {
+      tArmLX = -0.25 + breath * 0.045;
+      tArmLZ = 0.14;
+      tElbowLX = -0.58 + this.organicBreath(elapsed - 0.24, 0.7) * 0.06;
+      tArmRX = -0.38 + Math.sin(trainEvent.wheelPhase) * 0.04;
+      tArmRZ = 0.05;
+      tElbowRX = -0.85;
+    }
+
+    rig.armL.rotation.x += (tArmLX - rig.armL.rotation.x) * armAlpha;
+    rig.armL.rotation.z += (tArmLZ - rig.armL.rotation.z) * armAlpha;
+    rig.elbowL.rotation.x += (tElbowLX - rig.elbowL.rotation.x) * armAlpha;
+    rig.armR.rotation.x += (tArmRX - rig.armR.rotation.x) * armAlpha;
+    rig.armR.rotation.z += (tArmRZ - rig.armR.rotation.z) * armAlpha;
+    rig.elbowR.rotation.x += (tElbowRX - rig.elbowR.rotation.x) * armAlpha;
   }
 
   private updateStrollingVisitors(
@@ -5284,25 +5852,79 @@ export class LivingMarketSystem {
       }
 
       const wy = this.sampleCachedGroundY(wx, wz);
+
+      // Measure actual ground displacement (clamped <= 0.35m) so planted boots NEVER ice-skate!
+      const moveDx = wx - v.prevX;
+      const moveDz = wz - v.prevZ;
+      const rawDist = Math.hypot(moveDx, moveDz);
+      const dDist = Math.min(0.35, rawDist);
+      v.prevX = wx;
+      v.prevZ = wz;
+
       v.worldX = wx;
       v.worldY = wy;
       v.worldZ = wz;
 
-      // Compute smooth body yaw (faces travel direction while strolling, or POI while paused)
-      const desiredYaw = isPaused
-        ? Math.atan2(v.pauseLookX - wx, v.pauseLookZ - wz)
-        : Math.atan2(tx, tz);
-      v.currentYaw = lerpAngle(v.currentYaw, desiredYaw, 1 - Math.exp(-5.5 * stepDt));
+      // Align body yaw smoothly with actual travel vector while strolling, or POI while paused
+      let desiredYaw: number;
+      if (isPaused) {
+        desiredYaw = Math.atan2(v.pauseLookX - wx, v.pauseLookZ - wz);
+      } else if (rawDist > 0.0025) {
+        const invD = 1 / rawDist;
+        const steerX = tx * 0.45 + moveDx * invD * 0.55;
+        const steerZ = tz * 0.45 + moveDz * invD * 0.55;
+        desiredYaw = Math.atan2(steerX, steerZ);
+      } else {
+        desiredYaw = Math.atan2(tx, tz);
+      }
+      v.currentYaw = lerpAngle(v.currentYaw, desiredYaw, 1 - Math.exp(-5.8 * stepDt));
 
       const rig = v.rig;
       rig.root.position.set(wx, wy, wz);
       rig.root.rotation.y = v.currentYaw;
 
-      // Natural blinking & dynamic scarf flutter in wind + stride breeze
-      v.blinkTimer = this.updateBlink(rig.eyelidPivot, stepDt, v.blinkTimer);
+      // Measure horizontal acceleration in character frame for real lantern pendulum inertia
+      let lanternSurgeFwd = 0;
+      let lanternSurgeLat = 0;
+      if (rig.propPivot && stepDt > 1e-4) {
+        const velX = moveDx / stepDt;
+        const velZ = moveDz / stepDt;
+        if (rig.lanternInit) {
+          const accX = THREE.MathUtils.clamp((velX - rig.prevHandX) / stepDt, -6.0, 6.0);
+          const accZ = THREE.MathUtils.clamp((velZ - rig.prevHandZ) / stepDt, -6.0, 6.0);
+          const fwdX = Math.sin(v.currentYaw);
+          const fwdZ = Math.cos(v.currentYaw);
+          const rgtX = fwdZ;
+          const rgtZ = -fwdX;
+          lanternSurgeFwd = -(accX * fwdX + accZ * fwdZ) * 0.22;
+          lanternSurgeLat = -(accX * rgtX + accZ * rgtZ) * 0.22;
+        }
+        rig.prevHandX = velX;
+        rig.prevHandZ = velZ;
+      }
 
-      // Smooth continuous walkBlend (eliminates jerky start/stop snapping!)
-      const targetWalk = !isPaused && moveFactor > 0.01 ? 1.0 : 0.0;
+      // Natural blinking & multi-harmonic breathing
+      v.blinkTimer = this.updateBlink(rig.eyelidPivot, stepDt, v.blinkTimer);
+      const breath = this.organicBreath(elapsed, v.phase);
+      const sway = this.organicSway(elapsed, v.phase);
+
+      // Advance stridePhase strictly proportional to actual ground distance traveled (ZERO foot-slide!)
+      const legAmp = v.isChild ? 0.56 : 0.45;
+      const kneeSwingAmp = v.isChild ? 1.0 : 0.84;
+      const fullStrideDist = 4 * 0.77 * Math.sin(legAmp) * rig.scale;
+      if (dDist > 1e-5) {
+        v.stridePhase += (dDist / Math.max(0.25, fullStrideDist)) * Math.PI * 2;
+        if (v.stridePhase > Math.PI * 200) {
+          v.stridePhase -= Math.PI * 200;
+        }
+      }
+
+      // Smooth continuous walkBlend tied to actual ground motion (eliminates start/stop popping!)
+      const actualSpeed = stepDt > 1e-4 ? dDist / stepDt : 0;
+      const targetWalk =
+        !isPaused && moveFactor > 0.01
+          ? THREE.MathUtils.clamp(actualSpeed / Math.max(0.30, v.walkSpeed * 0.52), 0, 1)
+          : 0.0;
       v.walkBlend += (targetWalk - v.walkBlend) * (1 - Math.exp(-7.5 * stepDt));
       const wb = v.walkBlend;
 
@@ -5339,77 +5961,147 @@ export class LivingMarketSystem {
         }
       }
 
-      // Check nearby train or player for lively head tracking & waves!
+      // Human Gaze Hold + Crisp Saccade State Machine (zero windshield-wiper head shaking!)
       const locoDx = locoX - wx;
       const locoDz = locoZ - wz;
       const nearTrain = locoDx * locoDx + locoDz * locoDz < 132.25; // 11.5m
       const nearPlayer = playerDistSq < 20.25; // 4.5m polite friendly glance
+      const isInCouple = partner !== null || v.lateralOffset > 0.1;
 
-      let targetHeadYaw = Math.sin(elapsed * 0.8 + v.phase) * 0.14;
-      let targetHeadPitch = -sipWeight * 0.14; // slight cozy tilt while sipping warm Glühwein
+      let targetHeadYaw = v.gazeYaw;
+      let targetHeadPitch = v.gazePitch;
 
-      if (isPaused && v.pauseActivity === 'admire-tree') {
-        targetHeadPitch = -0.38; // gazing up in wonder at 14m Hero Christmas Tree!
-        targetHeadYaw = Math.sin(elapsed * 0.9 + v.phase) * 0.2;
-      } else if (nearTrain) {
+      if (nearTrain) {
         const relTrain = wrapAnglePi(Math.atan2(locoDx, locoDz) - v.currentYaw);
         targetHeadYaw = THREE.MathUtils.clamp(relTrain, -0.82, 0.82);
         targetHeadPitch = -0.08;
       } else if (nearPlayer) {
         const relPlayer = wrapAnglePi(Math.atan2(playerX - wx, playerZ - wz) - v.currentYaw);
         targetHeadYaw = THREE.MathUtils.clamp(relPlayer, -0.72, 0.72);
-      } else if (isPaused && (partner || v.lateralOffset > 0.1)) {
-        // Couples exchange warm glances while paused at a stall or tree!
-        const chatWave = Math.sin(elapsed * 1.45 + v.phase);
-        if (chatWave > 0.25) {
-          targetHeadYaw = (v.lateralOffset > 0 ? -0.45 : 0.45) * chatWave;
+        targetHeadPitch = v.isChild ? -0.18 : 0.0;
+      } else {
+        v.gazeHoldTimer -= stepDt;
+        if (v.gazeHoldTimer <= 0) {
+          v.gazeHoldTimer = 1.6 + this.rng() * 2.6; // steady 1.6–4.2s glance hold
+          const pick = this.rng();
+          if (isPaused) {
+            if (v.pauseActivity === 'admire-tree') {
+              if (isInCouple && pick < 0.28) {
+                v.gazeYaw = v.lateralOffset > 0 ? -0.48 : 0.48;
+                v.gazePitch = -0.04;
+              } else {
+                v.gazeYaw = (this.rng() - 0.5) * 0.36;
+                v.gazePitch = -0.32 - this.rng() * 0.12; // admiring 14m Hero Christmas Tree star!
+              }
+            } else if (v.pauseActivity === 'warm-hands') {
+              if (isInCouple && pick < 0.32) {
+                v.gazeYaw = v.lateralOffset > 0 ? -0.48 : 0.48;
+                v.gazePitch = 0.02;
+              } else if (pick < 0.74) {
+                v.gazeYaw = (this.rng() - 0.5) * 0.24;
+                v.gazePitch = 0.16 + this.rng() * 0.08; // gazing down at crackling fire basket
+              } else {
+                const relTree = wrapAnglePi(Math.atan2(-wx, -wz) - v.currentYaw);
+                v.gazeYaw = THREE.MathUtils.clamp(relTree, -0.66, 0.66);
+                v.gazePitch = -0.14;
+              }
+            } else {
+              // Browsing market stall counter
+              if (isInCouple && pick < 0.32) {
+                v.gazeYaw = v.lateralOffset > 0 ? -0.50 : 0.50;
+                v.gazePitch = 0.02;
+              } else {
+                v.gazeYaw = (this.rng() - 0.5) * 0.52;
+                v.gazePitch = 0.02 + this.rng() * 0.14;
+              }
+            }
+          } else {
+            // Strolling along promenade: deliberate glances at path ahead, Hero Tree star, partner, or stalls
+            if (pick < 0.38) {
+              v.gazeYaw = (this.rng() - 0.5) * 0.14;
+              v.gazePitch = v.isChild ? -0.06 : 0.01;
+            } else if (pick < 0.62) {
+              const relTree = wrapAnglePi(Math.atan2(-wx, -wz) - v.currentYaw);
+              v.gazeYaw = THREE.MathUtils.clamp(relTree, -0.66, 0.66);
+              v.gazePitch = -0.18 - (v.isChild ? 0.08 : 0);
+            } else if (isInCouple && pick < 0.84) {
+              v.gazeYaw = v.lateralOffset > 0 ? -0.48 : 0.48;
+              v.gazePitch = 0.0;
+            } else {
+              v.gazeYaw = (this.rng() - 0.5) * 0.92;
+              v.gazePitch = v.isChild ? -0.12 : 0.02;
+            }
+          }
         }
+        targetHeadYaw = v.gazeYaw;
+        targetHeadPitch = v.gazePitch;
       }
 
-      const headAlpha = 1 - Math.exp(-5.5 * stepDt);
-      v.headYaw += (targetHeadYaw - v.headYaw) * headAlpha;
-      v.headPitch += (targetHeadPitch - v.headPitch) * headAlpha;
+      const saccadeAlpha = 1 - Math.exp(-8.5 * stepDt);
+      v.headYaw += (targetHeadYaw - v.headYaw) * saccadeAlpha;
+      v.headPitch += (targetHeadPitch - sipWeight * 0.14 - v.headPitch) * saccadeAlpha;
       rig.headPivot.rotation.y = v.headYaw;
-      rig.headPivot.rotation.x = v.headPitch;
+      rig.headPivot.rotation.x = v.headPitch + breath * 0.014;
 
-      // Advance biomechanical gait stride phase smoothly while moving
-      const strideFreq = (v.isChild ? 5.5 : 3.85) * v.walkSpeed;
-      if (wb > 0.01) {
-        v.stridePhase += stepDt * strideFreq * (0.25 + 0.75 * wb);
-      }
+      // Grounded 3-segment biomechanical leg gait (Hip -> Knee -> Ankle Boot)
       const swing = Math.sin(v.stridePhase);
-      const legAmp = v.isChild ? 0.58 : 0.46;
-      const kneeSwingAmp = v.isChild ? 0.82 : 0.66;
+      const cosPhase = Math.cos(v.stridePhase);
+      const legLX = -swing * legAmp * wb;
+      const legRX = swing * legAmp * wb;
+      let kneeLX = 0;
+      let kneeRX = 0;
 
-      // True biomechanical 2-segment leg gait: hip stride + swing-phase backward knee flexion!
-      if (rig.legL) rig.legL.rotation.x = -swing * legAmp * wb;
-      if (rig.legR) rig.legR.rotation.x = swing * legAmp * wb;
+      if (rig.legL) rig.legL.rotation.x = legLX;
+      if (rig.legR) rig.legR.rotation.x = legRX;
       if (rig.kneeL) {
         const kSwingL = Math.max(0, Math.cos(v.stridePhase + 0.35));
         const kStanceL = Math.max(0, -Math.cos(v.stridePhase - 0.25)) * 0.14;
-        rig.kneeL.rotation.x = (kSwingL * kneeSwingAmp + kStanceL) * wb;
+        kneeLX = (kSwingL * kneeSwingAmp + kStanceL) * wb;
+        rig.kneeL.rotation.x = kneeLX;
       }
       if (rig.kneeR) {
         const kSwingR = Math.max(0, -Math.cos(v.stridePhase + 0.35));
         const kStanceR = Math.max(0, Math.cos(v.stridePhase - 0.25)) * 0.14;
-        rig.kneeR.rotation.x = (kSwingR * kneeSwingAmp + kStanceR) * wb;
+        kneeRX = (kSwingR * kneeSwingAmp + kStanceR) * wb;
+        rig.kneeR.rotation.x = kneeRX;
+      }
+      // Articulated ankle pitch: crisp heel-strike -> flat-foot stance -> toe push-off -> swing clearance!
+      if (rig.ankleL) {
+        const pL = v.stridePhase;
+        const cL = Math.cos(pL);
+        const rawBootL = (-0.28 * Math.sin(pL) + 0.12 * (1 + cL)) * (1 - 0.85 * Math.max(0, -cL));
+        rig.ankleL.rotation.x = THREE.MathUtils.clamp(rawBootL * wb - (legLX + kneeLX), -0.45 * wb, 0.42 * wb);
+      }
+      if (rig.ankleR) {
+        const pR = v.stridePhase + Math.PI;
+        const cR = Math.cos(pR);
+        const rawBootR = (-0.28 * Math.sin(pR) + 0.12 * (1 + cR)) * (1 - 0.85 * Math.max(0, -cR));
+        rig.ankleR.rotation.x = THREE.MathUtils.clamp(rawBootR * wb - (legRX + kneeRX), -0.45 * wb, 0.42 * wb);
       }
 
-      // Pelvis vertical gait bounce & subtle lateral hip weight-shift over stance foot
-      const gaitBounce = Math.abs(Math.cos(v.stridePhase)) * (v.isChild ? 0.036 : 0.022) * wb;
-      rig.pelvisPivot.position.y = gaitBounce;
-      rig.pelvisPivot.position.x = Math.cos(v.stridePhase) * (v.isChild ? 0.018 : 0.013) * wb;
+      // Grounded vertical pelvis kinematics: drops at double-support so planted boots remain glued to cobbles!
+      const hipDrop = -0.77 * (1 - Math.cos(Math.abs(swing) * legAmp)) * 0.85 * wb;
+      const midStanceSpring =
+        Math.pow(Math.max(0, Math.cos(v.stridePhase * 2)), 2) * (v.isChild ? 0.014 : 0.009) * wb;
+      rig.pelvisPivot.position.y = hipDrop + midStanceSpring;
+      // Lateral weight shift directly over stance foot + pelvic hip yaw twist + subtle pelvic obliquity
+      rig.pelvisPivot.position.x = -cosPhase * (v.isChild ? 0.020 : 0.015) * wb + sway * 0.008 * (1 - wb);
+      rig.pelvisPivot.rotation.y = -swing * (v.isChild ? 0.11 : 0.075) * wb;
+      rig.pelvisPivot.rotation.z = -cosPhase * (v.isChild ? 0.030 : 0.022) * wb;
 
-      // Spine counter-rotation twist opposite hip stride + breathing
-      const idleBreath = Math.sin(elapsed * 1.8 + v.phase) * 0.006 * (1 - wb);
-      rig.torsoPivot.position.y = 0.74 + idleBreath;
-      rig.torsoPivot.rotation.y = swing * (v.isChild ? 0.11 : 0.075) * wb;
+      // Opposing torso counter-rotation twist & organic multi-harmonic breathing
+      rig.torsoPivot.position.y = 0.74 + breath * 0.006 * (1 - wb);
+      rig.torsoPivot.rotation.y = swing * (v.isChild ? 0.14 : 0.105) * wb + sway * 0.022 * (1 - wb);
       rig.torsoPivot.rotation.z =
-        swing * (v.isChild ? 0.038 : 0.022) * wb + Math.sin(elapsed * 1.1 + v.phase) * 0.018 * (1 - wb);
+        cosPhase * (v.isChild ? 0.040 : 0.028) * wb + sway * 0.016 * (1 - wb);
 
-      // Upper-body posture & 2-segment bent-elbow arm gestures
+      // Upper-body posture & 2-segment bent-elbow arm gestures with phase-lagged forearm follow-through!
       const poseAlpha = 1 - Math.exp(-8.5 * stepDt);
-      let tTorsoX = (v.isChild ? 0.055 : 0.028) * wb;
+      const armLag = Math.sin(v.stridePhase - 0.48);
+      const armSwingAmp = v.isChild ? 0.50 : 0.40;
+      const elbowLagAmp = v.isChild ? 0.50 : 0.42;
+
+      let tTorsoX = (v.isChild ? 0.055 : 0.028) * wb + breath * 0.010 * (1 - wb);
       let tArmLX: number;
       let tArmLZ: number;
       let tElbowLX: number;
@@ -5417,47 +6109,72 @@ export class LivingMarketSystem {
       let tArmRZ: number;
       let tElbowRX: number;
 
-      if (wb > 0.35) {
-        // Strolling arms with natural bent elbows (deeper elbow flexion on forward arm swing!)
+      if (rig.prop === 'gift') {
+        // 2-handed natural gift cradling: both gloved hands stay snugly supporting the wrapped parcel!
+        const cradleBob = Math.sin(v.stridePhase * 2) * 0.032 * wb + breath * 0.022 * (1 - wb);
+        if (wb <= 0.35 && v.pauseActivity === 'admire-tree') {
+          tTorsoX = -0.05;
+        } else if (wb <= 0.35 && v.pauseActivity === 'browse') {
+          tTorsoX = 0.05;
+        } else if (wb <= 0.35 && v.pauseActivity === 'warm-hands') {
+          tTorsoX = 0.08;
+        }
+        tArmLX = rig.baseArmLX + cradleBob;
+        tArmLZ = rig.baseArmLZ;
+        tElbowLX = rig.baseElbowLX - cradleBob * 0.85;
+        tArmRX = rig.baseArmRX + cradleBob;
+        tArmRZ = rig.baseArmRZ;
+        tElbowRX = rig.baseElbowRX - cradleBob * 0.85;
+      } else if (wb > 0.35) {
+        // Strolling arms with true double-pendulum forearm follow-through lag (armLag)
         if (v.isChild && nearTrain) {
-          const wave = Math.sin(elapsed * 11.0 + v.phase);
-          tArmLX = -1.18 + wave * 0.18;
-          tArmLZ = 0.48 + Math.cos(elapsed * 11.0 + v.phase) * 0.22;
-          tElbowLX = -1.06 + wave * 0.26;
+          const wave = Math.sin(elapsed * 10.6 + v.phase);
+          const waveLag = Math.sin(elapsed * 10.6 + v.phase - 0.52);
+          tArmLX = -1.16 + wave * 0.18;
+          tArmLZ = 0.48 + Math.cos(elapsed * 10.6 + v.phase) * 0.20;
+          tElbowLX = -1.04 + waveLag * 0.26;
         } else {
-          tArmLX = rig.baseArmLX + swing * 0.40 * wb;
-          tArmLZ = rig.baseArmLZ;
-          tElbowLX = rig.baseElbowLX - Math.max(0, -swing) * 0.36 * wb;
+          tArmLX = rig.baseArmLX + swing * armSwingAmp * wb;
+          tArmLZ = rig.baseArmLZ - Math.max(0, -swing) * 0.05 * wb;
+          tElbowLX = Math.min(
+            -0.08,
+            rig.baseElbowLX - Math.max(0, -armLag) * elbowLagAmp * wb + Math.max(0, armLag) * 0.14 * wb,
+          );
         }
 
         if (rig.prop === 'none') {
           if (v.isChild && nearTrain) {
-            const waveR = Math.sin(elapsed * 11.0 + v.phase + 1.2);
-            tArmRX = -1.12 + waveR * 0.16;
-            tArmRZ = -0.46 + Math.cos(elapsed * 11.0 + v.phase) * 0.20;
-            tElbowRX = -1.02 + waveR * 0.24;
+            const waveR = Math.sin(elapsed * 10.6 + v.phase + 1.2);
+            const waveRLag = Math.sin(elapsed * 10.6 + v.phase + 1.2 - 0.52);
+            tArmRX = -1.10 + waveR * 0.16;
+            tArmRZ = -0.46 + Math.cos(elapsed * 10.6 + v.phase) * 0.18;
+            tElbowRX = -1.00 + waveRLag * 0.24;
           } else {
-            tArmRX = rig.baseArmRX - swing * 0.40 * wb;
-            tArmRZ = rig.baseArmRZ;
-            tElbowRX = rig.baseElbowRX - Math.max(0, swing) * 0.36 * wb;
+            tArmRX = rig.baseArmRX - swing * armSwingAmp * wb;
+            tArmRZ = rig.baseArmRZ + Math.max(0, swing) * 0.05 * wb;
+            tElbowRX = Math.min(
+              -0.08,
+              rig.baseElbowRX - Math.max(0, armLag) * elbowLagAmp * wb + Math.max(0, -armLag) * 0.14 * wb,
+            );
           }
         } else {
-          tArmRX = rig.baseArmRX - swing * 0.06 * wb - sipWeight * 0.42;
+          tArmRX = rig.baseArmRX - swing * 0.075 * wb - sipWeight * 0.42;
           tArmRZ = rig.baseArmRZ + sipWeight * 0.16;
-          tElbowRX = rig.baseElbowRX - sipWeight * 0.46;
+          tElbowRX = rig.baseElbowRX - armLag * 0.055 * wb - sipWeight * 0.46;
         }
       } else {
         // Paused expressive vignettes (fire-basket hand warming, admiring 14m Hero Tree, browsing stalls!)
         if (v.pauseActivity === 'warm-hands') {
-          const rub = Math.sin(elapsed * 6.8 + v.phase);
+          const rub = Math.sin(elapsed * 6.4 + v.phase);
+          const rubLag = Math.sin(elapsed * 6.4 + v.phase - 0.42);
           tTorsoX = 0.14; // natural waist lean toward crackling wrought-iron fire basket
           tArmLX = -0.56 + rub * 0.08;
           tArmLZ = -0.18 + rub * 0.06;
-          tElbowLX = -0.84 - rub * 0.12;
+          tElbowLX = -0.84 - rubLag * 0.12;
           if (rig.prop === 'none' || rig.prop === 'mug') {
             tArmRX = -0.56 - rub * 0.08;
             tArmRZ = 0.18 - rub * 0.06;
-            tElbowRX = -0.84 + rub * 0.12;
+            tElbowRX = -0.84 + rubLag * 0.12;
           } else {
             tArmRX = rig.baseArmRX + rub * 0.04;
             tArmRZ = rig.baseArmRZ;
@@ -5465,19 +6182,19 @@ export class LivingMarketSystem {
           }
         } else if (v.pauseActivity === 'admire-tree') {
           tTorsoX = -0.05;
-          tArmLX = -0.16 + Math.sin(elapsed * 1.6 + v.phase) * 0.05;
+          tArmLX = -0.16 + breath * 0.045;
           tArmLZ = 0.12;
-          tElbowLX = -0.42 + Math.sin(elapsed * 1.6 + v.phase) * 0.06;
-          tArmRX = rig.baseArmRX + Math.sin(elapsed * 1.5 + v.phase) * 0.04 - sipWeight * 0.42;
+          tElbowLX = -0.42 + this.organicBreath(elapsed - 0.24, v.phase) * 0.055;
+          tArmRX = rig.baseArmRX + breath * 0.035 - sipWeight * 0.42;
           tArmRZ = rig.baseArmRZ + sipWeight * 0.16;
           tElbowRX = rig.baseElbowRX - sipWeight * 0.46;
         } else {
           // Browsing market stall counter with lively appreciative bent-elbow gesture
           tTorsoX = 0.05;
-          tArmLX = -0.34 + Math.sin(elapsed * 2.5 + v.phase) * 0.12;
-          tArmLZ = 0.12 + Math.cos(elapsed * 2.2 + v.phase) * 0.07;
-          tElbowLX = -0.78 + Math.sin(elapsed * 2.5 + v.phase) * 0.16;
-          tArmRX = rig.baseArmRX + Math.sin(elapsed * 1.8 + v.phase) * 0.05 - sipWeight * 0.42;
+          tArmLX = -0.34 + breath * 0.095;
+          tArmLZ = 0.12 + sway * 0.065;
+          tElbowLX = -0.78 + this.organicBreath(elapsed - 0.26, v.phase) * 0.13;
+          tArmRX = rig.baseArmRX + breath * 0.045 - sipWeight * 0.42;
           tArmRZ = rig.baseArmRZ + sipWeight * 0.16;
           tElbowRX = rig.baseElbowRX - sipWeight * 0.46;
         }
@@ -5491,11 +6208,15 @@ export class LivingMarketSystem {
       rig.armR.rotation.z += (tArmRZ - rig.armR.rotation.z) * poseAlpha;
       rig.elbowR.rotation.x += (tElbowRX - rig.elbowR.rotation.x) * poseAlpha;
 
-      // Gravity-stabilized pendulum brass lantern with stride inertia lag!
-      this.stabilizeHeldLantern(
+      // Real damped spring-pendulum physics for held brass hurricane lanterns!
+      this.updateHeldLanternSpring(
         rig,
-        Math.cos(v.stridePhase) * 0.09 * wb + Math.sin(elapsed * 2.1 + v.phase) * 0.03,
-        Math.sin(v.stridePhase) * 0.05 * wb,
+        stepDt,
+        elapsed,
+        v.phase,
+        windStrength,
+        lanternSurgeFwd + cosPhase * 0.24 * wb,
+        lanternSurgeLat + swing * 0.14 * wb,
       );
 
       // Soft -4°C breath wisps from nearby visitors within 14m of player

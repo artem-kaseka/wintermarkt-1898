@@ -155,10 +155,11 @@ export class FirstPersonController {
   private cachedDroneGroundY = 0;
 
   // Photo / Cinematic Drone Mode state + cached immutable snapshot (zero per-frame allocations)
-  private readonly photoMode: PhotoModeState = {
+  private readonly photoMode: PhotoModeState & { focusDistance: number } = {
     enabled: false,
     focalLength: 35,
     aperture: 2.8,
+    focusDistance: 12.5,
   };
   private photoModeSnapshot: PhotoModeState = {
     enabled: false,
@@ -169,6 +170,12 @@ export class FirstPersonController {
   private readonly droneVel = new THREE.Vector3();
   private droneYaw = 0;
   private dronePitch = 0;
+
+  // Deterministic Cinema Capture Mode state
+  private cinemaMode = false;
+  private savedFov = 62;
+  private dofEnabled = false;
+  private lastCinemaLookDist = 12.5;
 
   // Reusable scratch math objects
   private readonly tmpForward = new THREE.Vector3();
@@ -189,6 +196,7 @@ export class FirstPersonController {
   private readonly tmpAlightPos = new THREE.Vector3();
   private readonly tmpUnitScale = new THREE.Vector3(1, 1, 1);
   private readonly tmpDecomposeScale = new THREE.Vector3();
+  private readonly tmpCinemaLookAt = new THREE.Vector3();
 
   private disposed = false;
 
@@ -205,6 +213,7 @@ export class FirstPersonController {
     this.train = train;
     this.callbacks = callbacks;
     this.baseFov = camera.fov;
+    this.savedFov = camera.fov;
 
     this.camera.rotation.order = 'YXZ';
 
@@ -273,6 +282,16 @@ export class FirstPersonController {
 
   public update(dt: number, trainEvent?: TrainFrameEvent): void {
     if (this.disposed) return;
+
+    if (this.cinemaMode) {
+      // Scripted cinema camera owns the lens: skip WASD/mouse/drone/gravity/collision overrides
+      // while keeping Photo Mode DoF focus distance cleanly synced.
+      if (this.dofEnabled || this.photoMode.enabled) {
+        this.photoMode.focusDistance = Math.max(0.5, this.photoMode.focusDistance);
+      }
+      this.setFocusedInteractable(null);
+      return;
+    }
 
     const clampedDt = Math.min(Math.max(dt, 0), MAX_DT);
     if (this.alightCooldown > 0) {
@@ -568,6 +587,92 @@ export class FirstPersonController {
     this.photoMode.aperture = fStop;
     this.refreshPhotoModeSnapshot();
     this.callbacks.onPhotoModeChange?.(this.photoModeSnapshot);
+  }
+
+  public enableDof(enabled: boolean): void {
+    this.dofEnabled = enabled;
+    if (enabled && this.cinemaMode && this.lastCinemaLookDist > 0) {
+      this.photoMode.focusDistance = this.lastCinemaLookDist;
+    }
+  }
+
+  public isDofEnabled(): boolean {
+    return this.dofEnabled;
+  }
+
+  public setFocusDistance(dist: number): void {
+    if (!Number.isFinite(dist)) return;
+    this.photoMode.focusDistance = Math.max(0.5, dist);
+  }
+
+  public getFocusDistance(): number {
+    return this.photoMode.focusDistance;
+  }
+
+  public isCinemaMode(): boolean {
+    return this.cinemaMode;
+  }
+
+  public setCinemaMode(enabled: boolean): void {
+    if (this.disposed) return;
+
+    if (enabled) {
+      this.unlock();
+      this.keys.clear();
+      this.isDragging = false;
+      this.activePointerId = null;
+      this.velocity.set(0, 0, 0);
+      this.droneVel.set(0, 0, 0);
+      this.currentSpeed = 0;
+      this.setFocusedInteractable(null);
+
+      if (!this.cinemaMode) {
+        this.savedFov = this.camera.fov;
+      }
+      this.cinemaMode = true;
+      return;
+    }
+
+    if (!this.cinemaMode) return;
+    this.cinemaMode = false;
+    this.camera.fov = this.savedFov;
+    this.camera.updateProjectionMatrix();
+  }
+
+  public setCinemaCameraPose(
+    pos: [number, number, number],
+    lookAt: [number, number, number],
+    fovDeg?: number,
+  ): void {
+    if (this.disposed) return;
+
+    this.camera.position.set(pos[0], pos[1], pos[2]);
+    this.tmpCinemaLookAt.set(lookAt[0], lookAt[1], lookAt[2]);
+    this.camera.lookAt(this.tmpCinemaLookAt);
+
+    // Sync playerPos so proximity-triggered breath wisps, soundscape & Santa tracking
+    // respond naturally to the cinema lens position.
+    this.playerPos.set(pos[0], Math.max(0, pos[1] - EYE_HEIGHT), pos[2]);
+
+    const lookDist = Math.max(
+      0.5,
+      Math.hypot(
+        lookAt[0] - pos[0],
+        lookAt[1] - pos[1],
+        lookAt[2] - pos[2],
+      ),
+    );
+    this.lastCinemaLookDist = lookDist;
+    if (this.dofEnabled || this.photoMode.enabled) {
+      this.photoMode.focusDistance = lookDist;
+    }
+
+    if (fovDeg !== undefined && Math.abs(this.camera.fov - fovDeg) > 0.01) {
+      this.camera.fov = fovDeg;
+      this.camera.updateProjectionMatrix();
+    }
+
+    this.camera.updateMatrixWorld();
   }
 
   private refreshPhotoModeSnapshot(): void {
@@ -1404,7 +1509,7 @@ export class FirstPersonController {
 
   // Bound event listeners
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
-    if (this.disposed || isEditableElement(e.target)) return;
+    if (this.disposed || this.cinemaMode || isEditableElement(e.target)) return;
 
     this.keys.add(e.code);
 
@@ -1444,12 +1549,12 @@ export class FirstPersonController {
   };
 
   private readonly handleMouseMove = (e: MouseEvent): void => {
-    if (this.disposed || !this.pointerLocked) return;
+    if (this.disposed || this.cinemaMode || !this.pointerLocked) return;
     this.applyLookDelta(e.movementX, e.movementY, POINTER_LOCK_SENSITIVITY);
   };
 
   private readonly handlePointerDown = (e: PointerEvent): void => {
-    if (this.disposed || this.pointerLocked) return;
+    if (this.disposed || this.cinemaMode || this.pointerLocked) return;
     if (e.button !== 0) return;
     this.isDragging = true;
     this.activePointerId = e.pointerId;
@@ -1460,6 +1565,7 @@ export class FirstPersonController {
   private readonly handlePointerMove = (e: PointerEvent): void => {
     if (
       this.disposed ||
+      this.cinemaMode ||
       this.pointerLocked ||
       !this.isDragging ||
       e.pointerId !== this.activePointerId
