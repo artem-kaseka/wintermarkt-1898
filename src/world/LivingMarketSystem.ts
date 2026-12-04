@@ -125,12 +125,19 @@ interface SharedGeometries {
   // Sculpted anatomical & tailored 1898 Victorian garment profiles
   headSculpt: THREE.BufferGeometry;
   neckLathe: THREE.BufferGeometry;
-  coatTailored: THREE.BufferGeometry;
-  dressCloak: THREE.BufferGeometry;
-  childCoat: THREE.BufferGeometry;
+  coatBodice: THREE.BufferGeometry;
+  coatSkirtHem: THREE.BufferGeometry;
+  dressBodice: THREE.BufferGeometry;
+  dressSkirtHem: THREE.BufferGeometry;
+  ladyCapelet: THREE.BufferGeometry;
+  childBodice: THREE.BufferGeometry;
+  childSkirtHem: THREE.BufferGeometry;
   santaCoat: THREE.BufferGeometry;
+  santaCapelet: THREE.BufferGeometry;
   santaPlacket: THREE.BufferGeometry;
-  santaHatTube: THREE.BufferGeometry;
+  santaHatTail: THREE.BufferGeometry;
+  santaSackGeo: THREE.BufferGeometry;
+  scarfTailGeo: THREE.BufferGeometry;
   sleeveUpper: THREE.BufferGeometry;
   sleeveForearm: THREE.BufferGeometry;
   thighGeo: THREE.BufferGeometry;
@@ -161,6 +168,54 @@ function makeLathe(pts: Array<[number, number]>, segments = 12): THREE.BufferGeo
   return toNonIndexedClean(raw);
 }
 
+function makePleatedLathe(
+  stations: Array<[number, number, number]>,
+  segments = 20,
+  pleatCount = 7,
+  backVentFlare = 0,
+): THREE.BufferGeometry {
+  const ordered =
+    stations.length > 1 && stations[0][1] > stations[stations.length - 1][1]
+      ? [...stations].reverse()
+      : stations;
+  const rows = ordered.length;
+  const stride = segments + 1;
+  const pos: number[] = [];
+  const uvs: number[] = [];
+  const idx: number[] = [];
+
+  for (let i = 0; i < rows; i++) {
+    const [baseR, y, pleatRatio] = ordered[i];
+    const vCoord = rows > 1 ? i / (rows - 1) : 0;
+    for (let j = 0; j <= segments; j++) {
+      const uCoord = j / segments;
+      const ang = uCoord * Math.PI * 2;
+      const pleatWave = Math.cos(ang * pleatCount) * pleatRatio;
+      const backMask = Math.pow(Math.max(0, -Math.cos(ang)), 4);
+      const r = Math.max(0.0005, baseR * (1 + pleatWave + backVentFlare * backMask * (1 - vCoord)));
+      pos.push(r * Math.sin(ang), y, r * Math.cos(ang));
+      uvs.push(uCoord, vCoord);
+    }
+  }
+
+  for (let i = 0; i < rows - 1; i++) {
+    for (let j = 0; j < segments; j++) {
+      const a = i * stride + j;
+      const b = a + 1;
+      const c = (i + 1) * stride + j;
+      const d = c + 1;
+      idx.push(a, b, c, b, d, c);
+    }
+  }
+
+  const raw = new THREE.BufferGeometry();
+  raw.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  raw.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  raw.setIndex(idx);
+  raw.computeVertexNormals();
+  return toNonIndexedClean(raw);
+}
+
 function createSharedGeometries(): SharedGeometries {
   const sphere6 = toNonIndexedClean(new THREE.SphereGeometry(1, 6, 4));
   const sphere8 = toNonIndexedClean(new THREE.SphereGeometry(1, 8, 6));
@@ -178,23 +233,23 @@ function createSharedGeometries(): SharedGeometries {
   const box = toNonIndexedClean(new THREE.BoxGeometry(1, 1, 1));
   const capsule8 = toNonIndexedClean(new THREE.CapsuleGeometry(0.5, 1.0, 2, 8));
 
-  // Anatomically tapered human head silhouette (y in [0, 0.235], chin -> jaw -> cheekbones -> cranium)
+  // Anatomically tapered storybook human head silhouette (y in [0, 0.239], chin -> jaw -> cheekbones -> cranium)
   const headSculpt = makeLathe(
     [
       [0.004, 0.0],
-      [0.044, 0.015],
-      [0.068, 0.046],
-      [0.080, 0.092],
-      [0.085, 0.138],
-      [0.083, 0.180],
-      [0.066, 0.214],
-      [0.036, 0.232],
-      [0.004, 0.238],
+      [0.042, 0.014],
+      [0.066, 0.044],
+      [0.079, 0.088],
+      [0.086, 0.136],
+      [0.084, 0.178],
+      [0.069, 0.212],
+      [0.038, 0.232],
+      [0.004, 0.239],
     ],
-    14,
+    16,
   );
 
-  // Tapered human neck (y in [0, 0.11])
+  // Tapered human neck (y in [0, 0.115])
   const neckLathe = makeLathe(
     [
       [0.062, 0.0],
@@ -202,87 +257,166 @@ function createSharedGeometries(): SharedGeometries {
       [0.048, 0.085],
       [0.051, 0.115],
     ],
-    10,
-  );
-
-  // Tailored 1898 gentleman / artisan Ulster winter greatcoat (y in [0.0, 0.94] relative to hem at y=0.46)
-  const coatTailored = makeLathe(
-    [
-      [0.004, 0.0],
-      [0.245, 0.01], // flared greatcoat hem
-      [0.222, 0.18],
-      [0.194, 0.36],
-      [0.168, 0.50], // tailored waist cinch
-      [0.198, 0.68], // structured chest
-      [0.215, 0.80], // broad shoulder shelf
-      [0.165, 0.89], // sloped shoulder slope
-      [0.082, 0.94], // collar opening
-    ],
-    14,
-  );
-
-  // Graceful 1898 Victorian lady winter promenade coat-dress (y in [0.0, 1.18] relative to hem at y=0.22)
-  const dressCloak = makeLathe(
-    [
-      [0.004, 0.0],
-      [0.325, 0.015], // sweeping bell skirt hem
-      [0.295, 0.18],
-      [0.245, 0.42],
-      [0.185, 0.64],
-      [0.132, 0.78], // Victorian corseted waist
-      [0.168, 0.94], // fitted bodice bust
-      [0.182, 1.05], // gentle sloped shoulders
-      [0.138, 1.13],
-      [0.072, 1.18],
-    ],
-    14,
-  );
-
-  // Cozy bundled Alpine child winter coat (y in [0.0, 0.90] relative to hem at y=0.44)
-  const childCoat = makeLathe(
-    [
-      [0.004, 0.0],
-      [0.255, 0.015],
-      [0.235, 0.22],
-      [0.205, 0.46],
-      [0.195, 0.68],
-      [0.175, 0.81],
-      [0.085, 0.89],
-    ],
     12,
   );
 
-  // Hero Santa Claus plush crimson velvet robe (y in [0.0, 1.14] relative to hem at y=0.28)
-  const santaCoat = makeLathe(
+  // Tailored 1898 gentleman / artisan Ulster greatcoat UPPER bodice (smoothly rounded shoulders, placed at torsoPivot y = 0.14)
+  const coatBodice = makeLathe(
     [
       [0.004, 0.0],
-      [0.345, 0.015], // lush fur-trimmed bottom hem
-      [0.315, 0.20],
-      [0.305, 0.40],
-      [0.322, 0.56], // jolly round belly contour
-      [0.295, 0.72], // waist belt recess line (belt hugs cleanly here!)
-      [0.298, 0.88], // warm broad chest
-      [0.282, 1.00], // sloped robust shoulders
-      [0.195, 1.09],
-      [0.105, 1.14],
+      [0.180, 0.01], // subtle overlap tucked inside articulated coat skirt
+      [0.168, 0.08], // tailored waist cinch (y = 0.22 in torsoPivot)
+      [0.194, 0.24], // structured chest
+      [0.204, 0.34], // upper chest
+      [0.192, 0.41], // smooth rounded shoulder slope (zero blocky square corners!)
+      [0.156, 0.465], // anatomical clavicle curve
+      [0.114, 0.505],
+      [0.084, 0.525], // crisp collar opening
+    ],
+    18,
+  );
+
+  // Articulated flared Ulster greatcoat LOWER skirt with tailored drape & subtle rear vent (pivots at waist y = 0.22)
+  const coatSkirtHem = makePleatedLathe(
+    [
+      [0.004, -0.50, 0.0],
+      [0.258, -0.49, 0.034], // crisp flared greatcoat hem
+      [0.232, -0.34, 0.026],
+      [0.204, -0.18, 0.016],
+      [0.176, -0.04, 0.006],
+      [0.164, 0.045, 0.0], // tucks cleanly inside tailored waist band
+    ],
+    20,
+    6,
+    0.055,
+  );
+
+  // Graceful 1898 Victorian lady winter coat-dress UPPER fitted bodice (smooth rounded shoulders, placed at torsoPivot y = 0.20)
+  const dressBodice = makeLathe(
+    [
+      [0.004, 0.0],
+      [0.150, 0.01], // tucked inside bell skirt hinge
+      [0.132, 0.06], // Victorian corseted waist (y = 0.26 in torsoPivot)
+      [0.170, 0.21], // fitted bodice bust
+      [0.176, 0.30], // soft rounded shoulder curve (zero blocky corners!)
+      [0.154, 0.37],
+      [0.118, 0.425],
+      [0.074, 0.465], // tailored collar neck
+    ],
+    18,
+  );
+
+  // Articulated sweeping pleated 1898 Victorian bell skirt (pivots at corseted waist y = 0.26, extends down to -0.52)
+  const dressSkirtHem = makePleatedLathe(
+    [
+      [0.004, -0.78, 0.0],
+      [0.342, -0.765, 0.044], // sweeping pleated promenade hem
+      [0.308, -0.60, 0.036],
+      [0.256, -0.38, 0.024],
+      [0.194, -0.17, 0.012],
+      [0.136, 0.00, 0.004],
+      [0.130, 0.045, 0.0], // seats seamlessly beneath waist sash
+    ],
+    24,
+    8,
+    0.035,
+  );
+
+  // Scalloped 1898 Victorian lady winter shoulder capelet mantle (placed at torsoPivot y = 0.42 -> [0.42, 0.63])
+  const ladyCapelet = makePleatedLathe(
+    [
+      [0.232, 0.0, 0.026],
+      [0.220, 0.045, 0.018],
+      [0.194, 0.11, 0.010],
+      [0.148, 0.17, 0.004],
+      [0.086, 0.21, 0.0],
+    ],
+    20,
+    6,
+    0.0,
+  );
+
+  // Cozy bundled Alpine child winter coat UPPER torso (smooth rounded shoulders, placed at torsoPivot y = 0.10 -> [0.10, 0.59])
+  const childBodice = makeLathe(
+    [
+      [0.004, 0.0],
+      [0.210, 0.01],
+      [0.206, 0.07], // overlaps seamlessly over tucked lower skirt lip
+      [0.196, 0.25],
+      [0.180, 0.36],
+      [0.152, 0.43], // soft rounded child shoulder slope
+      [0.112, 0.475],
+      [0.086, 0.495],
     ],
     16,
   );
 
-  // Continuous contoured snow-white fur placket running seamlessly from neck collar (y=0.565)
-  // down to bottom fur hem (y=-0.470), tucking cleanly behind the leather belt (y=0.17..0.27, z=0.341)
+  // Articulated flared Alpine child coat LOWER hem (pivots at torsoPivot y = 0.16, extends down to -0.30)
+  const childSkirtHem = makePleatedLathe(
+    [
+      [0.004, -0.46, 0.0],
+      [0.268, -0.445, 0.030],
+      [0.244, -0.26, 0.020],
+      [0.214, -0.09, 0.010],
+      [0.198, -0.005, 0.003],
+      [0.180, 0.055, 0.0], // tapers smoothly inside childBodice + knit waist belt (zero horizontal seam!)
+    ],
+    18,
+    6,
+    0.0,
+  );
+
+  // Hero Santa Claus plush crimson velvet robe (smooth anatomical shoulder curve, y in [0.0, 1.14] relative to hem at y=0.28)
+  const santaCoat = makePleatedLathe(
+    [
+      [0.004, 0.0, 0.0],
+      [0.362, 0.015, 0.026], // lush softly draped velvet hem
+      [0.326, 0.20, 0.018],
+      [0.310, 0.40, 0.010],
+      [0.328, 0.56, 0.004], // jolly round belly contour
+      [0.295, 0.72, 0.0], // waist belt recess line (belt hugs cleanly here!)
+      [0.300, 0.87, 0.0], // warm broad chest
+      [0.278, 0.97, 0.0], // smoothly curved shoulders
+      [0.232, 1.045, 0.0],
+      [0.172, 1.10, 0.0],
+      [0.108, 1.14, 0.0],
+    ],
+    22,
+    8,
+    0.02,
+  );
+
+  // Santa Father Christmas plush velvet shoulder capelet mantle (y in [0, 0.255])
+  const santaCapelet = makePleatedLathe(
+    [
+      [0.340, 0.0, 0.022],
+      [0.326, 0.055, 0.015],
+      [0.294, 0.135, 0.008],
+      [0.228, 0.205, 0.003],
+      [0.125, 0.255, 0.0],
+    ],
+    20,
+    8,
+    0.0,
+  );
+
+  // Continuous contoured snow-white fur placket cleanly proud of BOTH santaCoat AND santaCapelet,
+  // running seamlessly from plush fur collar (y=0.605) down to bottom fur hem (y=-0.475),
+  // tucking neatly behind the pebbled black leather belt (y=0.167..0.273, belt front z=0.341)
   const placketStations: Array<[number, number, number, number]> = [
-    [-0.470, 0.382, 0.335, 0.056],
-    [-0.360, 0.362, 0.318, 0.053],
-    [-0.220, 0.348, 0.308, 0.051],
-    [-0.080, 0.342, 0.304, 0.051],
-    [0.065, 0.358, 0.320, 0.052],
-    [0.155, 0.335, 0.302, 0.049],
-    [0.220, 0.328, 0.296, 0.048],
-    [0.285, 0.333, 0.300, 0.049],
-    [0.400, 0.336, 0.302, 0.050],
-    [0.505, 0.320, 0.286, 0.048],
-    [0.565, 0.268, 0.232, 0.044],
+    [-0.475, 0.426, 0.382, 0.058],
+    [-0.340, 0.396, 0.352, 0.055],
+    [-0.200, 0.378, 0.334, 0.053],
+    [-0.080, 0.370, 0.326, 0.052],
+    [0.070, 0.384, 0.340, 0.054],
+    [0.165, 0.344, 0.312, 0.050],
+    [0.220, 0.332, 0.304, 0.049], // tucked smoothly under leather belt
+    [0.275, 0.348, 0.312, 0.050],
+    [0.360, 0.366, 0.318, 0.052],
+    [0.415, 0.376, 0.330, 0.054], // proudly clear of santaCapelet rim (z=0.340) & fur border!
+    [0.485, 0.352, 0.306, 0.052],
+    [0.555, 0.312, 0.264, 0.049],
+    [0.605, 0.264, 0.214, 0.046], // merges cleanly into plush neck fur collar
   ];
   const placketCols = 6;
   const placketPos: number[] = [];
@@ -319,16 +453,16 @@ function createSharedGeometries(): SharedGeometries {
   santaPlacketRaw.computeVertexNormals();
   const santaPlacket = toNonIndexedClean(santaPlacketRaw);
 
-  // Smooth organically curving drooping Santa hat crown + draped tail
+  // Smooth organically curving drooping Santa hat tail pivoted at upper crown dome (0, 0, 0)
   const hatCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0.0, 0.195, -0.005),
-    new THREE.Vector3(0.015, 0.295, -0.025),
-    new THREE.Vector3(0.075, 0.365, -0.068),
-    new THREE.Vector3(0.155, 0.348, -0.115),
-    new THREE.Vector3(0.205, 0.268, -0.145),
-    new THREE.Vector3(0.222, 0.195, -0.155),
+    new THREE.Vector3(0.0, 0.0, 0.0),
+    new THREE.Vector3(0.025, 0.068, -0.024),
+    new THREE.Vector3(0.092, 0.088, -0.064),
+    new THREE.Vector3(0.162, 0.044, -0.106),
+    new THREE.Vector3(0.202, -0.032, -0.132),
+    new THREE.Vector3(0.214, -0.100, -0.142),
   ]);
-  // Taper tube radius smoothly along the hat curve
+  // Taper tube radius smoothly along the drooping hat tail
   const hatSegs = 14;
   const hatRadSegs = 10;
   const hatFrames = hatCurve.computeFrenetFrames(hatSegs, false);
@@ -338,7 +472,7 @@ function createSharedGeometries(): SharedGeometries {
   const hatIdx: number[] = [];
   for (let i = 0; i <= hatSegs; i++) {
     const t = i / hatSegs;
-    const rad = Math.max(0.012, 0.118 * Math.pow(1 - t, 0.88));
+    const rad = Math.max(0.013, 0.098 * Math.pow(1 - t, 0.86));
     const p = hatPts[i];
     const N = hatFrames.normals[i];
     const B = hatFrames.binormals[i];
@@ -369,7 +503,70 @@ function createSharedGeometries(): SharedGeometries {
   santaHatRaw.setAttribute('uv', new THREE.Float32BufferAttribute(hatUvs, 2));
   santaHatRaw.setIndex(hatIdx);
   santaHatRaw.computeVertexNormals();
-  const santaHatTube = toNonIndexedClean(santaHatRaw);
+  const santaHatTail = toNonIndexedClean(santaHatRaw);
+
+  // Open-mouthed ruffled burlap Santa gift sack (rolled cuff lip descending into recessed dark cavity — ZERO flat top lid!)
+  const santaSackGeo = makePleatedLathe(
+    [
+      [0.004, 0.0, 0.0],
+      [0.24, 0.02, 0.015],
+      [0.345, 0.16, 0.032],
+      [0.365, 0.34, 0.036], // plump overstuffed burlap belly
+      [0.322, 0.52, 0.032],
+      [0.205, 0.68, 0.028], // cinched neatly by crimson velvet rope
+      [0.258, 0.76, 0.048], // flared ruffled burlap cuff
+      [0.278, 0.81, 0.056], // rolled upper outer edge
+      [0.260, 0.828, 0.046], // smooth rounded rolled rim crest
+      [0.235, 0.808, 0.036], // inner lip turning downward
+      [0.185, 0.67, 0.016], // recessed dark hollow throat inside sack
+      [0.004, 0.645, 0.0], // recessed inner cavity floor safely below nestled gifts
+    ],
+    20,
+    7,
+    0.0,
+  );
+
+  // Gracefully curved, softly tapered 3D cable-knit scarf tail draping over Victorian coats & capelets!
+  const scarfStations: Array<[number, number, number, number]> = [
+    // [y, zCenter, halfW, halfThick]
+    [0.018, -0.024, 0.031, 0.013], // tucks cleanly into knit scarf collar
+    [-0.026, 0.022, 0.034, 0.013], // arches warmly over upper chest/capelet
+    [-0.088, 0.056, 0.036, 0.012],
+    [-0.158, 0.066, 0.037, 0.011],
+    [-0.224, 0.058, 0.035, 0.010],
+    [-0.266, 0.052, 0.032, 0.007], // softly tapered hem
+    [-0.272, 0.051, 0.003, 0.002], // clean watertight tapered closure
+  ];
+  const scarfRingSegs = 8;
+  const scarfPos: number[] = [];
+  const scarfUvs: number[] = [];
+  const scarfIdx: number[] = [];
+  for (let i = 0; i < scarfStations.length; i++) {
+    const [sy, sz, halfW, halfT] = scarfStations[i];
+    const vCoord = i / (scarfStations.length - 1);
+    for (let j = 0; j <= scarfRingSegs; j++) {
+      const uCoord = j / scarfRingSegs;
+      const a = uCoord * Math.PI * 2;
+      scarfPos.push(Math.cos(a) * halfW, sy, sz + Math.sin(a) * halfT);
+      scarfUvs.push(uCoord, vCoord * 1.6);
+    }
+  }
+  const scarfStride = scarfRingSegs + 1;
+  for (let i = 0; i < scarfStations.length - 1; i++) {
+    for (let j = 0; j < scarfRingSegs; j++) {
+      const a = i * scarfStride + j;
+      const b = a + 1;
+      const c = (i + 1) * scarfStride + j;
+      const d = c + 1;
+      scarfIdx.push(a, b, c, b, d, c);
+    }
+  }
+  const scarfTailRaw = new THREE.BufferGeometry();
+  scarfTailRaw.setAttribute('position', new THREE.Float32BufferAttribute(scarfPos, 3));
+  scarfTailRaw.setAttribute('uv', new THREE.Float32BufferAttribute(scarfUvs, 2));
+  scarfTailRaw.setIndex(scarfIdx);
+  scarfTailRaw.computeVertexNormals();
+  const scarfTailGeo = toNonIndexedClean(scarfTailRaw);
 
   // Tapered upper arm (origin at shoulder pivot y=0, extending down to elbow at y=-0.27)
   const sleeveUpper = makeLathe(
@@ -488,12 +685,19 @@ function createSharedGeometries(): SharedGeometries {
     capsule8,
     headSculpt,
     neckLathe,
-    coatTailored,
-    dressCloak,
-    childCoat,
+    coatBodice,
+    coatSkirtHem,
+    dressBodice,
+    dressSkirtHem,
+    ladyCapelet,
+    childBodice,
+    childSkirtHem,
     santaCoat,
+    santaCapelet,
     santaPlacket,
-    santaHatTube,
+    santaHatTail,
+    santaSackGeo,
+    scarfTailGeo,
     sleeveUpper,
     sleeveForearm,
     thighGeo,
@@ -519,12 +723,19 @@ function createSharedGeometries(): SharedGeometries {
     capsule8,
     headSculpt,
     neckLathe,
-    coatTailored,
-    dressCloak,
-    childCoat,
+    coatBodice,
+    coatSkirtHem,
+    dressBodice,
+    dressSkirtHem,
+    ladyCapelet,
+    childBodice,
+    childSkirtHem,
     santaCoat,
+    santaCapelet,
     santaPlacket,
-    santaHatTube,
+    santaHatTail,
+    santaSackGeo,
+    scarfTailGeo,
     sleeveUpper,
     sleeveForearm,
     thighGeo,
@@ -674,26 +885,40 @@ class SculptBucket {
 interface CharacterTexturePack {
   woolNormal: THREE.DataTexture;
   woolGrain: THREE.DataTexture;
+  velvetNormal: THREE.DataTexture;
+  velvetGrain: THREE.DataTexture;
+  knitNormal: THREE.DataTexture;
+  knitGrain: THREE.DataTexture;
   furNormal: THREE.DataTexture;
+  furGrain: THREE.DataTexture;
   leatherNormal: THREE.DataTexture;
   all: THREE.Texture[];
 }
 
-function makeNormalDataTexFromHeight(
+function makeNormalAndGrainFromHeight(
   size: number,
   heightAt: (x: number, y: number) => number,
   strength: number,
   repeatX: number,
   repeatY: number,
-): THREE.DataTexture {
+): { normal: THREE.DataTexture; grain: THREE.DataTexture } {
   const h = new Float32Array(size * size);
+  const grainData = new Uint8Array(size * size * 4);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      h[y * size + x] = heightAt(x, y);
+      const hv = THREE.MathUtils.clamp(heightAt(x, y), 0, 1);
+      const idx = y * size + x;
+      h[idx] = hv;
+      const gByte = Math.round(hv * 255);
+      const off = idx * 4;
+      grainData[off] = gByte;
+      grainData[off + 1] = gByte;
+      grainData[off + 2] = gByte;
+      grainData[off + 3] = 255;
     }
   }
 
-  const data = new Uint8Array(size * size * 4);
+  const normalData = new Uint8Array(size * size * 4);
   const mask = size - 1;
   for (let y = 0; y < size; y++) {
     const ym = (y - 1) & mask;
@@ -717,23 +942,34 @@ function makeNormalDataTexFromHeight(
       const invLen = 1.0 / Math.hypot(dx, dy, dz);
 
       const off = (y * size + x) * 4;
-      data[off] = Math.round(((-dx * invLen) * 0.5 + 0.5) * 255);
-      data[off + 1] = Math.round(((-dy * invLen) * 0.5 + 0.5) * 255);
-      data[off + 2] = Math.round(((dz * invLen) * 0.5 + 0.5) * 255);
-      data[off + 3] = 255;
+      normalData[off] = Math.round(((-dx * invLen) * 0.5 + 0.5) * 255);
+      normalData[off + 1] = Math.round(((-dy * invLen) * 0.5 + 0.5) * 255);
+      normalData[off + 2] = Math.round(((dz * invLen) * 0.5 + 0.5) * 255);
+      normalData[off + 3] = 255;
     }
   }
 
-  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
-  tex.colorSpace = THREE.NoColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(repeatX, repeatY);
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.generateMipmaps = true;
-  tex.needsUpdate = true;
-  return tex;
+  const normal = new THREE.DataTexture(normalData, size, size, THREE.RGBAFormat);
+  normal.colorSpace = THREE.NoColorSpace;
+  normal.wrapS = THREE.RepeatWrapping;
+  normal.wrapT = THREE.RepeatWrapping;
+  normal.repeat.set(repeatX, repeatY);
+  normal.magFilter = THREE.LinearFilter;
+  normal.minFilter = THREE.LinearMipmapLinearFilter;
+  normal.generateMipmaps = true;
+  normal.needsUpdate = true;
+
+  const grain = new THREE.DataTexture(grainData, size, size, THREE.RGBAFormat);
+  grain.colorSpace = THREE.NoColorSpace;
+  grain.wrapS = THREE.RepeatWrapping;
+  grain.wrapT = THREE.RepeatWrapping;
+  grain.repeat.set(repeatX, repeatY);
+  grain.magFilter = THREE.LinearFilter;
+  grain.minFilter = THREE.LinearMipmapLinearFilter;
+  grain.generateMipmaps = true;
+  grain.needsUpdate = true;
+
+  return { normal, grain };
 }
 
 function hash2D(ix: number, iy: number, seed: number): number {
@@ -743,54 +979,119 @@ function hash2D(ix: number, iy: number, seed: number): number {
   return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
 }
 
+function smoothNoise2DTiled(u: number, v: number, period: number, seed: number): number {
+  const fx = u * period;
+  const fy = v * period;
+  const ix = Math.floor(fx);
+  const iy = Math.floor(fy);
+  const tx = fx - ix;
+  const ty = fy - iy;
+  const sx = tx * tx * (3 - 2 * tx);
+  const sy = ty * ty * (3 - 2 * ty);
+  const x0 = ((ix % period) + period) % period;
+  const y0 = ((iy % period) + period) % period;
+  const x1 = (x0 + 1) % period;
+  const y1 = (y0 + 1) % period;
+  const n00 = hash2D(x0, y0, seed);
+  const n10 = hash2D(x1, y0, seed);
+  const n01 = hash2D(x0, y1, seed);
+  const n11 = hash2D(x1, y1, seed);
+  const nx0 = n00 + (n10 - n00) * sx;
+  const nx1 = n01 + (n11 - n01) * sx;
+  return nx0 + (nx1 - nx0) * sy;
+}
+
 function createCharacterTextures(): CharacterTexturePack {
-  const size = 128;
+  const size = 256;
 
-  // 1. Authentic 1898 Victorian herringbone tweed / brushed melton wool weave
+  // 1. Crisp 1898 Victorian herringbone tweed / brushed melton wool weave
   const woolHeight = (x: number, y: number): number => {
-    const col = Math.floor(x / 8) & 1;
-    const diag = col === 0 ? (x + y) & 7 : (x - y + 128) & 7;
-    const twill = diag < 4 ? 0.65 + (diag / 4) * 0.25 : 0.35 - ((diag - 4) / 4) * 0.15;
-    const thread = Math.sin((x / size) * Math.PI * 32) * 0.08 + Math.cos((y / size) * Math.PI * 32) * 0.08;
-    const fuzz = (hash2D(x, y, 1898) - 0.5) * 0.18;
-    return THREE.MathUtils.clamp(twill + thread + fuzz, 0, 1);
+    const col = Math.floor(x / 16) & 1;
+    const colEdge = Math.min(x & 15, 15 - (x & 15)) < 1 ? -0.05 : 0;
+    const diag = col === 0 ? (x + y) & 7 : (x - y + size) & 7;
+    // Crisp 2x2 herringbone twill ridges with clear yarn crossover contrast
+    const twill =
+      diag < 4
+        ? 0.62 + Math.sin((diag / 4) * Math.PI) * 0.24
+        : 0.34 - Math.sin(((diag - 4) / 4) * Math.PI) * 0.14;
+    const warp = Math.sin((x / size) * Math.PI * 128) * 0.065;
+    const weft = Math.cos((y / size) * Math.PI * 128) * 0.065;
+    // Subtle tweed yarn slubs & brushed wool fiber micro-fuzz
+    const slub = (smoothNoise2DTiled(x / size, y / size, 32, 1898) - 0.5) * 0.16;
+    const fuzz = (hash2D(x, y, 1901) - 0.5) * 0.12;
+    return THREE.MathUtils.clamp(twill + warp + weft + slub + fuzz + colEdge, 0, 1);
   };
-  const woolNormal = makeNormalDataTexFromHeight(size, woolHeight, 2.3, 6, 6);
+  const woolPack = makeNormalAndGrainFromHeight(size, woolHeight, 2.7, 6, 6);
 
-  // Matching woven melton wool tonal micro-grain (linear [0..1])
-  const grainData = new Uint8Array(size * size * 4);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const v = Math.round(THREE.MathUtils.clamp(woolHeight(x, y), 0, 1) * 255);
-      const off = (y * size + x) * 4;
-      grainData[off] = v;
-      grainData[off + 1] = v;
-      grainData[off + 2] = v;
-      grainData[off + 3] = 255;
+  // 2. Plush crushed crimson velvet pile for Santa's Father Christmas robe
+  const velvetHeight = (x: number, y: number): number => {
+    const u = x / size;
+    const v = y / size;
+    const napWaveA = smoothNoise2DTiled(u, v, 8, 301) * 0.32;
+    const napWaveB = smoothNoise2DTiled(u * 2, v * 2, 16, 317) * 0.18;
+    const microPile = (hash2D(x, y, 331) - 0.5) * 0.14;
+    const fineDirection = Math.sin((u * 28 + napWaveA * 3.0) * Math.PI * 2) * 0.06;
+    return THREE.MathUtils.clamp(0.28 + napWaveA + napWaveB + microPile + fineDirection, 0, 1);
+  };
+  const velvetPack = makeNormalAndGrainFromHeight(size, velvetHeight, 1.55, 5, 5);
+
+  // 3. Authentic braided cable-knit & vertical rib stitch texture for Victorian scarves & beanies
+  const knitHeight = (x: number, y: number): number => {
+    const u = x / size;
+    const v = y / size;
+    const cellX = (u * 4) % 1; // 4 knit bands across tile
+    const stitchY = (v * 20) * Math.PI * 2;
+    const fuzz = (hash2D(x, y, 509) - 0.5) * 0.07;
+
+    if (cellX < 0.48) {
+      // Wide central braided cable column: twin interlocking twisted wool cords
+      const lx = cellX / 0.48; // [0..1]
+      const twist = v * Math.PI * 8; // 4 cable crosses per tile
+      const cA = 0.5 + Math.sin(twist) * 0.24;
+      const cB = 0.5 - Math.sin(twist) * 0.24;
+      const dA = Math.abs(lx - cA) / 0.21;
+      const dB = Math.abs(lx - cB) / 0.21;
+      const strandA = dA < 1 ? Math.cos(dA * Math.PI * 0.5) * (0.78 + 0.22 * Math.cos(twist)) : 0;
+      const strandB = dB < 1 ? Math.cos(dB * Math.PI * 0.5) * (0.78 - 0.22 * Math.cos(twist)) : 0;
+      const yarnRib = 0.88 + 0.12 * Math.sin(stitchY + lx * Math.PI * 6);
+      const baseCable = Math.max(strandA, strandB) * yarnRib;
+      return THREE.MathUtils.clamp(0.22 + baseCable * 0.72 + fuzz, 0, 1);
     }
-  }
-  const woolGrain = new THREE.DataTexture(grainData, size, size, THREE.RGBAFormat);
-  woolGrain.colorSpace = THREE.NoColorSpace;
-  woolGrain.wrapS = THREE.RepeatWrapping;
-  woolGrain.wrapT = THREE.RepeatWrapping;
-  woolGrain.repeat.set(6, 6);
-  woolGrain.magFilter = THREE.LinearFilter;
-  woolGrain.minFilter = THREE.LinearMipmapLinearFilter;
-  woolGrain.generateMipmaps = true;
-  woolGrain.needsUpdate = true;
-
-  // 2. Plush tufted shearling faux-fur / curly snow-white beard normal map
-  const furHeight = (x: number, y: number): number => {
-    const u = (x / size) * Math.PI * 2;
-    const v = (y / size) * Math.PI * 2;
-    const strandA = Math.sin(u * 14 + Math.sin(v * 6) * 1.4) * 0.34;
-    const strandB = Math.cos(u * 9 - v * 5 + Math.cos(u * 4)) * 0.22;
-    const tuft = (hash2D(x >> 1, y >> 1, 77) - 0.5) * 0.28 + (hash2D(x, y, 91) - 0.5) * 0.16;
-    return THREE.MathUtils.clamp(0.5 + strandA + strandB + tuft, 0, 1);
+    // Crisp ribbed V-stitch purl & knit columns flanking the braided cable
+    const rx = (cellX - 0.48) / 0.52;
+    const ribIndex = (rx * 3) % 1;
+    const ribCenter = Math.abs(ribIndex - 0.5) * 2; // 0 at ridge center, 1 at trough
+    const ribRidge = Math.cos(ribCenter * Math.PI * 0.5);
+    const vStitch = 0.82 + 0.18 * Math.cos(stitchY - ribCenter * 2.8);
+    return THREE.MathUtils.clamp(0.24 + ribRidge * vStitch * 0.64 + fuzz, 0, 1);
   };
-  const furNormal = makeNormalDataTexFromHeight(size, furHeight, 2.8, 4, 4);
+  const knitPack = makeNormalAndGrainFromHeight(size, knitHeight, 2.85, 4, 5);
 
-  // 3. Fine pebbled Victorian calfskin leather normal map (boots & Santa's belt)
+  // 4. Soft curly shearling lambskin fur trim & wavy snow-white beard locks
+  const furHeight = (x: number, y: number): number => {
+    const u = x / size;
+    const v = y / size;
+    // Domain-warped curly wool locks (tiled seamlessly across [0..1])
+    const warpX = (smoothNoise2DTiled(u, v, 8, 701) - 0.5) * 0.14;
+    const warpY = (smoothNoise2DTiled(u, v, 8, 719) - 0.5) * 0.14;
+    const wu = (u + warpX + 1) % 1;
+    const wv = (v + warpY + 1) % 1;
+
+    // Multi-scale curly shearling tuft billows
+    const curlsLarge = smoothNoise2DTiled(wu, wv, 10, 733);
+    const curlsMed = smoothNoise2DTiled(wu, wv, 20, 751);
+    const curlArc =
+      Math.sin((wu * 12 + Math.sin(wv * Math.PI * 10) * 0.45) * Math.PI * 2) * 0.18 +
+      Math.cos((wv * 10 - Math.cos(wu * Math.PI * 8) * 0.45) * Math.PI * 2) * 0.14;
+    // Soft billowy tuft shaping (rounded fluffy peaks, cozy curled crevices)
+    const billow = Math.pow(THREE.MathUtils.clamp(curlsLarge * 0.62 + curlsMed * 0.38, 0, 1), 0.72);
+    const fleeceMicro = (hash2D(x, y, 769) - 0.5) * 0.11;
+    return THREE.MathUtils.clamp(0.18 + billow * 0.64 + curlArc * 0.35 + fleeceMicro, 0, 1);
+  };
+  const furPack = makeNormalAndGrainFromHeight(size, furHeight, 3.05, 4, 4);
+
+  // 5. Fine pebbled Victorian calfskin leather normal map (boots & Santa's belt)
+  const leatherSize = 128;
   const leatherHeight = (x: number, y: number): number => {
     const cellX = x >> 2;
     const cellY = y >> 2;
@@ -801,21 +1102,41 @@ function createCharacterTextures(): CharacterTexturePack {
     const fine = (hash2D(x, y, 47) - 0.5) * 0.12;
     return THREE.MathUtils.clamp(0.35 + pebble * 0.55 + fine, 0, 1);
   };
-  const leatherNormal = makeNormalDataTexFromHeight(size, leatherHeight, 1.8, 3, 3);
+  const leatherPack = makeNormalAndGrainFromHeight(leatherSize, leatherHeight, 1.9, 3, 3);
+  leatherPack.grain.dispose();
 
   return {
-    woolNormal,
-    woolGrain,
-    furNormal,
-    leatherNormal,
-    all: [woolNormal, woolGrain, furNormal, leatherNormal],
+    woolNormal: woolPack.normal,
+    woolGrain: woolPack.grain,
+    velvetNormal: velvetPack.normal,
+    velvetGrain: velvetPack.grain,
+    knitNormal: knitPack.normal,
+    knitGrain: knitPack.grain,
+    furNormal: furPack.normal,
+    furGrain: furPack.grain,
+    leatherNormal: leatherPack.normal,
+    all: [
+      woolPack.normal,
+      woolPack.grain,
+      velvetPack.normal,
+      velvetPack.grain,
+      knitPack.normal,
+      knitPack.grain,
+      furPack.normal,
+      furPack.grain,
+      leatherPack.normal,
+    ],
   };
 }
 
 interface VictorianMaterials {
   victorianVertex: THREE.MeshStandardNodeMaterial;
+  victorianKnit: THREE.MeshStandardNodeMaterial;
+  victorianFur: THREE.MeshStandardNodeMaterial;
   victorianHead: THREE.MeshStandardNodeMaterial;
   eyeGloss: THREE.MeshStandardNodeMaterial;
+  eyeSclera: THREE.MeshStandardNodeMaterial;
+  spectacleLens: THREE.MeshStandardNodeMaterial;
   skin: THREE.MeshStandardNodeMaterial;
   rosyCheek: THREE.MeshStandardNodeMaterial;
   santaVelvet: THREE.MeshStandardNodeMaterial;
@@ -853,9 +1174,12 @@ function createWinterNodeMaterial(
     normalMap?: THREE.Texture;
     normalScale?: number;
     woolGrain?: THREE.Texture;
+    grainRepeat?: [number, number];
+    grainContrast?: number;
     snowDust?: number;
     warmSkinWrap?: number;
     velvetTint?: [number, number, number];
+    fuzzTint?: [number, number, number];
   },
 ): THREE.MeshStandardNodeMaterial {
   const mat = new THREE.MeshStandardNodeMaterial();
@@ -874,8 +1198,10 @@ function createWinterNodeMaterial(
   const baseColor = new THREE.Color(hexColor);
   if (opts?.woolGrain || (opts?.snowDust && opts.snowDust > 0)) {
     const baseVec = vec3(baseColor.r, baseColor.g, baseColor.b);
+    const [gx, gy] = opts.grainRepeat ?? [6.0, 6.0];
+    const gc = opts.grainContrast ?? 0.24;
     const grained = opts.woolGrain
-      ? baseVec.mul(texture(opts.woolGrain, uv().mul(vec2(6.0, 6.0))).r.mul(0.22).add(0.89))
+      ? baseVec.mul(texture(opts.woolGrain, uv().mul(vec2(gx, gy))).r.mul(gc).add(1.0 - gc * 0.5))
       : baseVec;
     if (opts.snowDust && opts.snowDust > 0) {
       const snowMask = smoothstep(0.68, 0.96, normalWorld.y)
@@ -891,17 +1217,29 @@ function createWinterNodeMaterial(
   const ndotv = max(dot(normalWorld, viewDir), 0.0);
   const oneMinus = float(1.0).sub(ndotv);
   const rim = oneMinus.mul(oneMinus).mul(oneMinus);
+  const sheen = oneMinus.mul(oneMinus);
 
   if (opts?.warmSkinWrap && opts.warmSkinWrap > 0) {
-    // Soft warm peach-rose lantern wrap glow for natural lifelike winter skin
-    const wrap = vec3(0.16, 0.068, 0.045).mul(ndotv.mul(0.45).add(0.25)).mul(opts.warmSkinWrap);
+    // Warm subsurface-tinted winter skin: soft rose-peach lantern forward wrap + translucent edge scatter!
+    const lanternWrap = max(dot(normalWorld, normalize(vec3(0.18, 0.34, 0.85))), 0.0)
+      .mul(0.55)
+      .add(0.45);
+    const sssScatter = vec3(0.20, 0.078, 0.048)
+      .mul(lanternWrap.mul(0.58).add(sheen.mul(0.62)))
+      .mul(opts.warmSkinWrap);
     const ambientRim = shaders.uniforms.ambientTint.rgb.mul(rim).mul(rimStrength);
-    mat.emissiveNode = ambientRim.add(wrap);
+    mat.emissiveNode = ambientRim.add(sssScatter);
   } else if (opts?.velvetTint) {
     const [vr, vg, vb] = opts.velvetTint;
-    const velvetSheen = vec3(vr, vg, vb).mul(oneMinus.mul(oneMinus)).mul(0.18);
+    // Plush velvet pile grazing sheen peaking smoothly along curved sleeve & robe contours
+    const velvetSheen = vec3(vr, vg, vb).mul(sheen.mul(0.85).add(rim.mul(0.35))).mul(0.24);
     const ambientRim = shaders.uniforms.ambientTint.rgb.mul(rim).mul(rimStrength);
     mat.emissiveNode = ambientRim.add(velvetSheen);
+  } else if (opts?.fuzzTint) {
+    const [fr, fg, fb] = opts.fuzzTint;
+    const fuzzRim = vec3(fr, fg, fb).mul(sheen).mul(0.14);
+    const ambientRim = shaders.uniforms.ambientTint.rgb.mul(rim).mul(rimStrength);
+    mat.emissiveNode = ambientRim.add(fuzzRim);
   } else if (rimStrength > 0) {
     mat.emissiveNode = shaders.uniforms.ambientTint.rgb.mul(rim).mul(rimStrength);
   }
@@ -912,153 +1250,274 @@ function createWinterNodeMaterial(
 function createVictorianMaterials(shaders: TSLShaderBundle): VictorianMaterials {
   const texPack = createCharacterTextures();
 
-  // 1. Shared vertex-colored woven winter wool/coat material (herringbone normal + micro-weave + delicate shoulder frost)
+  // 1. Shared vertex-colored woven Victorian wool/tweed material (crisp herringbone normal + slub grain + wool sheen)
   const victorianVertex = new THREE.MeshStandardNodeMaterial();
   victorianVertex.name = 'LivingMarketVictorianFabric';
-  victorianVertex.roughness = 0.80;
+  victorianVertex.roughness = 0.82;
   victorianVertex.metalness = 0.02;
   victorianVertex.side = THREE.FrontSide;
   victorianVertex.normalMap = texPack.woolNormal;
-  victorianVertex.normalScale = new THREE.Vector2(0.30, 0.30);
+  victorianVertex.normalScale = new THREE.Vector2(0.38, 0.38);
   {
-    const grain = texture(texPack.woolGrain, uv().mul(vec2(6.0, 6.0))).r.mul(0.22).add(0.89);
+    const vc = vertexColor().rgb;
+    const grain = texture(texPack.woolGrain, uv().mul(vec2(6.0, 6.0))).r.mul(0.26).add(0.87);
     const snowDust = smoothstep(0.76, 0.98, normalWorld.y)
       .mul(shaders.uniforms.snowCoverage)
       .mul(0.11);
-    victorianVertex.colorNode = mix(vertexColor().rgb.mul(grain), vec3(0.92, 0.95, 1.0), snowDust);
+    victorianVertex.colorNode = mix(vc.mul(grain), vec3(0.92, 0.95, 1.0), snowDust);
 
     const viewDir = normalize(cameraPosition.sub(positionWorld));
     const oneMinus = float(1.0).sub(max(dot(normalWorld, viewDir), 0.0));
-    const rim = oneMinus.mul(oneMinus).mul(oneMinus);
-    victorianVertex.emissiveNode = shaders.uniforms.ambientTint.rgb.mul(rim).mul(0.08);
+    const sheen = oneMinus.mul(oneMinus);
+    const rim = sheen.mul(oneMinus);
+    // Subtle woven melton microfiber grazing sheen + cool twilight rim
+    const woolSheen = vc.mul(sheen).mul(0.10);
+    victorianVertex.emissiveNode = shaders.uniforms.ambientTint.rgb.mul(rim).mul(0.085).add(woolSheen);
   }
 
-  // 2. Smooth vertex-colored head/skin/hair/hat material (NO wool bump on faces; warm skin wrap & whisper of hat frost)
+  // 2. Shared vertex-colored cable-knit material (scarf collars, fluttering scarf tails, knit mittens & beanies!)
+  const victorianKnit = new THREE.MeshStandardNodeMaterial();
+  victorianKnit.name = 'LivingMarketVictorianKnit';
+  victorianKnit.roughness = 0.88;
+  victorianKnit.metalness = 0.0;
+  victorianKnit.side = THREE.FrontSide;
+  victorianKnit.normalMap = texPack.knitNormal;
+  victorianKnit.normalScale = new THREE.Vector2(0.46, 0.46);
+  {
+    const vc = vertexColor().rgb;
+    const knitGrain = texture(texPack.knitGrain, uv().mul(vec2(4.0, 5.0))).r.mul(0.28).add(0.86);
+    const snowDust = smoothstep(0.80, 0.98, normalWorld.y)
+      .mul(shaders.uniforms.snowCoverage)
+      .mul(0.09);
+    victorianKnit.colorNode = mix(vc.mul(knitGrain), vec3(0.92, 0.95, 1.0), snowDust);
+
+    const viewDir = normalize(cameraPosition.sub(positionWorld));
+    const oneMinus = float(1.0).sub(max(dot(normalWorld, viewDir), 0.0));
+    const sheen = oneMinus.mul(oneMinus);
+    const rim = sheen.mul(oneMinus);
+    const yarnFuzz = vc.mul(sheen).mul(0.13);
+    victorianKnit.emissiveNode = shaders.uniforms.ambientTint.rgb.mul(rim).mul(0.09).add(yarnFuzz);
+  }
+
+  // 3. Shared vertex-colored curly shearling fur trim material (fur collars, coat hems, cuffs & astrakhan caps!)
+  const victorianFur = new THREE.MeshStandardNodeMaterial();
+  victorianFur.name = 'LivingMarketVictorianFur';
+  victorianFur.roughness = 0.92;
+  victorianFur.metalness = 0.0;
+  victorianFur.side = THREE.FrontSide;
+  victorianFur.normalMap = texPack.furNormal;
+  victorianFur.normalScale = new THREE.Vector2(0.50, 0.50);
+  {
+    const vc = vertexColor().rgb;
+    const furGrain = texture(texPack.furGrain, uv().mul(vec2(4.0, 4.0))).r.mul(0.24).add(0.88);
+    victorianFur.colorNode = vc.mul(furGrain);
+
+    const viewDir = normalize(cameraPosition.sub(positionWorld));
+    const oneMinus = float(1.0).sub(max(dot(normalWorld, viewDir), 0.0));
+    const sheen = oneMinus.mul(oneMinus);
+    const rim = sheen.mul(oneMinus);
+    const furFluff = vc.mul(sheen).mul(0.16);
+    victorianFur.emissiveNode = shaders.uniforms.ambientTint.rgb.mul(rim).mul(0.11).add(furFluff);
+  }
+
+  // 4. Smooth vertex-colored head/skin/hair/hat material with warm skin-selective subsurface scattering!
   const victorianHead = new THREE.MeshStandardNodeMaterial();
   victorianHead.name = 'LivingMarketVictorianHead';
-  victorianHead.roughness = 0.64;
+  victorianHead.roughness = 0.58;
   victorianHead.metalness = 0.01;
   victorianHead.side = THREE.FrontSide;
   {
+    const vc = vertexColor().rgb;
     const hatSnow = smoothstep(0.88, 0.99, normalWorld.y)
       .mul(shaders.uniforms.snowCoverage)
       .mul(0.06);
-    victorianHead.colorNode = mix(vertexColor().rgb, vec3(0.92, 0.95, 1.0), hatSnow);
+    victorianHead.colorNode = mix(vc, vec3(0.92, 0.95, 1.0), hatSnow);
 
     const viewDir = normalize(cameraPosition.sub(positionWorld));
     const ndotv = max(dot(normalWorld, viewDir), 0.0);
     const oneMinus = float(1.0).sub(ndotv);
-    const rim = oneMinus.mul(oneMinus).mul(oneMinus);
-    // Multiply subtle warm lantern scatter by vertex color so dark hats stay jet-black while skin glows warmly!
-    const warmSkinGlow = vertexColor().rgb.mul(vec3(0.095, 0.052, 0.038)).mul(ndotv);
-    victorianHead.emissiveNode = shaders.uniforms.ambientTint.rgb.mul(rim).mul(0.06).add(warmSkinGlow);
+    const sheen = oneMinus.mul(oneMinus);
+    const rim = sheen.mul(oneMinus);
+    // Isolate warm skin/cheek/ear/lip hues softly so dark hats, dark hair & bright ribbons stay crisp
+    const skinMask = smoothstep(0.10, 0.34, vc.r.sub(vc.b))
+      .mul(smoothstep(0.36, 0.62, vc.r))
+      .mul(smoothstep(0.08, 0.26, vc.g));
+    const lanternWrap = max(dot(normalWorld, normalize(vec3(0.18, 0.34, 0.85))), 0.0)
+      .mul(0.55)
+      .add(0.45);
+    const warmSkinSSS = vec3(0.165, 0.064, 0.042)
+      .mul(lanternWrap.mul(0.60).add(sheen.mul(0.72)))
+      .mul(skinMask);
+    const hairHatSheen = vc.mul(vec3(0.05, 0.042, 0.036)).mul(ndotv);
+    victorianHead.emissiveNode = shaders.uniforms.ambientTint.rgb
+      .mul(rim)
+      .mul(0.065)
+      .add(warmSkinSSS)
+      .add(hairHatSheen);
   }
 
-  // 3. Glossy dark iris material with view-relative warm lantern eye-catchlight twinkle!
+  // 5. Glossy dark iris material with warm double lantern eye-catchlight twinkle!
   const eyeGloss = new THREE.MeshStandardNodeMaterial();
   eyeGloss.name = 'LivingMarketEyeGloss';
-  eyeGloss.color = new THREE.Color(0x131015);
-  eyeGloss.roughness = 0.05;
+  eyeGloss.color = new THREE.Color(0x161114);
+  eyeGloss.roughness = 0.04;
   eyeGloss.metalness = 0.08;
   eyeGloss.side = THREE.FrontSide;
   {
     const viewDir = normalize(cameraPosition.sub(positionWorld));
-    const glintDir = normalize(viewDir.add(vec3(0.28, 0.42, 0.14)));
-    const glint = smoothstep(0.90, 0.985, dot(normalWorld, glintDir));
-    eyeGloss.emissiveNode = vec3(1.28, 1.18, 1.02).mul(glint);
+    const glintDirA = normalize(viewDir.add(vec3(0.28, 0.42, 0.14)));
+    const glintDirB = normalize(viewDir.add(vec3(-0.34, -0.22, 0.18)));
+    const glintA = smoothstep(0.90, 0.985, dot(normalWorld, glintDirA));
+    const glintB = smoothstep(0.94, 0.992, dot(normalWorld, glintDirB)).mul(0.45);
+    eyeGloss.emissiveNode = vec3(1.32, 1.20, 1.02).mul(glintA.add(glintB));
   }
 
-  const skin = createWinterNodeMaterial('Living_WarmSkin', 0xf0bba0, 0.56, 0.0, shaders, 0.045, {
-    warmSkinWrap: 0.72,
+  // 6. Warm ivory eye sclera giving Pixar storybook life & expressiveness around dark irises
+  const eyeSclera = createWinterNodeMaterial('LivingMarketEyeSclera', 0xf3ebe0, 0.22, 0.0, shaders, 0.04, {
+    warmSkinWrap: 0.25,
   });
-  const rosyCheek = createWinterNodeMaterial('Living_RosyCheek', 0xe2928a, 0.62, 0.0, shaders, 0.04, {
-    warmSkinWrap: 0.65,
+
+  // 7. Translucent brass-trimmed spectacle glass lenses for Hero Santa
+  const spectacleLens = new THREE.MeshStandardNodeMaterial();
+  spectacleLens.name = 'LivingMarketSpectacleLens';
+  spectacleLens.color = new THREE.Color(0xfff6e6);
+  spectacleLens.roughness = 0.06;
+  spectacleLens.metalness = 0.12;
+  spectacleLens.transparent = true;
+  spectacleLens.opacity = 0.24;
+  spectacleLens.depthWrite = false;
+  spectacleLens.side = THREE.DoubleSide;
+  {
+    const viewDir = normalize(cameraPosition.sub(positionWorld));
+    const ndotv = max(dot(normalWorld, viewDir), 0.0);
+    const oneMinus = float(1.0).sub(ndotv);
+    const edgeGlint = oneMinus.mul(oneMinus);
+    const sparkDir = normalize(viewDir.add(vec3(0.32, 0.44, 0.16)));
+    const spark = smoothstep(0.88, 0.98, dot(normalWorld, sparkDir));
+    spectacleLens.emissiveNode = vec3(1.0, 0.90, 0.72).mul(edgeGlint.mul(0.28).add(spark.mul(0.85)));
+  }
+
+  const skin = createWinterNodeMaterial('Living_WarmSkin', 0xf2bca1, 0.52, 0.0, shaders, 0.045, {
+    warmSkinWrap: 0.85,
   });
-  const santaVelvet = createWinterNodeMaterial('Living_SantaVelvet', 0xb41525, 0.76, 0.02, shaders, 0.10, {
-    normalMap: texPack.woolNormal,
-    normalScale: 0.28,
-    woolGrain: texPack.woolGrain,
-    snowDust: 0.22,
-    velvetTint: [0.68, 0.14, 0.16],
+  const rosyCheek = createWinterNodeMaterial('Living_RosyCheek', 0xe28c84, 0.56, 0.0, shaders, 0.04, {
+    warmSkinWrap: 0.82,
   });
-  const fauxFur = createWinterNodeMaterial('Living_FauxFur', 0xf4f7fc, 0.90, 0.0, shaders, 0.12, {
+  const santaVelvet = createWinterNodeMaterial('Living_SantaVelvet', 0xa61020, 0.72, 0.02, shaders, 0.10, {
+    normalMap: texPack.velvetNormal,
+    normalScale: 0.30,
+    woolGrain: texPack.velvetGrain,
+    grainRepeat: [5.0, 5.0],
+    grainContrast: 0.22,
+    snowDust: 0.20,
+    velvetTint: [0.82, 0.15, 0.18],
+  });
+  const fauxFur = createWinterNodeMaterial('Living_FauxFur', 0xf4f7fc, 0.92, 0.0, shaders, 0.12, {
     normalMap: texPack.furNormal,
-    normalScale: 0.42,
+    normalScale: 0.52,
+    woolGrain: texPack.furGrain,
+    grainRepeat: [4.0, 4.0],
+    grainContrast: 0.22,
+    fuzzTint: [0.92, 0.95, 1.0],
   });
   const coatBurgundy = createWinterNodeMaterial('Living_CoatBurgundy', 0x6e1c2b, 0.82, 0.02, shaders, 0.09, {
     normalMap: texPack.woolNormal,
-    normalScale: 0.30,
+    normalScale: 0.36,
     woolGrain: texPack.woolGrain,
     snowDust: 0.22,
   });
   const coatForest = createWinterNodeMaterial('Living_CoatForest', 0x1e4a35, 0.82, 0.02, shaders, 0.09, {
     normalMap: texPack.woolNormal,
-    normalScale: 0.30,
+    normalScale: 0.36,
     woolGrain: texPack.woolGrain,
     snowDust: 0.22,
   });
   const coatNavy = createWinterNodeMaterial('Living_CoatNavy', 0x1c2d4a, 0.80, 0.02, shaders, 0.09, {
     normalMap: texPack.woolNormal,
-    normalScale: 0.30,
+    normalScale: 0.36,
     woolGrain: texPack.woolGrain,
     snowDust: 0.22,
   });
   const coatCamel = createWinterNodeMaterial('Living_CoatCamel', 0xa0703e, 0.84, 0.01, shaders, 0.08, {
     normalMap: texPack.woolNormal,
-    normalScale: 0.30,
+    normalScale: 0.36,
     woolGrain: texPack.woolGrain,
     snowDust: 0.22,
   });
   const coatCharcoal = createWinterNodeMaterial('Living_CoatCharcoal', 0x2a2d34, 0.82, 0.03, shaders, 0.08, {
     normalMap: texPack.woolNormal,
-    normalScale: 0.28,
+    normalScale: 0.34,
     woolGrain: texPack.woolGrain,
     snowDust: 0.18,
   });
   const coatPlum = createWinterNodeMaterial('Living_CoatPlum', 0x51244a, 0.82, 0.02, shaders, 0.09, {
     normalMap: texPack.woolNormal,
-    normalScale: 0.30,
+    normalScale: 0.36,
     woolGrain: texPack.woolGrain,
     snowDust: 0.22,
   });
   const scarfCrimson = createWinterNodeMaterial('Living_ScarfCrimson', 0xc42536, 0.88, 0.0, shaders, 0.09, {
-    normalMap: texPack.woolNormal,
-    normalScale: 0.32,
+    normalMap: texPack.knitNormal,
+    normalScale: 0.44,
+    woolGrain: texPack.knitGrain,
+    grainRepeat: [4.0, 5.0],
+    grainContrast: 0.26,
+    fuzzTint: [0.85, 0.24, 0.28],
   });
   const scarfCreamGold = createWinterNodeMaterial('Living_ScarfCreamGold', 0xecd59e, 0.86, 0.0, shaders, 0.08, {
-    normalMap: texPack.woolNormal,
-    normalScale: 0.32,
+    normalMap: texPack.knitNormal,
+    normalScale: 0.44,
+    woolGrain: texPack.knitGrain,
+    grainRepeat: [4.0, 5.0],
+    grainContrast: 0.24,
+    fuzzTint: [0.95, 0.88, 0.68],
   });
   const scarfEmerald = createWinterNodeMaterial('Living_ScarfEmerald', 0x1f6e48, 0.86, 0.0, shaders, 0.08, {
-    normalMap: texPack.woolNormal,
-    normalScale: 0.32,
+    normalMap: texPack.knitNormal,
+    normalScale: 0.44,
+    woolGrain: texPack.knitGrain,
+    grainRepeat: [4.0, 5.0],
+    grainContrast: 0.26,
+    fuzzTint: [0.22, 0.65, 0.42],
   });
   const scarfSapphire = createWinterNodeMaterial('Living_ScarfSapphire', 0x265ca3, 0.86, 0.0, shaders, 0.08, {
-    normalMap: texPack.woolNormal,
-    normalScale: 0.32,
+    normalMap: texPack.knitNormal,
+    normalScale: 0.44,
+    woolGrain: texPack.knitGrain,
+    grainRepeat: [4.0, 5.0],
+    grainContrast: 0.26,
+    fuzzTint: [0.28, 0.56, 0.88],
   });
   const carrotOrange = createWinterNodeMaterial('Living_CarrotOrange', 0xeb6e1a, 0.62, 0.0, shaders, 0.06);
   const hairGolden = createWinterNodeMaterial('Living_HairGolden', 0xd1a45c, 0.68, 0.04, shaders, 0.06);
-  const beardWhite = createWinterNodeMaterial('Living_BeardWhite', 0xf1f4fa, 0.86, 0.0, shaders, 0.11, {
+  const beardWhite = createWinterNodeMaterial('Living_BeardWhite', 0xf3f5fa, 0.88, 0.0, shaders, 0.12, {
     normalMap: texPack.furNormal,
-    normalScale: 0.36,
+    normalScale: 0.48,
+    woolGrain: texPack.furGrain,
+    grainRepeat: [4.0, 4.0],
+    grainContrast: 0.20,
+    fuzzTint: [0.95, 0.96, 1.0],
   });
   const parchment = createWinterNodeMaterial('Living_Parchment', 0xf4e8cb, 0.85, 0.0, shaders, 0.05);
   const darkLeather = createWinterNodeMaterial('Living_DarkLeather', 0x1c1919, 0.36, 0.08, shaders, 0.07, {
     normalMap: texPack.leatherNormal,
-    normalScale: 0.22,
+    normalScale: 0.24,
   });
   const burlap = createWinterNodeMaterial('Living_BurlapSack', 0x9b774c, 0.94, 0.0, shaders, 0.06, {
     normalMap: texPack.woolNormal,
-    normalScale: 0.42,
+    normalScale: 0.44,
   });
   const pretzelGold = createWinterNodeMaterial('Living_PretzelGold', 0xc97f26, 0.44, 0.02, shaders, 0.05);
   const paddleWhite = createWinterNodeMaterial('Living_PaddleWhite', 0xf3f6fb, 0.72, 0.0, shaders, 0.09);
 
   const all: THREE.Material[] = [
     victorianVertex,
+    victorianKnit,
+    victorianFur,
     victorianHead,
     eyeGloss,
+    eyeSclera,
+    spectacleLens,
     skin,
     rosyCheek,
     santaVelvet,
@@ -1085,8 +1544,12 @@ function createVictorianMaterials(shaders: TSLShaderBundle): VictorianMaterials 
 
   return {
     victorianVertex,
+    victorianKnit,
+    victorianFur,
     victorianHead,
     eyeGloss,
+    eyeSclera,
+    spectacleLens,
     skin,
     rosyCheek,
     santaVelvet,
@@ -1164,6 +1627,7 @@ interface PersonRig {
   root: THREE.Group;
   pelvisPivot: THREE.Group;
   torsoPivot: THREE.Group;
+  hemPivot: THREE.Group | null;
   headPivot: THREE.Group;
   eyelidPivot: THREE.Group;
   scarfTailPivot: THREE.Group;
@@ -1181,6 +1645,8 @@ interface PersonRig {
   mouthLocalY: number;
   mouthLocalZ: number;
   scale: number;
+  isLady: boolean;
+  isChild: boolean;
   prop: HeldPropKind;
   baseArmLX: number;
   baseArmLZ: number;
@@ -1198,6 +1664,11 @@ interface PersonRig {
   prevHandX: number;
   prevHandZ: number;
   lanternInit: boolean;
+  // Secondary spring coat-tail / skirt hem sway physics state (zero heap allocations)
+  hemPitch: number;
+  hemPitchVel: number;
+  hemRoll: number;
+  hemRollVel: number;
 }
 
 interface SantaActor {
@@ -1205,6 +1676,7 @@ interface SantaActor {
   pelvisPivot: THREE.Group;
   torsoPivot: THREE.Group;
   headPivot: THREE.Group;
+  hatTailPivot: THREE.Group;
   eyelidPivot: THREE.Group;
   armL: THREE.Group;
   elbowL: THREE.Group;
@@ -1215,6 +1687,7 @@ interface SantaActor {
   baseYaw: number;
   headYaw: number;
   headPitch: number;
+  headRoll: number;
   gazeYaw: number;
   gazePitch: number;
   gazeHoldTimer: number;
@@ -1222,6 +1695,21 @@ interface SantaActor {
   breathTimer: number;
   blinkTimer: number;
   giftIndex: number;
+  // Secondary spring-damped bell wrist & drooping hat-tail physics (zero heap allocations)
+  bellPitch: number;
+  bellPitchVel: number;
+  bellRoll: number;
+  bellRollVel: number;
+  prevBellDriveX: number;
+  prevBellDriveZ: number;
+  hatTipPitch: number;
+  hatTipPitchVel: number;
+  hatTipRoll: number;
+  hatTipRollVel: number;
+  prevHeadPitch: number;
+  prevHeadYaw: number;
+  waveBlend: number;
+  springInit: boolean;
 }
 
 interface SnowmanActor {
@@ -1250,11 +1738,14 @@ interface ShopkeeperActor {
   phase: number;
   headYaw: number;
   headPitch: number;
+  headRoll: number;
   gazeYaw: number;
   gazePitch: number;
   gazeHoldTimer: number;
   breathTimer: number;
   blinkTimer: number;
+  greetTimer: number;
+  customerBlend: number;
   role: 'gluhwein' | 'ornaments' | 'toys' | 'bakery' | 'lanterns' | 'station';
 }
 
@@ -1263,8 +1754,10 @@ interface CarolerActor {
   position: THREE.Vector3;
   baseYaw: number;
   phase: number;
+  voiceIndex: number;
   headYaw: number;
   headPitch: number;
+  headRoll: number;
   gazeYaw: number;
   gazePitch: number;
   gazeHoldTimer: number;
@@ -1281,6 +1774,7 @@ interface PassengerActor {
   phase: number;
   headYaw: number;
   headPitch: number;
+  headRoll: number;
   gazeYaw: number;
   gazePitch: number;
   gazeHoldTimer: number;
@@ -1313,22 +1807,35 @@ interface StrollingVisitor {
   walkSpeed: number; // meters/sec
   lateralOffset: number; // signed offset perpendicular to tangent (for couples)
   partnerIndex: number; // -1 if leader/solo, else index of partner to walk beside
+  coupleMateIndex: number; // symmetric mate index for BOTH leader & follower (-1 if solo)
   isChild: boolean;
   phase: number;
   stridePhase: number;
   walkBlend: number;
+  speedScale: number; // smooth anticipation / deceleration multiplier [0..1]
+  prevSpeed: number;
+  forwardAccel: number;
   pauseTimer: number;
   pauseCooldown: number;
   pauseActivity: PauseActivity;
   pauseLookX: number;
   pauseLookZ: number;
+  settleTimer: number; // subtle deceleration settle-bob duration
   avoidOffset: number;
   currentYaw: number;
+  prevYaw: number;
+  yawVel: number;
+  turnBank: number; // smooth lean-into-turns bank angle
   headYaw: number;
   headPitch: number;
+  headRoll: number;
   gazeYaw: number;
   gazePitch: number;
   gazeHoldTimer: number;
+  // Living couple conversation micro-story state (zero heap allocations)
+  chatTimer: number;
+  chatCooldown: number;
+  chatSpeaking: boolean;
   prevX: number;
   prevZ: number;
   worldX: number;
@@ -1481,12 +1988,14 @@ export class LivingMarketSystem {
   private readonly carolers: CarolerActor[] = [];
   private readonly carolerCenter = new THREE.Vector3();
   private carolerApplauseTimer = 0;
+  private carolerLastPhraseIndex = -1;
   private readonly passengers: PassengerActor[] = [];
   private engineerRig!: PersonRig;
   private engineerBaseY = 1.02;
   private engineerBlinkTimer = 2.1;
   private engineerHeadYaw = 0.08;
   private engineerHeadPitch = 0;
+  private engineerHeadRoll = 0;
   private engineerGazeYaw = 0.08;
   private engineerGazePitch = 0;
   private engineerGazeHoldTimer = 2.4;
@@ -1845,28 +2354,35 @@ export class LivingMarketSystem {
     const leatherB = new SculptBucket();
     const brassB = new SculptBucket();
 
-    // Sculpted plush crimson velvet Santa robe (LatheGeometry with jolly belly & tailored waist recess)
+    // Sculpted plush crimson velvet Santa robe (softly pleated hem, jolly round belly & tailored waist recess)
     velvetB.add(this.geos.santaCoat, 0, -0.50, 0, 1.04, 1.02, 1.08);
-    // Soft tailored winter shoulder yoke + rounded deltoid shoulder pads blending seamlessly into sleeves
-    velvetB.add(this.geos.taperCoat, 0, 0.54, 0, 0.285, 0.13, 0.250);
-    velvetB.add(this.geos.sphere12, -0.235, 0.545, 0.008, 0.095, 0.085, 0.092);
-    velvetB.add(this.geos.sphere12, 0.235, 0.545, 0.008, 0.095, 0.085, 0.092);
+    // Father Christmas plush crimson velvet shoulder capelet mantle + seamless rounded deltoid shoulder domes
+    velvetB.add(this.geos.santaCapelet, 0, 0.405, 0, 0.94, 0.96, 0.98);
+    velvetB.add(this.geos.sphere12, -0.228, 0.542, 0.006, 0.104, 0.094, 0.098);
+    velvetB.add(this.geos.sphere12, 0.228, 0.542, 0.006, 0.104, 0.094, 0.098);
 
-    // Plush snowy faux-fur bottom hem, continuous contoured vertical fur placket (tucked cleanly under belt!), & neck collar
-    furB.add(this.geos.torusThick, 0, -0.485, 0, 0.352, 0.364, 0.16, Math.PI * 0.5, 0, 0);
+    // Plush curly shearling faux-fur bottom hem, shoulder capelet border, continuous vertical placket & collar
+    furB.add(this.geos.torusThick, 0, -0.485, 0, 0.368, 0.388, 0.168, Math.PI * 0.5, 0, 0);
+    furB.add(this.geos.torusThin, 0, 0.408, 0, 0.328, 0.346, 0.155, Math.PI * 0.5, 0, 0);
     furB.add(this.geos.santaPlacket, 0, 0, 0, 1, 1, 1);
-    // Snug plush winter fur collar framing Santa's cascading beard
-    furB.add(this.geos.torusThick, 0, 0.615, 0.012, 0.185, 0.178, 0.14, Math.PI * 0.5, 0, 0);
+    // Snug plush winter fur collar framing Santa's cascading layered beard
+    furB.add(this.geos.torusThick, 0, 0.615, 0.012, 0.188, 0.180, 0.148, Math.PI * 0.5, 0, 0);
 
     // Broad pebbled black leather belt cinched into the waist recess + beveled golden brass buckle frame
     leatherB.add(this.geos.cyl12, 0, 0.22, 0.005, 0.326, 0.105, 0.336);
     leatherB.add(this.geos.box, 0.115, 0.22, 0.332, 0.028, 0.118, 0.032, 0, 0.32, 0); // leather belt keeper loop
-    // 4-bar beveled brass buckle frame (zero z-fighting against dark belt!)
+    leatherB.add(this.geos.box, 0.168, 0.22, 0.312, 0.085, 0.082, 0.022, 0, 0.48, 0); // tucked leather belt tongue
+    // 4-bar beveled brass buckle frame + corner rivet studs (zero z-fighting against dark belt!)
     brassB.add(this.geos.box, 0, 0.282, 0.348, 0.156, 0.024, 0.026); // top bar
     brassB.add(this.geos.box, 0, 0.158, 0.348, 0.156, 0.024, 0.026); // bottom bar
     brassB.add(this.geos.box, -0.066, 0.22, 0.348, 0.024, 0.146, 0.026); // right bar
     brassB.add(this.geos.box, 0.066, 0.22, 0.348, 0.024, 0.146, 0.026); // left bar
     brassB.add(this.geos.box, 0.018, 0.22, 0.354, 0.056, 0.016, 0.016); // brass prong
+    for (const sxB of [-0.066, 0.066]) {
+      for (const syB of [0.158, 0.282]) {
+        brassB.add(this.geos.sphere6, sxB, syB, 0.360, 0.012, 0.012, 0.008);
+      }
+    }
 
     const velvetMesh = this.createTrackedMesh(
       velvetB,
@@ -1884,7 +2400,7 @@ export class LivingMarketSystem {
     if (leatherMesh) torsoPivot.add(leatherMesh);
     if (brassMesh) torsoPivot.add(brassMesh);
 
-    // --- Articulated Sculpted Santa Head (anatomical proportions, twinkling eyes, blinking lids, spectacles, curved velvet cap) ---
+    // --- Articulated Sculpted Santa Head (expressive face, sclera+twinkling eyes, layered beard, brass spectacles, spring hat tail) ---
     const headPivot = new THREE.Group();
     headPivot.name = 'Santa_Head';
     headPivot.position.set(0, 0.635, 0.015); // tucked warmly onto plush fur collar
@@ -1892,91 +2408,144 @@ export class LivingMarketSystem {
 
     const hSkinB = new SculptBucket();
     const hCheekB = new SculptBucket();
+    const hScleraB = new SculptBucket();
     const hEyeB = new SculptBucket();
     const hBrassB = new SculptBucket();
+    const hLensB = new SculptBucket();
     const hBeardB = new SculptBucket();
     const hVelvetB = new SculptBucket();
     const hFurB = new SculptBucket();
+    const hHollyB = new SculptBucket();
+    const hBerryB = new SculptBucket();
 
-    // Sculpted neck, fuller grandfatherly head, ears, & nose bridge
+    // Sculpted neck, fuller grandfatherly head, sculpted nose bridge & nostrils, subtle smile-lifted under-eye cheeks
     hSkinB.add(this.geos.neckLathe, 0, -0.025, 0, 1.32, 0.78, 1.28);
     hSkinB.add(this.geos.headSculpt, 0, 0.032, 0.01, 1.32, 1.18, 1.34);
-    hSkinB.add(this.geos.capsule8, 0, 0.184, 0.118, 0.016, 0.022, 0.018, -0.22, 0, 0); // nose bridge
-    hSkinB.add(this.geos.sphere8, -0.110, 0.174, -0.004, 0.016, 0.028, 0.014); // right ear
-    hSkinB.add(this.geos.sphere8, 0.110, 0.174, -0.004, 0.016, 0.028, 0.014); // left ear
+    hSkinB.add(this.geos.capsule8, 0, 0.186, 0.118, 0.015, 0.024, 0.017, -0.24, 0, 0); // nose bridge
+    hSkinB.add(this.geos.sphere6, -0.014, 0.163, 0.123, 0.010, 0.0085, 0.010); // right nostril wing
+    hSkinB.add(this.geos.sphere6, 0.014, 0.163, 0.123, 0.010, 0.0085, 0.010); // left nostril wing
+    hSkinB.add(this.geos.sphere8, -0.044, 0.175, 0.104, 0.024, 0.012, 0.012, 0, 0.18, 0.10); // joyful lower eye crinkle
+    hSkinB.add(this.geos.sphere8, 0.044, 0.175, 0.104, 0.024, 0.012, 0.012, 0, -0.18, -0.10);
 
-    // Soft warm rosy nose tip & gentle winter-wind cheekbones
-    hCheekB.add(this.geos.sphere8, 0, 0.166, 0.130, 0.022, 0.019, 0.022);
-    hCheekB.add(this.geos.sphere8, -0.066, 0.154, 0.102, 0.033, 0.021, 0.016);
-    hCheekB.add(this.geos.sphere8, 0.066, 0.154, 0.102, 0.033, 0.021, 0.016);
+    // Warm winter-pink ears peeking beneath silver curls, rosy nose tip, joyful cheekbones & warm smiling lower lip
+    hCheekB.add(this.geos.sphere8, -0.112, 0.174, -0.004, 0.017, 0.029, 0.015, 0, -0.20, 0.08); // right winter-pink ear
+    hCheekB.add(this.geos.sphere8, 0.112, 0.174, -0.004, 0.017, 0.029, 0.015, 0, 0.20, -0.08); // left winter-pink ear
+    hCheekB.add(this.geos.sphere8, 0, 0.166, 0.132, 0.021, 0.018, 0.021); // cherry-warm nose tip
+    hCheekB.add(this.geos.sphere8, -0.065, 0.156, 0.104, 0.034, 0.022, 0.016, 0, 0.36, 0); // rosy right cheek
+    hCheekB.add(this.geos.sphere8, 0.065, 0.156, 0.104, 0.034, 0.022, 0.016, 0, -0.36, 0); // rosy left cheek
+    hCheekB.add(this.geos.capsule8, 0, 0.120, 0.114, 0.010, 0.024, 0.010, 0, 0, Math.PI * 0.5); // affectionate smiling lower lip!
 
-    // Glossy twinkling dark irises (view-relative TSL catchlight spark!)
-    hEyeB.add(this.geos.sphere8, -0.041, 0.196, 0.108, 0.0145, 0.015, 0.013);
-    hEyeB.add(this.geos.sphere8, 0.041, 0.196, 0.108, 0.0145, 0.015, 0.013);
+    // Warm ivory eye sclera framing glossy twinkling dark irises (double lantern catchlight!)
+    hScleraB.add(this.geos.sphere8, -0.041, 0.196, 0.102, 0.018, 0.015, 0.011);
+    hScleraB.add(this.geos.sphere8, 0.041, 0.196, 0.102, 0.018, 0.015, 0.011);
+    hEyeB.add(this.geos.sphere8, -0.041, 0.196, 0.110, 0.0138, 0.0145, 0.0115);
+    hEyeB.add(this.geos.sphere8, 0.041, 0.196, 0.110, 0.0138, 0.0145, 0.0115);
 
-    // Delicate gold-wire half-moon spectacles with nose bridge & side earpieces
-    hBrassB.add(this.geos.torusThin, -0.043, 0.190, 0.128, 0.026, 0.023, 0.014);
-    hBrassB.add(this.geos.torusThin, 0.043, 0.190, 0.128, 0.026, 0.023, 0.014);
-    hBrassB.add(this.geos.box, 0, 0.194, 0.130, 0.036, 0.005, 0.005);
-    hBrassB.add(this.geos.box, -0.075, 0.190, 0.068, 0.005, 0.005, 0.12, 0, -0.18, 0);
-    hBrassB.add(this.geos.box, 0.075, 0.190, 0.068, 0.005, 0.005, 0.12, 0, 0.18, 0);
+    // Refined brass-trimmed half-moon / round spectacles with curved bridge arch, temple hinges, ear hooks & glass lenses!
+    hBrassB.add(this.geos.torusThin, -0.043, 0.190, 0.128, 0.0265, 0.0235, 0.014);
+    hBrassB.add(this.geos.torusThin, 0.043, 0.190, 0.128, 0.0265, 0.0235, 0.014);
+    hBrassB.add(this.geos.torusThin, 0, 0.193, 0.130, 0.018, 0.012, 0.012, 0, 0, 0); // sculpted curved nose saddle
+    hBrassB.add(this.geos.sphere6, -0.071, 0.191, 0.124, 0.005, 0.005, 0.005); // brass temple hinge R
+    hBrassB.add(this.geos.sphere6, 0.071, 0.191, 0.124, 0.005, 0.005, 0.005); // brass temple hinge L
+    hBrassB.add(this.geos.box, -0.088, 0.191, 0.064, 0.0045, 0.0045, 0.126, 0, -0.26, 0); // earpiece R
+    hBrassB.add(this.geos.box, 0.088, 0.191, 0.064, 0.0045, 0.0045, 0.126, 0, 0.26, 0); // earpiece L
+    hBrassB.add(this.geos.capsule8, -0.108, 0.180, -0.006, 0.004, 0.020, 0.004, 0.45, 0, 0); // ear hook R
+    hBrassB.add(this.geos.capsule8, 0.108, 0.180, -0.006, 0.004, 0.020, 0.004, 0.45, 0, 0); // ear hook L
+    hLensB.add(this.geos.cyl12, -0.043, 0.190, 0.128, 0.024, 0.002, 0.021, Math.PI * 0.5, 0, 0);
+    hLensB.add(this.geos.cyl12, 0.043, 0.190, 0.128, 0.024, 0.002, 0.021, Math.PI * 0.5, 0, 0);
 
-    // Rich multi-tuft cascading snow-white beard, sculpted handlebar mustache & bushy arched eyebrows
-    hBeardB.add(this.geos.sphere12, 0, 0.048, 0.110, 0.118, 0.124, 0.090); // full upper beard
-    hBeardB.add(this.geos.sphere8, -0.082, 0.112, 0.072, 0.066, 0.076, 0.064); // right sideburn/jaw curl
-    hBeardB.add(this.geos.sphere8, 0.082, 0.112, 0.072, 0.066, 0.076, 0.064); // left sideburn/jaw curl
-    hBeardB.add(this.geos.sphere8, -0.056, -0.006, 0.108, 0.066, 0.078, 0.058); // right mid curl
-    hBeardB.add(this.geos.sphere8, 0.056, -0.006, 0.108, 0.066, 0.078, 0.058); // left mid curl
-    hBeardB.add(this.geos.sphere8, 0, -0.070, 0.120, 0.080, 0.095, 0.064); // cascading beard tip
-    // Lush curved twin mustache
-    hBeardB.add(this.geos.capsule8, -0.050, 0.141, 0.130, 0.025, 0.044, 0.024, 0, 0.18, 1.24);
-    hBeardB.add(this.geos.capsule8, 0.050, 0.141, 0.130, 0.025, 0.044, 0.024, 0, -0.18, -1.24);
-    // Expressive arched snow-white eyebrows + soft silver curls framing temples & nape
-    hBeardB.add(this.geos.capsule8, -0.043, 0.222, 0.110, 0.014, 0.036, 0.014, 0, 0.12, 1.44);
-    hBeardB.add(this.geos.capsule8, 0.043, 0.222, 0.110, 0.014, 0.036, 0.014, 0, -0.12, -1.44);
-    hBeardB.add(this.geos.sphere8, 0, 0.158, -0.092, 0.120, 0.086, 0.074);
-    hBeardB.add(this.geos.sphere8, -0.092, 0.154, -0.050, 0.058, 0.064, 0.062);
-    hBeardB.add(this.geos.sphere8, 0.092, 0.154, -0.050, 0.058, 0.064, 0.062);
+    // Fuller sculpted multi-layered cascading snow-white curly beard, handlebar mustache & 2-segment arched brows!
+    hBeardB.add(this.geos.sphere12, 0, 0.056, 0.112, 0.116, 0.112, 0.088); // lush central upper beard
+    hBeardB.add(this.geos.sphere8, -0.084, 0.124, 0.072, 0.062, 0.072, 0.062); // cheek-merging whisker lock R
+    hBeardB.add(this.geos.sphere8, 0.084, 0.124, 0.072, 0.062, 0.072, 0.062); // cheek-merging whisker lock L
+    hBeardB.add(this.geos.sphere8, -0.076, 0.066, 0.090, 0.064, 0.074, 0.060); // sculpted jaw wave curl R
+    hBeardB.add(this.geos.sphere8, 0.076, 0.066, 0.090, 0.064, 0.074, 0.060); // sculpted jaw wave curl L
+    hBeardB.add(this.geos.sphere8, -0.058, -0.008, 0.112, 0.064, 0.078, 0.058, 0, 0.15, 0.18); // mid-tier wave curl R
+    hBeardB.add(this.geos.sphere8, 0.058, -0.008, 0.112, 0.064, 0.078, 0.058, 0, -0.15, -0.18); // mid-tier wave curl L
+    hBeardB.add(this.geos.sphere12, 0, -0.016, 0.126, 0.074, 0.084, 0.062); // fuller central wave
+    hBeardB.add(this.geos.sphere8, -0.044, -0.068, 0.118, 0.054, 0.068, 0.052, 0, 0.1, 0.22); // lower layered lock R
+    hBeardB.add(this.geos.sphere8, 0.044, -0.068, 0.118, 0.054, 0.068, 0.052, 0, -0.1, -0.22); // lower layered lock L
+    hBeardB.add(this.geos.sphere8, 0, -0.094, 0.126, 0.068, 0.082, 0.056); // tapered curling tip
+    // Fuller sweeping handlebar mustache with sculpted central dip & playfully upturned curled wingtips!
+    hBeardB.add(this.geos.sphere8, 0, 0.147, 0.132, 0.022, 0.016, 0.020);
+    hBeardB.add(this.geos.capsule8, -0.045, 0.143, 0.132, 0.024, 0.044, 0.023, 0, 0.20, 1.24);
+    hBeardB.add(this.geos.capsule8, 0.045, 0.143, 0.132, 0.024, 0.044, 0.023, 0, -0.20, -1.24);
+    hBeardB.add(this.geos.capsule8, -0.084, 0.139, 0.116, 0.017, 0.028, 0.016, 0, 0.44, 2.02); // upturned handlebar tip R
+    hBeardB.add(this.geos.capsule8, 0.084, 0.139, 0.116, 0.017, 0.028, 0.016, 0, -0.44, -2.02); // upturned handlebar tip L
+    // Expressive 2-segment arched snow-white eyebrows + lush silver curls framing temples & nape
+    hBeardB.add(this.geos.capsule8, -0.032, 0.224, 0.113, 0.013, 0.022, 0.013, 0, 0.10, 1.28);
+    hBeardB.add(this.geos.capsule8, -0.056, 0.222, 0.104, 0.011, 0.020, 0.011, 0, 0.34, 1.72);
+    hBeardB.add(this.geos.capsule8, 0.032, 0.224, 0.113, 0.013, 0.022, 0.013, 0, -0.10, -1.28);
+    hBeardB.add(this.geos.capsule8, 0.056, 0.222, 0.104, 0.011, 0.020, 0.011, 0, -0.34, -1.72);
+    hBeardB.add(this.geos.sphere8, 0, 0.158, -0.092, 0.122, 0.088, 0.076);
+    hBeardB.add(this.geos.sphere8, -0.092, 0.154, -0.050, 0.060, 0.066, 0.064);
+    hBeardB.add(this.geos.sphere8, 0.092, 0.154, -0.050, 0.060, 0.066, 0.064);
+    hBeardB.add(this.geos.sphere8, -0.058, 0.110, -0.104, 0.054, 0.052, 0.052);
+    hBeardB.add(this.geos.sphere8, 0.058, 0.110, -0.104, 0.054, 0.052, 0.052);
 
-    // Smooth organically drooping crimson velvet Santa cap + thick faux-fur headband + fluffy pom-pom
-    hFurB.add(this.geos.torusThick, 0, 0.252, -0.004, 0.122, 0.128, 0.132, Math.PI * 0.5, 0, 0);
-    hVelvetB.add(this.geos.santaHatTube, 0, 0.060, 0, 1.04, 1.0, 1.04);
-    hFurB.add(this.geos.sphere12, 0.235, 0.252, -0.164, 0.054, 0.054, 0.054); // fluffy pom-pom
+    // Plush curly shearling headband + velvet cap dome + festive holly sprig & twin berries
+    hFurB.add(this.geos.torusThick, 0, 0.252, -0.004, 0.124, 0.130, 0.134, Math.PI * 0.5, 0, 0);
+    hVelvetB.add(this.geos.hemi10, 0, 0.248, -0.004, 0.124, 0.122, 0.128);
+    hHollyB.add(this.geos.cone8, -0.108, 0.278, 0.092, 0.022, 0.068, 0.010, 0.35, -0.45, 0.72);
+    hHollyB.add(this.geos.cone8, -0.082, 0.292, 0.106, 0.020, 0.062, 0.010, 0.25, -0.20, 0.22);
+    hBerryB.add(this.geos.sphere6, -0.098, 0.264, 0.118, 0.012, 0.012, 0.012);
+    hBerryB.add(this.geos.sphere6, -0.084, 0.268, 0.124, 0.011, 0.011, 0.011);
 
     const headParts: Array<THREE.Mesh | null> = [
       this.createTrackedMesh(hSkinB, this.mats.skin, 'Santa_HeadSkin', false, false, true),
       this.createTrackedMesh(hCheekB, this.mats.rosyCheek, 'Santa_Cheeks', false, false, true),
+      this.createTrackedMesh(hScleraB, this.mats.eyeSclera, 'Santa_EyeSclera', false, false, false),
       this.createTrackedMesh(hEyeB, this.mats.eyeGloss, 'Santa_Eyes', false, false, false),
       this.createTrackedMesh(hBrassB, this.shaders.materials.brushedBrass, 'Santa_Spectacles', false, false, false),
+      this.createTrackedMesh(hLensB, this.mats.spectacleLens, 'Santa_SpectacleLenses', false, false, false),
       this.createTrackedMesh(hBeardB, this.mats.beardWhite, 'Santa_Beard', false, false, true),
       this.createTrackedMesh(hVelvetB, this.mats.santaVelvet, 'Santa_Hat', false, false, true),
       this.createTrackedMesh(hFurB, this.mats.fauxFur, 'Santa_HatFur', false, false, true),
+      this.createTrackedMesh(hHollyB, this.shaders.materials.firNeedles, 'Santa_HatHolly', false, false, true),
+      this.createTrackedMesh(hBerryB, this.mats.scarfCrimson, 'Santa_HatBerries', false, false, false),
     ];
     for (const m of headParts) {
       if (m) headPivot.add(m);
     }
 
+    // Secondary spring-articulated drooping velvet cap tail & fluffy snow-white pom-pom!
+    const hatTailPivot = new THREE.Group();
+    hatTailPivot.name = 'Santa_HatTailPivot';
+    hatTailPivot.position.set(0.01, 0.335, -0.025);
+    headPivot.add(hatTailPivot);
+    {
+      const tailVelB = new SculptBucket();
+      const pomFurB = new SculptBucket();
+      tailVelB.add(this.geos.santaHatTail, 0, 0, 0, 1.04, 1.0, 1.04);
+      pomFurB.add(this.geos.sphere12, 0.222, -0.104, -0.146, 0.056, 0.056, 0.056);
+      const mTail = this.createTrackedMesh(tailVelB, this.mats.santaVelvet, 'Santa_HatTail', false, false, true);
+      const mPom = this.createTrackedMesh(pomFurB, this.mats.fauxFur, 'Santa_HatPomPom', false, false, true);
+      if (mTail) hatTailPivot.add(mTail);
+      if (mPom) hatTailPivot.add(mPom);
+    }
+
     // Animated Santa blinking eyelids (hidden 96% of frames -> zero draw call overhead!)
     const eyelidPivot = new THREE.Group();
     eyelidPivot.name = 'Santa_Eyelids';
-    eyelidPivot.position.set(0, 0.197, 0.110);
+    eyelidPivot.position.set(0, 0.197, 0.111);
     eyelidPivot.visible = false;
     headPivot.add(eyelidPivot);
     {
       const lidB = new SculptBucket();
-      lidB.add(this.geos.sphere8, -0.041, 0, 0, 0.0165, 0.016, 0.0145);
-      lidB.add(this.geos.sphere8, 0.041, 0, 0, 0.0165, 0.016, 0.0145);
+      lidB.add(this.geos.sphere8, -0.041, 0, 0, 0.0195, 0.0165, 0.0145);
+      lidB.add(this.geos.sphere8, 0.041, 0, 0, 0.0195, 0.0165, 0.0145);
       const lidMesh = this.createTrackedMesh(lidB, this.mats.skin, 'Santa_EyelidMesh', false, false, false);
       if (lidMesh) eyelidPivot.add(lidMesh);
     }
 
-    // --- 2-Segment Articulated Left Arm (+X side: shoulder -> elbow -> fur cuff & winter mitten) ---
+    // --- 2-Segment Articulated Left Arm (+X side: shoulder -> elbow -> gold piping, curly fur cuff & winter mitten) ---
     const armL = new THREE.Group();
     armL.name = 'Santa_ArmL';
-    armL.position.set(0.264, 0.545, 0.01);
+    armL.position.set(0.256, 0.540, 0.008);
     torsoPivot.add(armL);
     {
       const uVelB = new SculptBucket();
+      uVelB.add(this.geos.sphere12, 0, 0.006, 0, 0.090, 0.086, 0.090); // seamless rounded deltoid cap
       uVelB.add(this.geos.sleeveUpper, 0, 0, 0, 1.28, 1.04, 1.28);
       const mUpper = this.createTrackedMesh(uVelB, this.mats.santaVelvet, 'Santa_ArmL_Upper', false, false, true);
       if (mUpper) armL.add(mUpper);
@@ -1989,27 +2558,32 @@ export class LivingMarketSystem {
     {
       const fVelB = new SculptBucket();
       const fFurB = new SculptBucket();
+      const fBrassB = new SculptBucket();
       const fMitB = new SculptBucket();
       fVelB.add(this.geos.sphere8, 0, 0, 0, 0.064, 0.064, 0.064);
       fVelB.add(this.geos.sleeveForearm, 0, 0, 0, 1.24, 1.04, 1.24);
-      fFurB.add(this.geos.torusThick, 0, -0.228, 0, 0.068, 0.068, 0.082, Math.PI * 0.5, 0, 0);
+      fBrassB.add(this.geos.torusThin, 0, -0.194, 0, 0.062, 0.062, 0.045, Math.PI * 0.5, 0, 0);
+      fFurB.add(this.geos.torusThick, 0, -0.228, 0, 0.070, 0.070, 0.086, Math.PI * 0.5, 0, 0);
       fMitB.add(this.geos.sphere8, 0, -0.285, 0.01, 0.058, 0.072, 0.048);
       fMitB.add(this.geos.capsule8, -0.042, -0.268, 0.025, 0.022, 0.036, 0.022, 0.25, 0, 0.55); // sculpted thumb
       const m1 = this.createTrackedMesh(fVelB, this.mats.santaVelvet, 'Santa_ArmL_Forearm', false, false, true);
       const m2 = this.createTrackedMesh(fFurB, this.mats.fauxFur, 'Santa_ArmL_Cuff', false, false, true);
       const m3 = this.createTrackedMesh(fMitB, this.mats.darkLeather, 'Santa_ArmL_Mitten', false, false, true);
+      const m4 = this.createTrackedMesh(fBrassB, this.shaders.materials.brushedBrass, 'Santa_ArmL_CuffPiping', false, false, true);
       if (m1) elbowL.add(m1);
       if (m2) elbowL.add(m2);
       if (m3) elbowL.add(m3);
+      if (m4) elbowL.add(m4);
     }
 
     // --- 2-Segment Articulated Right Arm (-X side: shoulder -> elbow -> wrist-pivoted brass sleigh handbell!) ---
     const armR = new THREE.Group();
     armR.name = 'Santa_ArmR';
-    armR.position.set(-0.264, 0.545, 0.01);
+    armR.position.set(-0.256, 0.540, 0.008);
     torsoPivot.add(armR);
     {
       const uVelB = new SculptBucket();
+      uVelB.add(this.geos.sphere12, 0, 0.006, 0, 0.090, 0.086, 0.090); // seamless rounded deltoid cap
       uVelB.add(this.geos.sleeveUpper, 0, 0, 0, 1.28, 1.04, 1.28);
       const mUpper = this.createTrackedMesh(uVelB, this.mats.santaVelvet, 'Santa_ArmR_Upper', false, false, true);
       if (mUpper) armR.add(mUpper);
@@ -2022,18 +2596,22 @@ export class LivingMarketSystem {
     {
       const fVelB = new SculptBucket();
       const fFurB = new SculptBucket();
+      const fBrassB = new SculptBucket();
       const fMitB = new SculptBucket();
       fVelB.add(this.geos.sphere8, 0, 0, 0, 0.064, 0.064, 0.064);
       fVelB.add(this.geos.sleeveForearm, 0, 0, 0, 1.24, 1.04, 1.24);
-      fFurB.add(this.geos.torusThick, 0, -0.228, 0, 0.068, 0.068, 0.082, Math.PI * 0.5, 0, 0);
+      fBrassB.add(this.geos.torusThin, 0, -0.194, 0, 0.062, 0.062, 0.045, Math.PI * 0.5, 0, 0);
+      fFurB.add(this.geos.torusThick, 0, -0.228, 0, 0.070, 0.070, 0.086, Math.PI * 0.5, 0, 0);
       fMitB.add(this.geos.sphere8, 0, -0.285, 0.01, 0.058, 0.072, 0.048);
       fMitB.add(this.geos.capsule8, 0.042, -0.268, 0.025, 0.022, 0.036, 0.022, 0.25, 0, -0.55); // sculpted thumb
       const m1 = this.createTrackedMesh(fVelB, this.mats.santaVelvet, 'Santa_ArmR_Forearm', false, false, true);
       const m2 = this.createTrackedMesh(fFurB, this.mats.fauxFur, 'Santa_ArmR_Cuff', false, false, true);
       const m3 = this.createTrackedMesh(fMitB, this.mats.darkLeather, 'Santa_ArmR_Mitten', false, false, true);
+      const m4 = this.createTrackedMesh(fBrassB, this.shaders.materials.brushedBrass, 'Santa_ArmR_CuffPiping', false, false, true);
       if (m1) elbowR.add(m1);
       if (m2) elbowR.add(m2);
       if (m3) elbowR.add(m3);
+      if (m4) elbowR.add(m4);
     }
 
     // Articulated wrist pivot gripping the gleaming brass sleigh-bell handbell
@@ -2054,7 +2632,7 @@ export class LivingMarketSystem {
       if (mBell) bellPivot.add(mBell);
     }
 
-    // --- Overstuffed Burlap Gift Sack right beside Santa's boot ---
+    // --- Overstuffed Open-Mouthed Burlap Gift Sack right beside Santa's boot ---
     const sackGroup = new THREE.Group();
     sackGroup.name = 'Santa_GiftSack';
     sackGroup.position.set(0.62, 0, 0.22);
@@ -2062,26 +2640,29 @@ export class LivingMarketSystem {
     root.add(sackGroup);
 
     const sackB = new SculptBucket();
+    const sackInnerB = new SculptBucket();
     const sackRopeB = new SculptBucket();
     const sackRibbonB = new SculptBucket();
-    sackB.add(this.geos.sphere12, 0, 0.34, 0, 0.36, 0.38, 0.33);
-    sackB.add(this.geos.taperCoat, 0, 0.62, 0, 0.26, 0.24, 0.24);
-    sackB.add(this.geos.taperSkirt, 0, 0.78, 0, 0.28, 0.16, 0.26, Math.PI, 0, 0); // ruffled open lip
-    sackRopeB.add(this.geos.torusThick, 0, 0.71, 0, 0.19, 0.19, 0.14, Math.PI * 0.5, 0, 0);
+    // Single seamless open-mouthed sculpted burlap sack with rolled ruffled lip & deep hollow throat!
+    sackB.add(this.geos.santaSackGeo, 0, 0, 0, 1.0, 1.0, 0.94);
+    sackInnerB.add(this.geos.cyl12, 0, 0.665, 0, 0.175, 0.025, 0.165); // dark recessed interior below nestled gifts
+    sackRopeB.add(this.geos.torusThick, 0, 0.685, 0, 0.214, 0.202, 0.132, Math.PI * 0.5, 0, 0);
 
     const sackMesh = this.createTrackedMesh(sackB, this.mats.burlap, 'Santa_SackBody', false, false, true);
+    const sackInnerMesh = this.createTrackedMesh(sackInnerB, this.mats.darkLeather, 'Santa_SackInterior', false, false, true);
     const ropeMesh = this.createTrackedMesh(sackRopeB, this.mats.santaVelvet, 'Santa_SackRope', false, false, true);
     if (sackMesh) sackGroup.add(sackMesh);
+    if (sackInnerMesh) sackGroup.add(sackInnerMesh);
     if (ropeMesh) sackGroup.add(ropeMesh);
 
-    // 5 colorful wrapped Christmas presents overflowing out of Santa's sack!
+    // 5 colorful wrapped Christmas presents: 3 nestled cleanly INSIDE the open ruffled mouth + 2 resting clear beside sack!
     const palette = this.shaders.materials.giftWrapPalette;
     const sackGifts: Array<[number, number, number, number, number, number, number, number]> = [
-      [-0.08, 0.86, 0.04, 0.21, 0.20, 0.19, 0.18, 0.28],
-      [0.12, 0.84, -0.03, 0.19, 0.22, 0.18, -0.22, -0.24],
-      [0.02, 0.94, -0.06, 0.17, 0.16, 0.17, 0.12, -0.15],
-      [0.34, 0.13, 0.18, 0.26, 0.24, 0.22, 0, 0.42], // extra wrapped parcel resting beside sack
-      [-0.28, 0.11, 0.24, 0.22, 0.20, 0.20, 0, -0.35],
+      [-0.075, 0.79, 0.035, 0.185, 0.21, 0.165, 0.16, 0.28],
+      [0.095, 0.78, -0.025, 0.175, 0.22, 0.160, -0.18, -0.24],
+      [0.008, 0.87, -0.045, 0.155, 0.17, 0.150, 0.10, -0.15],
+      [0.44, 0.12, 0.24, 0.25, 0.24, 0.21, 0, 0.42], // wrapped parcel resting cleanly clear of sack belly
+      [-0.36, 0.10, 0.34, 0.21, 0.20, 0.19, 0, -0.35],
     ];
     for (let gi = 0; gi < sackGifts.length; gi++) {
       const [gx, gy, gz, gw, gh, gd, rx, ry] = sackGifts[gi];
@@ -2122,6 +2703,7 @@ export class LivingMarketSystem {
       pelvisPivot,
       torsoPivot,
       headPivot,
+      hatTailPivot,
       eyelidPivot,
       armL,
       elbowL,
@@ -2132,6 +2714,7 @@ export class LivingMarketSystem {
       baseYaw,
       headYaw: 0,
       headPitch: 0,
+      headRoll: 0,
       gazeYaw: 0,
       gazePitch: 0,
       gazeHoldTimer: 2.2,
@@ -2139,6 +2722,20 @@ export class LivingMarketSystem {
       breathTimer: 0.9,
       blinkTimer: 1.7,
       giftIndex: 0,
+      bellPitch: 0,
+      bellPitchVel: 0,
+      bellRoll: 0,
+      bellRollVel: 0,
+      prevBellDriveX: 0,
+      prevBellDriveZ: 0,
+      hatTipPitch: 0,
+      hatTipPitchVel: 0,
+      hatTipRoll: 0,
+      hatTipRollVel: 0,
+      prevHeadPitch: 0,
+      prevHeadYaw: 0,
+      waveBlend: 0,
+      springInit: false,
     };
 
     // Register Santa Collider & Interactable
@@ -2883,7 +3480,10 @@ export class LivingMarketSystem {
     const trouserHex = isLady ? opts.coatColor : 0x262930;
     const furHex = 0xf2f5fb;
     const brassHex = 0xd6ae54;
-    const waistcoatHex = 0xd8cab0;
+    // Rich bespoke Victorian brocade waistcoat contrasting with coat color (never pale skin-beige!)
+    const coatR = (opts.coatColor >> 16) & 255;
+    const coatB = opts.coatColor & 255;
+    const waistcoatHex = coatR > coatB + 35 ? 0x243f3c : 0x5c1b29;
 
     // Subtle color blends for natural facial flush, lips & coat lapel shading
     const mixHex = (a: number, b: number, t: number): number => {
@@ -2899,8 +3499,17 @@ export class LivingMarketSystem {
       return (r << 16) | (g << 8) | bl;
     };
     const cheekHex = mixHex(skinHex, 0xd87a74, 0.28);
-    const lipHex = mixHex(skinHex, isLady ? 0xbd5d62 : 0xb87066, 0.42);
-    const lapelHex = mixHex(opts.coatColor, 0x101216, 0.26);
+    const earHex = mixHex(skinHex, 0xd6746e, 0.34);
+    const earInnerHex = mixHex(earHex, 0x8a4540, 0.24);
+    const noseTipHex = mixHex(skinHex, 0xdc7e78, 0.25);
+    const lipHex = mixHex(skinHex, isLady ? 0xc25b64 : 0xb86f66, 0.44);
+    const upperLipHex = mixHex(lipHex, 0x923d44, 0.20);
+    const lapelHex = mixHex(opts.coatColor, 0x101216, 0.28);
+    const cuffTrimHex = mixHex(opts.coatColor, 0x0c0e12, 0.18);
+    const browHex = mixHex(opts.hairColor, 0x16100c, 0.28);
+    const lashHex = mixHex(opts.hairColor, 0x100c0c, 0.56);
+    const hairHiHex = mixHex(opts.hairColor, 0xf2d6a6, 0.18);
+    const hairLoHex = mixHex(opts.hairColor, 0x0e0907, 0.24);
 
     const root = new THREE.Group();
     root.name = opts.name;
@@ -3047,88 +3656,139 @@ export class LivingMarketSystem {
     torsoPivot.position.set(0, 0.74, 0);
     pelvisPivot.add(torsoPivot);
 
-    const shoulderX = isLady ? 0.168 : isChild ? 0.18 : 0.194;
-    const shoulderY = isChild ? 0.505 : 0.565;
+    // Articulated Flared Coat Skirt / Dress Hem Pivot (sways organically with acceleration, stride & wind!)
+    const hemWaistY = isLady ? 0.26 : isChild ? 0.16 : 0.22;
+    const hemPivot = new THREE.Group();
+    hemPivot.name = `${opts.name}_CoatHem`;
+    hemPivot.position.set(0, hemWaistY, 0);
+    torsoPivot.add(hemPivot);
+
+    const shoulderX = isLady ? 0.160 : isChild ? 0.168 : 0.184;
+    const shoulderY = isChild ? 0.495 : 0.552;
+    const sleeveW = isLady ? 0.86 : 0.98;
 
     const torsoB = new SculptBucket();
+    const torsoKnitB = new SculptBucket();
+    const torsoFurB = new SculptBucket();
+    const hemB = new SculptBucket();
+    const hemFurB = new SculptBucket();
 
     if (isLady) {
-      // Sweeping 1898 Victorian promenade coat-dress with corseted waist & smooth sloped velvet yoke
-      torsoB.add(this.geos.dressCloak, 0, -0.52, 0, 1.02, 1.0, 0.96, 0, 0, 0, opts.coatColor);
-      torsoB.add(this.geos.taperCoat, 0, 0.515, 0, 0.184, 0.12, 0.172, 0, 0, 0, opts.coatColor);
-      // Velvet waist sash + neat rear bow accent
-      torsoB.add(this.geos.torusThick, 0, 0.26, 0, 0.142, 0.134, 0.068, Math.PI * 0.5, 0, 0, opts.scarfColor);
-      torsoB.add(this.geos.sphere8, 0, 0.255, -0.145, 0.036, 0.030, 0.024, 0, 0, 0, opts.scarfColor);
-      // Decorative bodice buttons
-      for (const by of [0.35, 0.44, 0.53]) {
-        torsoB.add(this.geos.sphere6, 0, by, 0.162, 0.010, 0.010, 0.008, 0, 0, 0, brassHex);
+      // Tailored 1898 Victorian lady winter promenade coat-dress bodice (smooth rounded shoulders!) + shoulder capelet
+      torsoB.add(this.geos.dressBodice, 0, 0.20, 0, 1.02, 1.0, 0.96, 0, 0, 0, opts.coatColor);
+      torsoB.add(this.geos.ladyCapelet, 0, 0.415, 0, 0.94, 1.0, 0.96, 0, 0, 0, opts.coatColor);
+      // Tailored buttoned storm collar lapels hugging upper bodice
+      torsoB.add(this.geos.box, -0.040, 0.558, 0.146, 0.030, 0.068, 0.011, -0.34, -0.26, 0.24, lapelHex);
+      torsoB.add(this.geos.box, 0.040, 0.558, 0.146, 0.030, 0.068, 0.011, -0.34, 0.26, -0.24, lapelHex);
+      // Velvet waist sash + neat sculpted rear bow accent covering waist seam cleanly
+      torsoB.add(this.geos.torusThick, 0, 0.26, 0, 0.146, 0.138, 0.078, Math.PI * 0.5, 0, 0, opts.scarfColor);
+      torsoB.add(this.geos.sphere8, 0, 0.256, -0.148, 0.036, 0.030, 0.024, 0, 0, 0, opts.scarfColor);
+      torsoB.add(this.geos.cone8, -0.042, 0.248, -0.150, 0.026, 0.068, 0.014, 0.12, 0, 1.15, opts.scarfColor);
+      torsoB.add(this.geos.cone8, 0.042, 0.248, -0.150, 0.026, 0.068, 0.014, 0.12, 0, -1.15, opts.scarfColor);
+      // Decorative gleaming brass bodice buttons
+      for (const by of [0.34, 0.43, 0.52]) {
+        torsoB.add(this.geos.sphere6, 0, by, 0.165, 0.011, 0.011, 0.009, 0, 0, 0, brassHex);
       }
+      // Articulated pleated sweeping bell skirt hem!
+      hemB.add(this.geos.dressSkirtHem, 0, 0, 0, 1.02, 1.0, 0.96, 0, 0, 0, opts.coatColor);
       if (opts.furTrim) {
-        torsoB.add(this.geos.torusThick, 0, -0.50, 0, 0.318, 0.298, 0.085, Math.PI * 0.5, 0, 0, furHex);
-        torsoB.add(this.geos.torusThick, 0, 0.605, 0.008, 0.118, 0.114, 0.085, Math.PI * 0.5, 0, 0, furHex);
+        hemFurB.add(this.geos.torusThick, 0, -0.76, 0, 0.340, 0.320, 0.094, Math.PI * 0.5, 0, 0, furHex);
+        torsoFurB.add(this.geos.torusThin, 0, 0.422, 0, 0.216, 0.222, 0.095, Math.PI * 0.5, 0, 0, furHex); // capelet fur border
+        torsoFurB.add(this.geos.torusThick, 0, 0.592, 0.008, 0.128, 0.122, 0.090, Math.PI * 0.5, 0, 0, furHex);
       }
     } else if (isChild) {
-      // Cozy bundled A-line Alpine winter coat with wooden duffle toggles
-      torsoB.add(this.geos.childCoat, 0, -0.30, 0, 1.0, 1.0, 0.95, 0, 0, 0, opts.coatColor);
-      for (const by of [0.16, 0.30, 0.44]) {
-        torsoB.add(this.geos.capsule8, 0, by, 0.195, 0.012, 0.044, 0.012, 0, 0, Math.PI * 0.5, 0x5c3c24);
+      // Cozy bundled A-line Alpine winter coat with wooden duffle toggles & snug cable-knit waist sash covering hem hinge!
+      torsoB.add(this.geos.childBodice, 0, 0.10, 0, 1.0, 1.0, 0.95, 0, 0, 0, opts.coatColor);
+      torsoKnitB.add(this.geos.torusThick, 0, 0.165, 0, 0.208, 0.198, 0.094, Math.PI * 0.5, 0, 0, opts.scarfColor);
+      torsoKnitB.add(this.geos.sphere8, 0.186, 0.162, 0.088, 0.032, 0.028, 0.026, 0, 0, 0, opts.scarfColor); // cozy sash knot
+      for (const by of [0.24, 0.35, 0.45]) {
+        torsoB.add(this.geos.box, 0, by, 0.194, 0.088, 0.008, 0.008, 0, 0, 0, lapelHex); // cord frog strap
+        torsoB.add(this.geos.capsule8, 0, by, 0.200, 0.012, 0.044, 0.012, 0, 0, Math.PI * 0.5, 0x5c3c24);
       }
+      hemB.add(this.geos.childSkirtHem, 0, 0, 0, 1.0, 1.0, 0.95, 0, 0, 0, opts.coatColor);
       if (opts.furTrim) {
-        torsoB.add(this.geos.torusThick, 0, -0.285, 0, 0.248, 0.236, 0.085, Math.PI * 0.5, 0, 0, furHex);
-        torsoB.add(this.geos.torusThick, 0, 0.545, 0.01, 0.128, 0.124, 0.088, Math.PI * 0.5, 0, 0, furHex);
+        hemFurB.add(this.geos.torusThick, 0, -0.445, 0, 0.262, 0.250, 0.090, Math.PI * 0.5, 0, 0, furHex);
+        torsoFurB.add(this.geos.torusThick, 0, 0.540, 0.01, 0.134, 0.128, 0.088, Math.PI * 0.5, 0, 0, furHex);
       }
     } else {
-      // Gentleman / Artisan / Conductor tailored 1898 Ulster winter greatcoat
-      torsoB.add(this.geos.coatTailored, 0, -0.28, 0, 1.02, 1.0, 0.92, 0, 0, 0, opts.coatColor);
-      // Soft sloped shoulder yoke (zero boxy corners!)
-      torsoB.add(this.geos.taperCoat, 0, 0.525, 0, 0.195, 0.11, 0.175, 0, 0, 0, opts.coatColor);
-      // Sleek tapered vertical V-waistcoat & narrow sloped lapels hugging chest contour cleanly
-      torsoB.add(this.geos.cone8, 0, 0.485, 0.194, 0.044, 0.115, 0.014, 0.10, 0, Math.PI, waistcoatHex);
-      torsoB.add(this.geos.box, 0, 0.562, 0.178, 0.072, 0.075, 0.014, -0.44, 0, 0, waistcoatHex);
-      torsoB.add(this.geos.box, -0.036, 0.478, 0.190, 0.026, 0.115, 0.012, 0.08, -0.22, 0.22, lapelHex);
-      torsoB.add(this.geos.box, 0.036, 0.478, 0.190, 0.026, 0.115, 0.012, 0.08, 0.22, -0.22, lapelHex);
-      torsoB.add(this.geos.box, -0.052, 0.558, 0.172, 0.028, 0.082, 0.012, -0.42, -0.28, 0.20, lapelHex);
-      torsoB.add(this.geos.box, 0.052, 0.558, 0.172, 0.028, 0.082, 0.012, -0.42, 0.28, -0.20, lapelHex);
-      // Tailored coat hip pocket flaps
-      torsoB.add(this.geos.box, -0.165, 0.06, 0.095, 0.032, 0.038, 0.098, 0, 0.35, 0, lapelHex);
-      torsoB.add(this.geos.box, 0.165, 0.06, 0.095, 0.032, 0.038, 0.098, 0, -0.35, 0, lapelHex);
+      // Gentleman / Artisan / Conductor tailored 1898 Ulster winter greatcoat bodice (smooth anatomical shoulder slope!)
+      torsoB.add(this.geos.coatBodice, 0, 0.14, 0, 1.02, 1.0, 0.92, 0, 0, 0, opts.coatColor);
+      // Recessed flush Victorian brocade V-waistcoat nestled cleanly inside sloped greatcoat lapels!
+      torsoB.add(this.geos.cone8, 0, 0.472, 0.186, 0.034, 0.098, 0.008, -0.06, 0, Math.PI, waistcoatHex);
+      torsoB.add(this.geos.box, 0, 0.546, 0.168, 0.056, 0.066, 0.008, -0.34, 0, 0, waistcoatHex);
+      torsoB.add(this.geos.sphere6, 0, 0.470, 0.190, 0.007, 0.007, 0.006, 0, 0, 0, brassHex);
+      torsoB.add(this.geos.sphere6, 0, 0.515, 0.183, 0.007, 0.007, 0.006, 0, 0, 0, brassHex);
+      // Pocket watch gold chain arc flush across gentleman/conductor waistcoat
+      if (opts.archetype === 'gentleman' || opts.archetype === 'conductor') {
+        torsoB.add(this.geos.torusThin, 0, 0.452, 0.187, 0.036, 0.018, 0.009, 0.14, 0, 0, brassHex);
+      }
+      // Tailored sloped lapels overlapping slightly proud of the recessed waistcoat edges
+      torsoB.add(this.geos.box, -0.034, 0.476, 0.188, 0.026, 0.112, 0.011, -0.04, -0.24, 0.22, lapelHex);
+      torsoB.add(this.geos.box, 0.034, 0.476, 0.188, 0.026, 0.112, 0.011, -0.04, 0.24, -0.22, lapelHex);
+      torsoB.add(this.geos.box, -0.050, 0.548, 0.168, 0.028, 0.082, 0.012, -0.34, -0.28, 0.20, lapelHex);
+      torsoB.add(this.geos.box, 0.050, 0.548, 0.168, 0.028, 0.082, 0.012, -0.34, 0.28, -0.20, lapelHex);
+      // Rear tailored martingale waist tab & belt covering coat skirt hinge
+      torsoB.add(this.geos.torusThin, 0, 0.22, 0, 0.174, 0.158, 0.052, Math.PI * 0.5, 0, 0, lapelHex);
+      torsoB.add(this.geos.box, 0, 0.22, -0.160, 0.115, 0.038, 0.018, 0, 0, 0, lapelHex); // rear half-belt
+      torsoB.add(this.geos.sphere6, -0.044, 0.22, -0.171, 0.010, 0.010, 0.008, 0, 0, 0, brassHex);
+      torsoB.add(this.geos.sphere6, 0.044, 0.22, -0.171, 0.010, 0.010, 0.008, 0, 0, 0, brassHex);
       // Double-breasted brass or horn buttons seated flush on coat surface
       const btnHex = opts.archetype === 'conductor' ? brassHex : 0x3b3026;
       const btnRows: Array<[number, number]> = [
-        [0.16, 0.164],
-        [0.29, 0.168],
-        [0.41, 0.184],
+        [0.24, 0.168],
+        [0.34, 0.178],
+        [0.44, 0.186],
       ];
       for (const [by, bz] of btnRows) {
         torsoB.add(this.geos.sphere6, -0.052, by, bz, 0.013, 0.013, 0.011, 0, 0, 0, btnHex);
         torsoB.add(this.geos.sphere6, 0.052, by, bz, 0.013, 0.013, 0.011, 0, 0, 0, btnHex);
       }
+      // Articulated flared Ulster greatcoat lower skirt with subtle pleats, rear vent & tailored hip pocket flaps!
+      hemB.add(this.geos.coatSkirtHem, 0, 0, 0, 1.02, 1.0, 0.92, 0, 0, 0, opts.coatColor);
+      hemB.add(this.geos.box, -0.172, -0.15, 0.095, 0.032, 0.038, 0.098, 0, 0.35, 0, lapelHex);
+      hemB.add(this.geos.box, 0.172, -0.15, 0.095, 0.032, 0.038, 0.098, 0, -0.35, 0, lapelHex);
+      hemB.add(this.geos.sphere6, -0.052, -0.09, 0.176, 0.013, 0.013, 0.011, 0, 0, 0, btnHex);
+      hemB.add(this.geos.sphere6, 0.052, -0.09, 0.176, 0.013, 0.013, 0.011, 0, 0, 0, btnHex);
       if (opts.furTrim) {
-        torsoB.add(this.geos.torusThick, 0, 0.605, 0.01, 0.136, 0.130, 0.095, Math.PI * 0.5, 0, 0, furHex);
+        // Shawl shearling collar resting warmly below knitted scarf (zero floating collar ring gap!)
+        torsoFurB.add(this.geos.torusThick, 0, 0.590, 0.008, 0.152, 0.144, 0.088, Math.PI * 0.5, 0, 0, furHex);
       }
     }
 
-    // Smooth rounded coat-colored deltoid shoulder domes blending seamlessly into sleeves
-    torsoB.add(this.geos.sphere12, -shoulderX * 0.90, shoulderY, 0, 0.056, 0.052, 0.056, 0, 0, 0, opts.coatColor);
-    torsoB.add(this.geos.sphere12, shoulderX * 0.90, shoulderY, 0, 0.056, 0.052, 0.056, 0, 0, 0, opts.coatColor);
+    // Generous seamless rounded coat-colored deltoid shoulder domes bridging torso cleanly into sleeves
+    torsoB.add(this.geos.sphere12, -shoulderX * 0.84, shoulderY + 0.004, 0, 0.068 * sleeveW, 0.062 * sleeveW, 0.068 * sleeveW, 0, 0, 0, opts.coatColor);
+    torsoB.add(this.geos.sphere12, shoulderX * 0.84, shoulderY + 0.004, 0, 0.068 * sleeveW, 0.062 * sleeveW, 0.068 * sleeveW, 0, 0, 0, opts.coatColor);
 
-    // Merchant artisan apron with crisp bib & waist sash
+    // Merchant artisan apron with crisp bib, waist tie & swaying lower apron panel on hemPivot
     if (opts.apronColor !== undefined) {
-      torsoB.add(this.geos.box, 0, 0.06, 0.202, 0.31, 0.56, 0.032, 0, 0, 0, opts.apronColor);
       torsoB.add(this.geos.box, 0, 0.42, 0.194, 0.20, 0.21, 0.03, 0, 0, 0, opts.apronColor);
-      torsoB.add(this.geos.torusThick, 0, 0.24, 0.0, 0.182, 0.17, 0.048, Math.PI * 0.5, 0, 0, opts.apronColor);
+      torsoB.add(this.geos.torusThick, 0, 0.24, 0.0, 0.184, 0.172, 0.050, Math.PI * 0.5, 0, 0, opts.apronColor);
+      hemB.add(this.geos.box, 0, -0.16, 0.204, 0.31, 0.46, 0.032, 0, 0, 0, opts.apronColor);
     }
 
-    // Cozy knitted scarf collar tucked warmly around base of neck
-    const scarfY = isChild ? 0.57 : 0.625;
-    torsoB.add(
+    // Cozy braided cable-knit scarf collar + snug inner neck-warmer closing any neck/collar gap completely!
+    const scarfY = isChild ? 0.568 : 0.622;
+    torsoKnitB.add(
+      this.geos.cyl12,
+      0,
+      scarfY + 0.018,
+      0.006,
+      isLady ? 0.082 : 0.090,
+      0.062,
+      isLady ? 0.080 : 0.088,
+      0,
+      0,
+      0,
+      opts.scarfColor,
+    );
+    torsoKnitB.add(
       this.geos.torusThick,
       0,
       scarfY,
       0.01,
-      isLady ? 0.106 : 0.118,
-      isLady ? 0.104 : 0.114,
-      0.088,
+      isLady ? 0.112 : 0.122,
+      isLady ? 0.108 : 0.118,
+      0.106,
       Math.PI * 0.5,
       0,
       0,
@@ -3145,25 +3805,80 @@ export class LivingMarketSystem {
     );
     if (torsoMesh) torsoPivot.add(torsoMesh);
 
-    // Animated Wind-Fluttering Knitted Scarf Tail draping cleanly outside bodice & lapels!
+    const torsoKnitMesh = this.createTrackedMesh(
+      torsoKnitB,
+      this.mats.victorianKnit,
+      `${opts.name}_ScarfCollarMesh`,
+      true,
+      false,
+      true,
+    );
+    if (torsoKnitMesh) torsoPivot.add(torsoKnitMesh);
+
+    const torsoFurMesh = this.createTrackedMesh(
+      torsoFurB,
+      this.mats.victorianFur,
+      `${opts.name}_TorsoFurTrim`,
+      true,
+      false,
+      true,
+    );
+    if (torsoFurMesh) torsoPivot.add(torsoFurMesh);
+
+    const hemMesh = this.createTrackedMesh(
+      hemB,
+      this.mats.victorianVertex,
+      `${opts.name}_CoatHemMesh`,
+      true,
+      false,
+      true,
+    );
+    if (hemMesh) hemPivot.add(hemMesh);
+
+    const hemFurMesh = this.createTrackedMesh(
+      hemFurB,
+      this.mats.victorianFur,
+      `${opts.name}_CoatHemFur`,
+      true,
+      false,
+      true,
+    );
+    if (hemFurMesh) hemPivot.add(hemFurMesh);
+
+    // Animated Wind-Fluttering Curved Cable-Knit Scarf Tail hugging coats & capelets gracefully!
     const scarfTailPivot = new THREE.Group();
     scarfTailPivot.name = `${opts.name}_ScarfTail`;
     scarfTailPivot.position.set(
-      isChild ? 0.072 : isLady ? 0.078 : 0.088,
-      scarfY - 0.018,
-      isChild ? 0.168 : isLady ? 0.158 : 0.176,
+      isChild ? 0.064 : isLady ? 0.068 : 0.076,
+      scarfY - 0.012,
+      isChild ? 0.140 : isLady ? 0.142 : 0.144,
     );
     torsoPivot.add(scarfTailPivot);
     {
       const tailB = new SculptBucket();
-      // Folded over-collar bridge connecting scarf collar cleanly into front drape
-      tailB.add(this.geos.box, 0.0, -0.015, -0.014, 0.064, 0.048, 0.056, -0.18, 0.16, -0.06, opts.scarfColor);
-      // Forward-draping scarf tail (-rx tilts bottom gently into +Z, clear of coat/bodice)
-      tailB.add(this.geos.box, 0.005, -0.135, 0.022, 0.068, 0.24, 0.024, -0.08, 0.16, -0.08, opts.scarfColor);
-      tailB.add(this.geos.box, 0.014, -0.252, 0.032, 0.070, 0.034, 0.026, -0.08, 0.16, -0.08, furHex); // knit fringe hem
+      const fringeHex = mixHex(opts.scarfColor, furHex, 0.45);
+      // Curved, softly tapered 3D knitted cloth ribbon (zero stiff flat board!)
+      tailB.add(this.geos.scarfTailGeo, 0, 0, 0, 1.0, isChild ? 0.88 : 1.0, 1.0, 0, 0.22, -0.05, opts.scarfColor);
+      // 4 connected soft tapered yarn fringe tassels seated cleanly into the tapered bottom hem!
+      const fScaleY = isChild ? 0.88 : 1.0;
+      for (const fx of [-0.022, -0.007, 0.008, 0.023]) {
+        tailB.add(
+          this.geos.capsule8,
+          fx + 0.012,
+          -0.275 * fScaleY,
+          0.051,
+          0.0055,
+          0.022,
+          0.0055,
+          -0.06,
+          0.22,
+          -0.05,
+          fringeHex,
+        );
+      }
       const tailMesh = this.createTrackedMesh(
         tailB,
-        this.mats.victorianVertex,
+        this.mats.victorianKnit,
         `${opts.name}_ScarfTailMesh`,
         true,
         false,
@@ -3172,7 +3887,7 @@ export class LivingMarketSystem {
       if (tailMesh) scarfTailPivot.add(tailMesh);
     }
 
-    // --- Articulated Sculpted Head & Neck (warm natural proportions, nestled cleanly above winter scarf!) ---
+    // --- Articulated Sculpted Storybook Head & Expressive Face (warm SSS, smiling lips, arched brows, layered hair!) ---
     const headPivot = new THREE.Group();
     headPivot.name = `${opts.name}_Head`;
     headPivot.position.set(0, isChild ? 0.585 : 0.648, 0.01); // world y ≈ 1.39m adult, 1.325m child
@@ -3182,81 +3897,140 @@ export class LivingMarketSystem {
     torsoPivot.add(headPivot);
 
     const headB = new SculptBucket();
-    // Natural human neck tucked warmly into scarf collar + fuller contoured face/cranium + ears
+    const headKnitB = new SculptBucket();
+    const headFurB = new SculptBucket();
+
+    // Natural human neck + fuller contoured face/cranium + winter-pink sculpted ears peeking beneath hair & hats
     headB.add(this.geos.neckLathe, 0, -0.025, 0, 1.06, 0.68, 1.04, 0, 0, 0, skinHex);
     headB.add(this.geos.headSculpt, 0, 0.026, 0.008, 1.16, 1.00, 1.18, 0, 0, 0, skinHex);
-    headB.add(this.geos.sphere8, -0.096, 0.148, -0.004, 0.012, 0.024, 0.011, 0, 0, 0, skinHex);
-    headB.add(this.geos.sphere8, 0.096, 0.148, -0.004, 0.012, 0.024, 0.011, 0, 0, 0, skinHex);
+    headB.add(this.geos.sphere8, -0.099, 0.148, -0.002, 0.014, 0.025, 0.013, 0, -0.22, 0.08, earHex);
+    headB.add(this.geos.sphere8, 0.099, 0.148, -0.002, 0.014, 0.025, 0.013, 0, 0.22, -0.08, earHex);
+    headB.add(this.geos.sphere6, -0.104, 0.148, 0.002, 0.006, 0.014, 0.007, 0, -0.22, 0.08, earInnerHex);
+    headB.add(this.geos.sphere6, 0.104, 0.148, 0.002, 0.006, 0.014, 0.007, 0, 0.22, -0.08, earInnerHex);
 
-    // Sculpted nose bridge & soft tip + subtle blended cheekbone flush + warm gentle smile + eyebrows
-    headB.add(this.geos.capsule8, 0, 0.154, 0.104, 0.011, 0.017, 0.013, -0.24, 0, 0, skinHex);
-    headB.add(this.geos.sphere8, 0, 0.139, 0.112, 0.014, 0.012, 0.015, 0, 0, 0, cheekHex);
-    headB.add(this.geos.sphere8, -0.056, 0.130, 0.086, 0.025, 0.016, 0.012, 0, 0, 0, cheekHex);
-    headB.add(this.geos.sphere8, 0.056, 0.130, 0.086, 0.025, 0.016, 0.012, 0, 0, 0, cheekHex);
-    headB.add(this.geos.capsule8, 0, 0.102, 0.098, 0.008, 0.022, 0.008, 0, 0, Math.PI * 0.5, lipHex);
-    headB.add(this.geos.capsule8, -0.036, 0.184, 0.096, 0.007, 0.028, 0.007, 0, 0.14, 1.48, opts.hairColor);
-    headB.add(this.geos.capsule8, 0.036, 0.184, 0.096, 0.007, 0.028, 0.007, 0, -0.14, -1.48, opts.hairColor);
+    // Delicate sculpted nose bridge, soft upturned tip & tiny sculpted nostril wings
+    headB.add(this.geos.capsule8, 0, 0.156, 0.104, 0.010, 0.020, 0.012, -0.26, 0, 0, skinHex);
+    headB.add(this.geos.sphere8, 0, 0.140, 0.114, 0.013, 0.011, 0.014, 0, 0, 0, noseTipHex);
+    headB.add(this.geos.sphere6, -0.0095, 0.137, 0.107, 0.007, 0.006, 0.007, 0, 0, 0, skinHex);
+    headB.add(this.geos.sphere6, 0.0095, 0.137, 0.107, 0.007, 0.006, 0.007, 0, 0, 0, skinHex);
 
-    // Natural styled hair framing temples & nape (+ Victorian chignon bun for ladies)
-    headB.add(this.geos.sphere8, 0, 0.165, -0.036, 0.104, 0.094, 0.092, 0, 0, 0, opts.hairColor);
-    headB.add(this.geos.sphere8, -0.082, 0.158, -0.010, 0.036, 0.052, 0.058, 0, 0, 0, opts.hairColor);
-    headB.add(this.geos.sphere8, 0.082, 0.158, -0.010, 0.036, 0.052, 0.058, 0, 0, 0, opts.hairColor);
-    if (isLady) {
-      headB.add(this.geos.sphere8, 0, 0.136, -0.118, 0.052, 0.048, 0.046, 0, 0, 0, opts.hairColor); // chignon bun
+    // Softly tinted winter rosy cheeks hugging the zygomatic curve
+    headB.add(this.geos.sphere8, -0.055, 0.131, 0.088, 0.025, 0.016, 0.011, 0, 0.42, 0, cheekHex);
+    headB.add(this.geos.sphere8, 0.055, 0.131, 0.088, 0.025, 0.016, 0.011, 0, -0.42, 0, cheekHex);
+
+    // Warm gentle smiling sculpted lips (cupid's-bow upper + soft plump lower + subtle upturned smile corners!)
+    headB.add(this.geos.sphere8, 0, 0.098, 0.097, 0.019, 0.0065, 0.009, 0, 0, 0, lipHex);
+    if (opts.beardColor === undefined) {
+      headB.add(this.geos.capsule8, -0.010, 0.104, 0.097, 0.0055, 0.014, 0.0065, 0, 0.26, 1.36, upperLipHex);
+      headB.add(this.geos.capsule8, 0.010, 0.104, 0.097, 0.0055, 0.014, 0.0065, 0, -0.26, -1.36, upperLipHex);
+      headB.add(this.geos.sphere6, -0.022, 0.106, 0.091, 0.0045, 0.004, 0.005, 0, 0, 0, lipHex);
+      headB.add(this.geos.sphere6, 0.022, 0.106, 0.091, 0.0045, 0.004, 0.005, 0, 0, 0, lipHex);
     }
 
-    // Optional sculpted multi-tuft jawline beard, mustache & spectacles
+    // Delicate upper lash/eyelid arc & subtle expressive 2-segment arched eyebrows seated cleanly on brow bone!
+    headB.add(this.geos.capsule8, -0.036, 0.173, 0.098, 0.0038, isLady ? 0.021 : 0.018, 0.0045, 0, 0.20, 1.48, lashHex);
+    headB.add(this.geos.capsule8, 0.036, 0.173, 0.098, 0.0038, isLady ? 0.021 : 0.018, 0.0045, 0, -0.20, -1.48, lashHex);
+    headB.add(this.geos.capsule8, -0.027, 0.187, 0.103, 0.0052, 0.015, 0.0055, 0, 0.12, 1.28, browHex);
+    headB.add(this.geos.capsule8, -0.046, 0.185, 0.096, 0.0045, 0.014, 0.0050, 0, 0.36, 1.76, browHex);
+    headB.add(this.geos.capsule8, 0.027, 0.187, 0.103, 0.0052, 0.015, 0.0055, 0, -0.12, -1.28, browHex);
+    headB.add(this.geos.capsule8, 0.046, 0.185, 0.096, 0.0045, 0.014, 0.0050, 0, -0.36, -1.76, browHex);
+
+    // Richer multi-tone sculpted hair locks, buns, ringlets & curls peeking gracefully beneath bonnets & hats!
+    headB.add(this.geos.sphere8, 0, 0.166, -0.036, 0.106, 0.096, 0.094, 0, 0, 0, opts.hairColor);
+    headB.add(this.geos.sphere8, -0.082, 0.160, -0.010, 0.038, 0.054, 0.060, 0, 0, 0, opts.hairColor);
+    headB.add(this.geos.sphere8, 0.082, 0.160, -0.010, 0.038, 0.054, 0.060, 0, 0, 0, opts.hairColor);
+    if (isLady) {
+      // Soft side-parted framing forehead waves + cascading ear-framing ringlets + braided chignon bun with ribbon accent
+      headB.add(this.geos.capsule8, -0.048, 0.194, 0.072, 0.019, 0.040, 0.018, 0.14, 0.38, 0.88, hairHiHex);
+      headB.add(this.geos.capsule8, 0.048, 0.194, 0.072, 0.019, 0.040, 0.018, 0.14, -0.38, -0.88, opts.hairColor);
+      headB.add(this.geos.sphere8, -0.016, 0.205, 0.082, 0.036, 0.020, 0.022, 0, 0.15, 0.22, hairHiHex);
+      headB.add(this.geos.capsule8, -0.086, 0.124, 0.022, 0.018, 0.038, 0.020, 0.16, 0.18, 0.16, opts.hairColor); // ringlet R
+      headB.add(this.geos.capsule8, 0.086, 0.124, 0.022, 0.018, 0.038, 0.020, 0.16, -0.18, -0.16, opts.hairColor); // ringlet L
+      headB.add(this.geos.sphere8, -0.082, 0.092, 0.010, 0.019, 0.022, 0.019, 0, 0, 0, hairLoHex); // lower curl R
+      headB.add(this.geos.sphere8, 0.082, 0.092, 0.010, 0.019, 0.022, 0.019, 0, 0, 0, hairLoHex); // lower curl L
+      headB.add(this.geos.sphere8, 0, 0.136, -0.118, 0.054, 0.050, 0.048, 0, 0, 0, opts.hairColor); // chignon bun
+      headB.add(this.geos.torusThin, 0, 0.136, -0.106, 0.048, 0.046, 0.026, 0, 0, 0, hairHiHex); // twisted braid wrap
+      headB.add(this.geos.sphere6, 0, 0.172, -0.114, 0.016, 0.014, 0.012, 0, 0, 0, opts.scarfColor); // hairpin ribbon jewel
+    } else if (isChild) {
+      // Playful bouncy forehead curls & tucked side locks peeking out beneath knit beanie
+      headB.add(this.geos.sphere8, -0.038, 0.194, 0.082, 0.024, 0.020, 0.020, 0, 0, 0, hairHiHex);
+      headB.add(this.geos.sphere8, 0.008, 0.198, 0.088, 0.025, 0.021, 0.020, 0, 0, 0, opts.hairColor);
+      headB.add(this.geos.sphere8, 0.046, 0.192, 0.078, 0.022, 0.019, 0.019, 0, 0, 0, hairHiHex);
+      headB.add(this.geos.sphere8, -0.084, 0.136, 0.024, 0.022, 0.026, 0.022, 0, 0, 0, opts.hairColor);
+      headB.add(this.geos.sphere8, 0.084, 0.136, 0.024, 0.022, 0.026, 0.022, 0, 0, 0, opts.hairColor);
+    } else {
+      // Gentleman / Artisan / Conductor: continuous snug hairline rim hugging cleanly beneath hat brim + tapered sideburns & nape waves (ZERO floating bangs dots!)
+      headB.add(this.geos.torusThick, 0, 0.208, -0.006, 0.094, 0.098, 0.068, Math.PI * 0.5, 0, 0, opts.hairColor);
+      headB.add(this.geos.sphere8, -0.082, 0.184, 0.026, 0.024, 0.030, 0.036, 0, 0, 0, hairHiHex);
+      headB.add(this.geos.sphere8, 0.082, 0.184, 0.026, 0.024, 0.030, 0.036, 0, 0, 0, opts.hairColor);
+      headB.add(this.geos.capsule8, -0.089, 0.146, 0.024, 0.012, 0.028, 0.015, 0.06, 0, 0.08, hairLoHex); // sideburn R
+      headB.add(this.geos.capsule8, 0.089, 0.146, 0.024, 0.012, 0.028, 0.015, 0.06, 0, -0.08, hairLoHex); // sideburn L
+      headB.add(this.geos.sphere8, -0.056, 0.140, -0.088, 0.034, 0.036, 0.032, 0, 0, 0, hairLoHex);
+      headB.add(this.geos.sphere8, 0.056, 0.140, -0.088, 0.034, 0.036, 0.032, 0, 0, 0, hairLoHex);
+      headB.add(this.geos.sphere8, 0, 0.134, -0.098, 0.042, 0.034, 0.032, 0, 0, 0, opts.hairColor);
+    }
+
+    // Optional sculpted multi-tuft jawline beard, sweeping mustache & brass spectacles
     if (opts.beardColor !== undefined) {
-      headB.add(this.geos.sphere8, 0, 0.068, 0.074, 0.068, 0.064, 0.054, 0, 0, 0, opts.beardColor);
-      headB.add(this.geos.sphere8, -0.060, 0.098, 0.052, 0.042, 0.048, 0.044, 0, 0, 0, opts.beardColor);
-      headB.add(this.geos.sphere8, 0.060, 0.098, 0.052, 0.042, 0.048, 0.044, 0, 0, 0, opts.beardColor);
-      headB.add(this.geos.capsule8, -0.035, 0.118, 0.103, 0.016, 0.030, 0.015, 0, 0.16, 1.28, opts.beardColor);
-      headB.add(this.geos.capsule8, 0.035, 0.118, 0.103, 0.016, 0.030, 0.015, 0, -0.16, -1.28, opts.beardColor);
+      const beardHi = mixHex(opts.beardColor, 0xf2ece0, 0.14);
+      headB.add(this.geos.sphere8, 0, 0.064, 0.078, 0.068, 0.066, 0.056, 0, 0, 0, opts.beardColor);
+      headB.add(this.geos.sphere8, -0.060, 0.098, 0.054, 0.042, 0.050, 0.044, 0, 0, 0, opts.beardColor);
+      headB.add(this.geos.sphere8, 0.060, 0.098, 0.054, 0.042, 0.050, 0.044, 0, 0, 0, opts.beardColor);
+      headB.add(this.geos.sphere8, 0, 0.030, 0.084, 0.048, 0.046, 0.042, 0, 0, 0, beardHi); // layered chin tuft
+      headB.add(this.geos.capsule8, -0.035, 0.118, 0.104, 0.016, 0.032, 0.015, 0, 0.18, 1.28, beardHi);
+      headB.add(this.geos.capsule8, 0.035, 0.118, 0.104, 0.016, 0.032, 0.015, 0, -0.18, -1.28, beardHi);
     }
     if (opts.spectacles) {
-      headB.add(this.geos.torusThin, -0.036, 0.162, 0.110, 0.022, 0.020, 0.011, 0, 0, 0, brassHex);
-      headB.add(this.geos.torusThin, 0.036, 0.162, 0.110, 0.022, 0.020, 0.011, 0, 0, 0, brassHex);
-      headB.add(this.geos.box, 0, 0.165, 0.112, 0.024, 0.004, 0.004, 0, 0, 0, brassHex);
-      headB.add(this.geos.box, -0.064, 0.162, 0.056, 0.004, 0.004, 0.098, 0, -0.18, 0, brassHex);
-      headB.add(this.geos.box, 0.064, 0.162, 0.056, 0.004, 0.004, 0.098, 0, 0.18, 0, brassHex);
+      headB.add(this.geos.torusThin, -0.036, 0.162, 0.111, 0.022, 0.020, 0.011, 0, 0, 0, brassHex);
+      headB.add(this.geos.torusThin, 0.036, 0.162, 0.111, 0.022, 0.020, 0.011, 0, 0, 0, brassHex);
+      headB.add(this.geos.torusThin, 0, 0.165, 0.112, 0.013, 0.008, 0.008, 0, 0, 0, brassHex);
+      headB.add(this.geos.box, -0.066, 0.162, 0.056, 0.004, 0.004, 0.104, 0, -0.22, 0, brassHex);
+      headB.add(this.geos.box, 0.066, 0.162, 0.056, 0.004, 0.004, 0.104, 0, 0.22, 0, brassHex);
     }
 
     // Bespoke 1898 Victorian Hat proportioned snugly to the fuller natural cranium (crown y ≈ 0.264)
     switch (opts.hatStyle) {
       case 'top-hat':
         headB.add(this.geos.cyl12, 0, 0.226, 0, 0.166, 0.018, 0.174, -0.04, 0, 0, opts.hatColor);
+        headB.add(this.geos.torusThin, 0, 0.232, 0, 0.164, 0.172, 0.042, Math.PI * 0.5 - 0.04, 0, 0, opts.hatColor); // rolled silk brim
         headB.add(this.geos.cyl12, 0, 0.328, -0.004, 0.112, 0.200, 0.116, -0.04, 0, 0, opts.hatColor);
         headB.add(this.geos.cyl12, 0, 0.250, -0.002, 0.116, 0.034, 0.120, -0.04, 0, 0, opts.scarfColor);
+        headB.add(this.geos.box, 0.112, 0.250, 0.034, 0.010, 0.026, 0.022, 0, 0.3, 0, brassHex); // tiny hatband buckle
         break;
       case 'bowler':
         headB.add(this.geos.cyl12, 0, 0.218, 0, 0.156, 0.016, 0.166, -0.04, 0, 0, opts.hatColor);
+        headB.add(this.geos.torusThin, 0, 0.224, 0, 0.154, 0.164, 0.045, Math.PI * 0.5 - 0.04, 0, 0, opts.hatColor);
         headB.add(this.geos.hemi10, 0, 0.214, 0, 0.116, 0.106, 0.124, 0, 0, 0, opts.hatColor);
         headB.add(this.geos.torusThin, 0, 0.228, 0, 0.115, 0.122, 0.075, Math.PI * 0.5, 0, 0, opts.scarfColor);
         break;
       case 'bonnet':
-        headB.add(this.geos.hemi10, 0, 0.194, -0.014, 0.126, 0.112, 0.130, -0.18, 0, 0, opts.hatColor);
-        headB.add(this.geos.torusThick, 0, 0.198, 0.022, 0.122, 0.120, 0.090, 0.24, 0, 0, furHex);
-        headB.add(this.geos.sphere8, 0.106, 0.214, 0.046, 0.028, 0.028, 0.018, 0, 0, 0, opts.scarfColor);
+        headB.add(this.geos.hemi10, 0, 0.194, -0.014, 0.126, 0.114, 0.132, -0.18, 0, 0, opts.hatColor);
+        headFurB.add(this.geos.torusThick, 0, 0.198, 0.022, 0.124, 0.122, 0.094, 0.24, 0, 0, furHex);
+        headB.add(this.geos.sphere8, 0.106, 0.214, 0.048, 0.028, 0.028, 0.018, 0, 0, 0, opts.scarfColor);
+        headB.add(this.geos.cone8, 0.116, 0.186, 0.056, 0.018, 0.056, 0.010, 0.18, 0, 0.38, opts.scarfColor); // ribbon tail
+        headB.add(this.geos.sphere6, 0.106, 0.216, 0.062, 0.010, 0.010, 0.010, 0, 0, 0, brassHex); // bonnet brooch
         break;
       case 'beanie':
-        headB.add(this.geos.hemi10, 0, 0.198, -0.004, 0.118, 0.116, 0.122, 0, 0, 0, opts.hatColor);
-        headB.add(this.geos.torusThick, 0, 0.206, 0, 0.112, 0.115, 0.098, Math.PI * 0.5, 0, 0, furHex);
-        headB.add(this.geos.sphere8, 0, 0.326, -0.012, 0.040, 0.040, 0.040, 0, 0, 0, furHex);
+        headKnitB.add(this.geos.hemi10, 0, 0.198, -0.004, 0.120, 0.118, 0.124, 0, 0, 0, opts.hatColor);
+        headKnitB.add(this.geos.torusThick, 0, 0.206, 0, 0.114, 0.117, 0.102, Math.PI * 0.5, 0, 0, furHex);
+        headFurB.add(this.geos.sphere8, 0, 0.326, -0.012, 0.042, 0.042, 0.042, 0, 0, 0, furHex);
         break;
       case 'tyrolean':
         headB.add(this.geos.cyl12, 0, 0.218, 0, 0.172, 0.018, 0.156, -0.06, 0, 0, opts.hatColor);
         headB.add(this.geos.taperSkirt, 0, 0.285, 0, 0.116, 0.130, 0.116, -0.06, 0, 0, opts.hatColor);
+        headB.add(this.geos.torusThin, 0, 0.232, 0, 0.116, 0.116, 0.065, Math.PI * 0.5 - 0.06, 0, 0, brassHex); // alpine cord
         headB.add(this.geos.cone8, 0.106, 0.322, -0.014, 0.016, 0.135, 0.008, -0.1, 0, -0.42, opts.scarfColor);
         break;
       case 'fur-cap':
-        // Plush rounded astrakhan winter fur cap (soft dome top, never flat pancake!)
-        headB.add(this.geos.cyl12, 0, 0.232, 0, 0.124, 0.095, 0.128, 0, 0, 0, opts.hatColor);
-        headB.add(this.geos.hemi10, 0, 0.275, 0, 0.122, 0.055, 0.126, 0, 0, 0, opts.hatColor);
-        headB.add(this.geos.torusThick, 0, 0.208, 0, 0.120, 0.124, 0.098, Math.PI * 0.5, 0, 0, furHex);
+        // Plush curly astrakhan winter fur cap (soft dome top, never flat pancake!)
+        headFurB.add(this.geos.cyl12, 0, 0.232, 0, 0.124, 0.095, 0.128, 0, 0, 0, opts.hatColor);
+        headFurB.add(this.geos.hemi10, 0, 0.275, 0, 0.122, 0.055, 0.126, 0, 0, 0, opts.hatColor);
+        headFurB.add(this.geos.torusThick, 0, 0.208, 0, 0.122, 0.126, 0.102, Math.PI * 0.5, 0, 0, furHex);
         break;
       case 'conductor-cap':
         headB.add(this.geos.cyl12, 0, 0.232, 0, 0.116, 0.074, 0.120, 0, 0, 0, opts.hatColor);
         headB.add(this.geos.cyl12, 0, 0.270, -0.005, 0.132, 0.040, 0.136, -0.06, 0, 0, opts.hatColor);
+        headB.add(this.geos.torusThin, 0, 0.228, 0, 0.117, 0.121, 0.042, Math.PI * 0.5, 0, 0, brassHex); // railway braid band
         headB.add(this.geos.box, 0, 0.205, 0.120, 0.142, 0.014, 0.092, 0.22, 0, 0, bootHex);
         headB.add(this.geos.sphere8, 0, 0.248, 0.126, 0.022, 0.018, 0.011, 0, 0, 0, brassHex);
         break;
@@ -3276,29 +4050,54 @@ export class LivingMarketSystem {
     );
     if (headMesh) headPivot.add(headMesh);
 
-    // Glossy twinkling dark irises (view-relative TSL catchlight spark!)
+    const headKnitMesh = this.createTrackedMesh(
+      headKnitB,
+      this.mats.victorianKnit,
+      `${opts.name}_HeadKnit`,
+      true,
+      false,
+      true,
+    );
+    if (headKnitMesh) headPivot.add(headKnitMesh);
+
+    const headFurMesh = this.createTrackedMesh(
+      headFurB,
+      this.mats.victorianFur,
+      `${opts.name}_HeadFur`,
+      true,
+      false,
+      true,
+    );
+    if (headFurMesh) headPivot.add(headFurMesh);
+
+    // Warm ivory eye sclera + glossy twinkling dark irises (double lantern catchlight spark!)
+    const scleraB = new SculptBucket();
+    scleraB.add(this.geos.sphere8, -0.036, 0.164, 0.091, 0.0155, 0.0125, 0.0095);
+    scleraB.add(this.geos.sphere8, 0.036, 0.164, 0.091, 0.0155, 0.0125, 0.0095);
+    const scleraMesh = this.createTrackedMesh(scleraB, this.mats.eyeSclera, `${opts.name}_EyeSclera`, false, false, false);
+    if (scleraMesh) headPivot.add(scleraMesh);
+
     const eyeB = new SculptBucket();
-    eyeB.add(this.geos.sphere8, -0.036, 0.164, 0.094, 0.012, 0.0125, 0.011);
-    eyeB.add(this.geos.sphere8, 0.036, 0.164, 0.094, 0.012, 0.0125, 0.011);
+    eyeB.add(this.geos.sphere8, -0.036, 0.164, 0.097, 0.0112, 0.0118, 0.0095);
+    eyeB.add(this.geos.sphere8, 0.036, 0.164, 0.097, 0.0112, 0.0118, 0.0095);
     const eyeMesh = this.createTrackedMesh(eyeB, this.mats.eyeGloss, `${opts.name}_Eyes`, false, false, false);
     if (eyeMesh) headPivot.add(eyeMesh);
 
     // Animated blinking eyelids (hidden 96% of frames -> near-zero GPU overhead!)
     const eyelidPivot = new THREE.Group();
     eyelidPivot.name = `${opts.name}_Eyelids`;
-    eyelidPivot.position.set(0, 0.165, 0.096);
+    eyelidPivot.position.set(0, 0.165, 0.097);
     eyelidPivot.visible = false;
     headPivot.add(eyelidPivot);
     {
       const lidB = new SculptBucket();
-      lidB.add(this.geos.sphere8, -0.036, 0, 0, 0.014, 0.0135, 0.0125, 0, 0, 0, skinHex);
-      lidB.add(this.geos.sphere8, 0.036, 0, 0, 0.014, 0.0135, 0.0125, 0, 0, 0, skinHex);
+      lidB.add(this.geos.sphere8, -0.036, 0, 0, 0.017, 0.0145, 0.0125, 0, 0, 0, skinHex);
+      lidB.add(this.geos.sphere8, 0.036, 0, 0, 0.017, 0.0145, 0.0125, 0, 0, 0, skinHex);
       const lidMesh = this.createTrackedMesh(lidB, this.mats.victorianHead, `${opts.name}_EyelidMesh`, true, false, false);
       if (lidMesh) eyelidPivot.add(lidMesh);
     }
 
-    // --- 2-Segment Articulated Arms (Shoulder -> Elbow -> Cuff & Glove + Held Props!) ---
-    const sleeveW = isLady ? 0.86 : 0.98;
+    // --- 2-Segment Articulated Arms (Shoulder -> Elbow -> Tailored Cuff / Curly Fur Cuff & Glove + Held Props!) ---
     const mittenHex = opts.scarfColor;
 
     const armL = new THREE.Group();
@@ -3307,6 +4106,7 @@ export class LivingMarketSystem {
     torsoPivot.add(armL);
     {
       const upperLB = new SculptBucket();
+      upperLB.add(this.geos.sphere12, 0, 0.006, 0, 0.068 * sleeveW, 0.064 * sleeveW, 0.068 * sleeveW, 0, 0, 0, opts.coatColor);
       upperLB.add(this.geos.sleeveUpper, 0, 0, 0, sleeveW, 1, sleeveW, 0, 0, 0, opts.coatColor);
       const mUpperL = this.createTrackedMesh(upperLB, this.mats.victorianVertex, `${opts.name}_UpperArmL`, true, false, true);
       if (mUpperL) armL.add(mUpperL);
@@ -3320,19 +4120,20 @@ export class LivingMarketSystem {
       const foreLB = new SculptBucket();
       foreLB.add(this.geos.sphere8, 0, 0, 0, 0.048 * sleeveW, 0.048 * sleeveW, 0.048 * sleeveW, 0, 0, 0, opts.coatColor);
       foreLB.add(this.geos.sleeveForearm, 0, 0, 0, sleeveW, 1, sleeveW, 0, 0, 0, opts.coatColor);
-      foreLB.add(
-        this.geos.torusThick,
-        0,
-        -0.22,
-        0,
-        0.048 * sleeveW,
-        0.048 * sleeveW,
-        0.052,
-        Math.PI * 0.5,
-        0,
-        0,
-        opts.furTrim ? furHex : opts.coatColor,
-      );
+      if (opts.furTrim) {
+        // Turned velvet trim + plush curly shearling wrist cuff
+        foreLB.add(this.geos.torusThin, 0, -0.194, 0, 0.048 * sleeveW, 0.048 * sleeveW, 0.042, Math.PI * 0.5, 0, 0, cuffTrimHex);
+        const cuffFurLB = new SculptBucket();
+        cuffFurLB.add(this.geos.torusThick, 0, -0.220, 0, 0.050 * sleeveW, 0.050 * sleeveW, 0.062, Math.PI * 0.5, 0, 0, furHex);
+        const mCuffFurL = this.createTrackedMesh(cuffFurLB, this.mats.victorianFur, `${opts.name}_CuffFurL`, true, false, true);
+        if (mCuffFurL) elbowL.add(mCuffFurL);
+      } else {
+        // Crisp turned-back tailored wool cuff with twin brass/horn cuff buttons!
+        foreLB.add(this.geos.cyl12, 0, -0.208, 0, 0.047 * sleeveW, 0.052, 0.047 * sleeveW, 0, 0, 0, cuffTrimHex);
+        foreLB.add(this.geos.torusThin, 0, -0.184, 0, 0.047 * sleeveW, 0.047 * sleeveW, 0.040, Math.PI * 0.5, 0, 0, lapelHex);
+        foreLB.add(this.geos.sphere6, 0.046 * sleeveW, -0.198, -0.012, 0.006, 0.006, 0.006, 0, 0, 0, brassHex);
+        foreLB.add(this.geos.sphere6, 0.046 * sleeveW, -0.214, -0.012, 0.006, 0.006, 0.006, 0, 0, 0, brassHex);
+      }
       foreLB.add(this.geos.sphere8, 0, -0.268, 0.008, 0.042, 0.054, 0.036, 0, 0, 0, mittenHex);
       foreLB.add(this.geos.capsule8, -0.032, -0.255, 0.018, 0.016, 0.026, 0.016, 0.25, 0, 0.55, mittenHex);
       const mForeL = this.createTrackedMesh(foreLB, this.mats.victorianVertex, `${opts.name}_ForearmL`, true, false, true);
@@ -3345,6 +4146,7 @@ export class LivingMarketSystem {
     torsoPivot.add(armR);
     {
       const upperRB = new SculptBucket();
+      upperRB.add(this.geos.sphere12, 0, 0.006, 0, 0.068 * sleeveW, 0.064 * sleeveW, 0.068 * sleeveW, 0, 0, 0, opts.coatColor);
       upperRB.add(this.geos.sleeveUpper, 0, 0, 0, sleeveW, 1, sleeveW, 0, 0, 0, opts.coatColor);
       const mUpperR = this.createTrackedMesh(upperRB, this.mats.victorianVertex, `${opts.name}_UpperArmR`, true, false, true);
       if (mUpperR) armR.add(mUpperR);
@@ -3358,19 +4160,18 @@ export class LivingMarketSystem {
     const foreRB = new SculptBucket();
     foreRB.add(this.geos.sphere8, 0, 0, 0, 0.048 * sleeveW, 0.048 * sleeveW, 0.048 * sleeveW, 0, 0, 0, opts.coatColor);
     foreRB.add(this.geos.sleeveForearm, 0, 0, 0, sleeveW, 1, sleeveW, 0, 0, 0, opts.coatColor);
-    foreRB.add(
-      this.geos.torusThick,
-      0,
-      -0.22,
-      0,
-      0.048 * sleeveW,
-      0.048 * sleeveW,
-      0.052,
-      Math.PI * 0.5,
-      0,
-      0,
-      opts.furTrim ? furHex : opts.coatColor,
-    );
+    if (opts.furTrim) {
+      foreRB.add(this.geos.torusThin, 0, -0.194, 0, 0.048 * sleeveW, 0.048 * sleeveW, 0.042, Math.PI * 0.5, 0, 0, cuffTrimHex);
+      const cuffFurRB = new SculptBucket();
+      cuffFurRB.add(this.geos.torusThick, 0, -0.220, 0, 0.050 * sleeveW, 0.050 * sleeveW, 0.062, Math.PI * 0.5, 0, 0, furHex);
+      const mCuffFurR = this.createTrackedMesh(cuffFurRB, this.mats.victorianFur, `${opts.name}_CuffFurR`, true, false, true);
+      if (mCuffFurR) elbowR.add(mCuffFurR);
+    } else {
+      foreRB.add(this.geos.cyl12, 0, -0.208, 0, 0.047 * sleeveW, 0.052, 0.047 * sleeveW, 0, 0, 0, cuffTrimHex);
+      foreRB.add(this.geos.torusThin, 0, -0.184, 0, 0.047 * sleeveW, 0.047 * sleeveW, 0.040, Math.PI * 0.5, 0, 0, lapelHex);
+      foreRB.add(this.geos.sphere6, -0.046 * sleeveW, -0.198, -0.012, 0.006, 0.006, 0.006, 0, 0, 0, brassHex);
+      foreRB.add(this.geos.sphere6, -0.046 * sleeveW, -0.214, -0.012, 0.006, 0.006, 0.006, 0, 0, 0, brassHex);
+    }
     foreRB.add(this.geos.sphere8, 0, -0.268, 0.008, 0.042, 0.054, 0.036, 0, 0, 0, mittenHex);
     foreRB.add(this.geos.capsule8, 0.032, -0.255, 0.018, 0.016, 0.026, 0.016, 0.25, 0, -0.55, mittenHex);
 
@@ -3551,6 +4352,7 @@ export class LivingMarketSystem {
       root,
       pelvisPivot,
       torsoPivot,
+      hemPivot,
       headPivot,
       eyelidPivot,
       scarfTailPivot,
@@ -3568,6 +4370,8 @@ export class LivingMarketSystem {
       mouthLocalY: (isChild ? 1.44 : 1.50) * scale,
       mouthLocalZ: 0.13 * scale,
       scale,
+      isLady,
+      isChild,
       prop: opts.prop,
       baseArmLX,
       baseArmLZ,
@@ -3584,6 +4388,10 @@ export class LivingMarketSystem {
       prevHandX: 0,
       prevHandZ: 0,
       lanternInit: false,
+      hemPitch: 0,
+      hemPitchVel: 0,
+      hemRoll: 0,
+      hemRollVel: 0,
     };
   }
 
@@ -3728,11 +4536,14 @@ export class LivingMarketSystem {
         phase: i * 1.17 + 0.3,
         headYaw: 0,
         headPitch: 0.04,
+        headRoll: 0,
         gazeYaw: (i % 2 === 0 ? 1 : -1) * 0.14,
         gazePitch: 0.06,
         gazeHoldTimer: 1.5 + i * 0.42,
         breathTimer: 1.5 + i * 0.45,
         blinkTimer: 0.8 + i * 0.73,
+        greetTimer: 0,
+        customerBlend: 0,
         role: sp.role,
       });
     }
@@ -3839,8 +4650,10 @@ export class LivingMarketSystem {
         position: new THREE.Vector3(px, py, pz),
         baseYaw: yaw,
         phase: i * 0.52,
+        voiceIndex: i,
         headYaw: 0,
         headPitch: -0.04,
+        headRoll: 0,
         gazeYaw: 0,
         gazePitch: -0.04,
         gazeHoldTimer: 1.6 + i * 0.58,
@@ -3937,6 +4750,7 @@ export class LivingMarketSystem {
         phase: i * 1.9 + 0.5,
         headYaw: 0,
         headPitch: 0,
+        headRoll: 0,
         gazeYaw: i === 0 ? 0.22 : -0.22,
         gazePitch: 0,
         gazeHoldTimer: 1.8 + i * 0.75,
@@ -4433,22 +5247,34 @@ export class LivingMarketSystem {
         walkSpeed: sp.walkSpeed,
         lateralOffset: sp.lateralOffset,
         partnerIndex: sp.partnerIndex,
+        coupleMateIndex: sp.partnerIndex,
         isChild: sp.isChild,
         phase: i * 0.93 + 0.25,
         stridePhase: i * 1.4,
         walkBlend: 1,
+        speedScale: 1,
+        prevSpeed: sp.walkSpeed,
+        forwardAccel: 0,
         pauseTimer: 0,
         pauseCooldown: 2.5 + (i % 4) * 1.6,
         pauseActivity: 'browse',
         pauseLookX: 0,
         pauseLookZ: 0,
+        settleTimer: 0,
         avoidOffset: 0,
         currentYaw: yaw,
+        prevYaw: yaw,
+        yawVel: 0,
+        turnBank: 0,
         headYaw: 0,
         headPitch: 0,
+        headRoll: 0,
         gazeYaw: 0,
         gazePitch: 0,
         gazeHoldTimer: 1.4 + (i % 5) * 0.55,
+        chatTimer: 0,
+        chatCooldown: 2.2 + (i % 3) * 1.8,
+        chatSpeaking: false,
         prevX: wx,
         prevZ: wz,
         worldX: wx,
@@ -4460,6 +5286,15 @@ export class LivingMarketSystem {
         sipCooldown: 4.0 + (i % 4) * 2.8,
         accumDt: 0,
       });
+    }
+
+    // Wire symmetric coupleMateIndex so BOTH leader & follower know each other for living couple micro-stories!
+    for (let i = 0; i < this.visitors.length; i++) {
+      const v = this.visitors[i];
+      if (v.partnerIndex >= 0 && v.partnerIndex < this.visitors.length) {
+        v.coupleMateIndex = v.partnerIndex;
+        this.visitors[v.partnerIndex].coupleMateIndex = i;
+      }
     }
   }
 
@@ -4779,7 +5614,11 @@ export class LivingMarketSystem {
   }
 
   private organicBreath(elapsed: number, phase: number): number {
-    return Math.sin(elapsed * 1.65 + phase) * 0.7 + Math.sin(elapsed * 0.71 + phase * 1.9) * 0.3;
+    // Natural slightly asymmetric ribcage breathing curve (brisker inhale lift, gentle relaxed exhale)
+    const primary = Math.sin(elapsed * 1.62 + phase);
+    const asym = Math.sin(elapsed * 3.24 + phase * 2.0 - 0.65) * 0.16;
+    const slow = Math.sin(elapsed * 0.71 + phase * 1.9) * 0.24;
+    return primary * 0.66 + asym + slow;
   }
 
   private organicSway(elapsed: number, phase: number): number {
@@ -4793,13 +5632,71 @@ export class LivingMarketSystem {
     windStrength: number,
     walkFactor: number,
   ): void {
-    const amp = 0.055 + windStrength * 0.18 + walkFactor * 0.08;
+    const amp = 0.055 + windStrength * 0.18 + walkFactor * 0.085;
     const waveA = Math.sin(elapsed * (3.2 + windStrength * 2.1) + phase) * 0.72 +
       Math.sin(elapsed * (1.45 + windStrength * 0.9) + phase * 1.7) * 0.28;
     const waveB = Math.cos(elapsed * (2.5 + windStrength * 1.7) + phase) * 0.70 +
       Math.cos(elapsed * (1.12 + windStrength * 0.8) + phase * 2.1) * 0.30;
-    scarfTailPivot.rotation.z = -0.06 + waveA * amp;
-    scarfTailPivot.rotation.x = -0.05 - walkFactor * 0.05 + waveB * amp * 0.25;
+    scarfTailPivot.rotation.z = -0.04 + waveA * amp;
+    scarfTailPivot.rotation.x = -0.015 - walkFactor * 0.045 + waveB * amp * 0.22;
+  }
+
+  private updateCoatHemSpring(
+    rig: PersonRig,
+    dt: number,
+    elapsed: number,
+    phase: number,
+    windStrength: number,
+    fwdAccel: number,
+    turnBank: number,
+    strideSwing: number,
+    walkBlend: number,
+  ): void {
+    if (!rig.hemPivot || dt <= 1e-5) return;
+
+    const omega = rig.isLady ? 7.8 : rig.isChild ? 9.4 : 8.8;
+    const zeta = rig.isLady ? 0.40 : 0.46;
+    const omegaSq = omega * omega;
+    const twoZetaOmega = 2.0 * zeta * omega;
+
+    // Cloth breeze flutter + walking acceleration inertial trail + stride hem swish + gravity drape during bows!
+    const breezeP =
+      (Math.sin(elapsed * 2.35 + phase) * 0.65 + Math.sin(elapsed * 1.05 + phase * 1.8) * 0.35) *
+      (0.010 + windStrength * 0.036);
+    const breezeR =
+      (Math.cos(elapsed * 1.95 + phase * 1.2) * 0.65 + Math.cos(elapsed * 0.88 + phase) * 0.35) *
+      (0.010 + windStrength * 0.034);
+
+    const swayGain = rig.isLady ? 1.25 : rig.isChild ? 1.05 : 0.88;
+    // +rotation.x swings coat hem BACKWARD (-Z); accelerating forward trails hem back, decelerating sweeps gently forward!
+    const targetPitch =
+      -rig.torsoPivot.rotation.x * 0.38 +
+      walkBlend * (0.028 + Math.abs(strideSwing) * 0.030) * swayGain +
+      THREE.MathUtils.clamp(fwdAccel * 0.032 * swayGain, -0.095, 0.095) +
+      breezeP * swayGain;
+    // -rotation.z swings coat hem toward -X (centrifugally outward during a left turnBank > 0) + skirt walking swish
+    const targetRoll =
+      -rig.torsoPivot.rotation.z * 0.25 -
+      turnBank * 0.55 * swayGain +
+      strideSwing * (rig.isLady ? 0.044 : 0.020) * walkBlend +
+      breezeR * swayGain;
+
+    const steps = dt > 0.032 ? Math.min(4, Math.ceil(dt / 0.025)) : 1;
+    const h = dt / steps;
+    for (let s = 0; s < steps; s++) {
+      const accP = omegaSq * (targetPitch - rig.hemPitch) - twoZetaOmega * rig.hemPitchVel;
+      rig.hemPitchVel += accP * h;
+      rig.hemPitch += rig.hemPitchVel * h;
+
+      const accR = omegaSq * (targetRoll - rig.hemRoll) - twoZetaOmega * rig.hemRollVel;
+      rig.hemRollVel += accR * h;
+      rig.hemRoll += rig.hemRollVel * h;
+    }
+
+    rig.hemPitch = THREE.MathUtils.clamp(rig.hemPitch, -0.14, 0.16);
+    rig.hemRoll = THREE.MathUtils.clamp(rig.hemRoll, -0.12, 0.12);
+    rig.hemPivot.rotation.x = rig.hemPitch;
+    rig.hemPivot.rotation.z = rig.hemRoll;
   }
 
   private updateHeldLanternSpring(
@@ -4885,156 +5782,201 @@ export class LivingMarketSystem {
     const distSq = dx * dx + dz * dz;
 
     const laughing = s.laughTimer > 0;
-    const playerNear = distSq < 36; // 6m cheerful bell wave radius
+    const playerNear = distSq < 42.25; // 6.5m warm beckoning & sleigh-bell greeting radius
 
-    // Natural eye blink & multi-harmonic organic breathing/weight shift
+    // Also notice nearby strolling visitors passing Santa's corner for living plaza storytelling (zero alloc!)
+    let guestNear = playerNear;
+    let guestX = playerPosition.x;
+    let guestY = playerPosition.y + 1.55;
+    let guestZ = playerPosition.z;
+    let guestDistSq = distSq;
+    if (!playerNear) {
+      let bestVisDistSq = 25.0; // 5.0m friendly wave toward strolling guests
+      for (let vi = 0; vi < this.visitors.length; vi++) {
+        const vis = this.visitors[vi];
+        const vdx = vis.worldX - s.position.x;
+        const vdz = vis.worldZ - s.position.z;
+        const vdSq = vdx * vdx + vdz * vdz;
+        if (vdSq < bestVisDistSq) {
+          bestVisDistSq = vdSq;
+          guestNear = true;
+          guestX = vis.worldX;
+          guestY = vis.worldY + (vis.isChild ? 1.05 : 1.50);
+          guestZ = vis.worldZ;
+          guestDistSq = vdSq;
+        }
+      }
+    }
+
+    // Natural eye blink & lively multi-harmonic organic breathing/weight shift
     s.blinkTimer = this.updateBlink(s.eyelidPivot, dt, s.blinkTimer);
     const breath = this.organicBreath(elapsed, 0.35);
     const sway = this.organicSway(elapsed, 0.85);
+    s.waveBlend += ((guestNear && !laughing ? 1 : 0) - s.waveBlend) * (1 - Math.exp(-5.5 * dt));
 
-    // Rhythmic 3-beat "Ho! — Ho! — Ho!" belly laugh shaping
+    // Warmer 3-beat "Ho! — Ho! — Ho!" belly laugh with secondary elastic jelly-belly chuckle ripple!
     let beat = 0;
+    let jiggle = 0;
     let laughT = 0;
     let laughEnv = 0;
     if (laughing) {
       laughT = 1 - s.laughTimer / 3.2;
       laughEnv = Math.min(1, laughT / 0.08) * Math.min(1, (1 - laughT) / 0.14);
-      beat = Math.pow(Math.abs(Math.sin(laughT * Math.PI * 3.0)), 1.6) * laughEnv;
+      beat = Math.pow(Math.abs(Math.sin(laughT * Math.PI * 3.0)), 1.45) * laughEnv;
+      jiggle = Math.sin(laughT * Math.PI * 12.0) * (0.30 + 0.70 * beat) * laughEnv;
     }
 
     // Grounded pelvis weight shift & rhythmic belly-laugh knee bounce (boots stay glued on root!)
-    s.pelvisPivot.position.x = sway * 0.015 * (1 - laughEnv * 0.5);
-    s.pelvisPivot.position.y = -0.024 * beat;
-    s.torsoPivot.position.y = 0.78 + breath * 0.008 + 0.030 * beat;
-    s.torsoPivot.scale.set(1 + 0.032 * beat, 1 + 0.014 * beat, 1 + 0.042 * beat);
-    s.torsoPivot.rotation.z =
-      sway * 0.020 * (1 - laughEnv * 0.4) + (laughing ? Math.sin(laughT * Math.PI * 3.0) * 0.048 * laughEnv : 0);
-    s.torsoPivot.rotation.x = laughing
-      ? -0.095 * beat + breath * 0.010
-      : breath * 0.014;
-    s.torsoPivot.rotation.y = sway * 0.024;
+    s.pelvisPivot.position.x = sway * 0.016 * (1 - laughEnv * 0.45);
+    s.pelvisPivot.position.y = -0.028 * beat - 0.005 * Math.abs(jiggle);
+    s.pelvisPivot.rotation.z = sway * 0.012 * (1 - laughEnv * 0.5);
 
-    // Human Gaze Hold + Crisp Saccade State Machine (zero windshield-wiper head shaking!)
+    const chestBreathScale = 1 + breath * 0.008 * (1 - laughEnv);
+    s.torsoPivot.position.y = 0.78 + breath * 0.010 + 0.036 * beat + 0.006 * jiggle;
+    s.torsoPivot.scale.set(
+      1 + 0.044 * beat + 0.014 * jiggle,
+      chestBreathScale - 0.018 * beat - 0.006 * jiggle,
+      chestBreathScale + 0.056 * beat + 0.018 * jiggle,
+    );
+    s.torsoPivot.rotation.z =
+      sway * 0.022 * (1 - laughEnv * 0.4) +
+      (laughing ? Math.sin(laughT * Math.PI * 3.0) * 0.062 * laughEnv : Math.sin(elapsed * 2.2) * 0.018 * s.waveBlend);
+    const targetTorsoX = laughing
+      ? -0.112 * beat + 0.020 * jiggle + breath * 0.010
+      : 0.045 * s.waveBlend + breath * 0.016;
+    s.torsoPivot.rotation.x += (targetTorsoX - s.torsoPivot.rotation.x) * (1 - Math.exp(-9.0 * dt));
+    s.torsoPivot.rotation.y =
+      sway * 0.026 + (guestNear ? THREE.MathUtils.clamp(s.headYaw * 0.22, -0.14, 0.14) : 0);
+
+    // Human Gaze Hold + Crisp Saccade State Machine with warm expressive head-tilts!
     let targetHeadYaw = s.gazeYaw;
     let targetHeadPitch = s.gazePitch;
-    if (distSq < 100 && distSq > 0.01) {
-      // Lock warm deliberate eye contact onto the player within 10m
-      const worldToPlayer = Math.atan2(dx, dz);
-      const relYaw = wrapAnglePi(worldToPlayer - s.baseYaw);
+    let targetHeadRoll = sway * 0.035;
+    if ((distSq < 100 && distSq > 0.01) || guestNear) {
+      const gdx = guestX - s.position.x;
+      const gdz = guestZ - s.position.z;
+      const worldToGuest = Math.atan2(gdx, gdz);
+      const relYaw = wrapAnglePi(worldToGuest - s.baseYaw);
       targetHeadYaw = THREE.MathUtils.clamp(relYaw, -0.68, 0.68);
-      const dy = playerPosition.y + 1.55 - (s.position.y + 1.66);
-      targetHeadPitch = THREE.MathUtils.clamp(-Math.atan2(dy, Math.sqrt(distSq)), -0.22, 0.22);
+      const dy = guestY - (s.position.y + 1.66);
+      targetHeadPitch = THREE.MathUtils.clamp(-Math.atan2(dy, Math.sqrt(Math.max(0.01, guestDistSq))), -0.22, 0.22);
+      targetHeadRoll = laughing
+        ? Math.sin(laughT * Math.PI * 3.0) * 0.11 * laughEnv
+        : 0.065 * s.waveBlend * Math.sin(elapsed * 1.45 + 0.5) + THREE.MathUtils.clamp(relYaw * 0.10, -0.07, 0.07);
     } else {
       s.gazeHoldTimer -= dt;
       if (s.gazeHoldTimer <= 0) {
-        s.gazeHoldTimer = 1.8 + this.rng() * 2.4; // 1.8–4.2s steady glance hold
+        s.gazeHoldTimer = 1.8 + this.rng() * 2.4;
         const pick = this.rng();
         if (pick < 0.24) {
-          // Admire the 14m Hero Christmas Tree star
           const relTree = wrapAnglePi(Math.atan2(-s.position.x, -s.position.z) - s.baseYaw);
           s.gazeYaw = THREE.MathUtils.clamp(relTree, -0.66, 0.66);
           s.gazePitch = -0.20;
         } else if (pick < 0.46) {
-          // Warm glance toward Victorian Carolers
-          const relCar = wrapAnglePi(Math.atan2(2.9 - s.position.x, 4.4 - s.position.z) - s.baseYaw);
+          const relCar = wrapAnglePi(Math.atan2(3.95 - s.position.x, 5.55 - s.position.z) - s.baseYaw);
           s.gazeYaw = THREE.MathUtils.clamp(relCar, -0.66, 0.66);
           s.gazePitch = -0.02;
         } else if (pick < 0.64) {
-          // Fond glance down at his overflowing burlap gift sack
           s.gazeYaw = 0.40;
           s.gazePitch = 0.16;
         } else if (pick < 0.80) {
-          // Glance toward arriving guests at South Entrance
           s.gazeYaw = (this.rng() - 0.5) * 0.34;
           s.gazePitch = 0.01;
         } else {
-          // Glance warmly toward his ornate gift sleigh
           s.gazeYaw = -0.44;
           s.gazePitch = 0.04;
         }
       }
       targetHeadYaw = s.gazeYaw;
       targetHeadPitch = s.gazePitch;
+      targetHeadRoll = THREE.MathUtils.clamp(s.gazeYaw * 0.08, -0.06, 0.06) + sway * 0.025;
     }
 
     const saccadeAlpha = 1 - Math.exp(-8.5 * dt);
     s.headYaw += (targetHeadYaw - s.headYaw) * saccadeAlpha;
     s.headPitch += (targetHeadPitch - s.headPitch) * saccadeAlpha;
-    s.headPivot.rotation.y = s.headYaw;
-    s.headPivot.rotation.x = s.headPitch - 0.14 * beat + breath * 0.014;
+    s.headRoll += (targetHeadRoll - s.headRoll) * (1 - Math.exp(-6.5 * dt));
 
-    // 2-segment articulated arms: 3-beat belly pat -> welcome open gesture + shoulder->elbow->wrist bell follow-through!
+    const welcomeNod = s.waveBlend * Math.sin(elapsed * 3.1) * 0.045;
+    s.headPivot.rotation.y = s.headYaw;
+    s.headPivot.rotation.x = s.headPitch - 0.165 * beat + 0.025 * jiggle + welcomeNod + breath * 0.015;
+    s.headPivot.rotation.z = s.headRoll - s.torsoPivot.rotation.z * 0.35;
+
+    // 2-segment articulated arms: Ho-Ho-Ho belly pat -> welcoming open arms, OR inviting beckoning wave + bell chime!
     const armAlpha = 1 - Math.exp(-9.0 * dt);
     let tArmRX: number;
     let tArmRY: number;
     let tArmRZ: number;
     let tElbowRX: number;
-    let tBellX: number;
-    let tBellZ: number;
+    let bellDrivePitch = 0;
+    let bellDriveRoll = 0;
     let tArmLX: number;
     let tArmLY: number;
     let tArmLZ: number;
     let tElbowLX: number;
 
     if (laughing) {
-      // Crisp double-ring accents synced to the 3 "Ho! — Ho! — Ho!" beats with 0.45 rad wrist lag
+      // Crisp double-ring accents synced to the 3 "Ho! — Ho! — Ho!" beats
       const ringPhase = laughT * Math.PI * 18.0;
       const ringAccent = (0.35 + 0.65 * beat) * laughEnv;
       const ringShoulder = Math.sin(ringPhase);
       const ringElbow = Math.sin(ringPhase - 0.25);
-      const ringWrist = Math.sin(ringPhase - 0.70); // lags elbow by 0.45 rad!
 
-      tArmRX = -0.82 + ringShoulder * 0.14 * ringAccent;
+      tArmRX = -0.84 + ringShoulder * 0.15 * ringAccent;
       tArmRY = 0.12;
-      tArmRZ = -0.28 + Math.cos(ringPhase) * 0.10 * ringAccent;
-      tElbowRX = -1.12 - ringElbow * 0.24 * ringAccent;
-      tBellX = -ringWrist * 0.46 * ringAccent;
-      tBellZ = Math.cos(ringPhase - 0.45) * 0.34 * ringAccent;
+      tArmRZ = -0.28 + Math.cos(ringPhase) * 0.11 * ringAccent;
+      tElbowRX = -1.12 - ringElbow * 0.26 * ringAccent;
+      bellDrivePitch = -Math.sin(ringPhase - 0.52) * 0.42 * ringAccent;
+      bellDriveRoll = Math.cos(ringPhase - 0.38) * 0.30 * ringAccent;
 
-      // Beats 1–2: left hand happily pats round belly; Beat 3: sweeps outward in warm welcome!
-      const welcomeBlend = THREE.MathUtils.smoothstep(laughT, 0.58, 0.78);
-      const patArmX = -0.22 - 0.08 * beat;
+      // Beats 1–2: left hand happily pats jiggling round belly; Beat 3: sweeps outward in warm generous welcome!
+      const welcomeBlend = THREE.MathUtils.smoothstep(laughT, 0.56, 0.76);
+      const patArmX = -0.22 - 0.10 * beat - 0.03 * jiggle;
       const patArmY = -0.50;
-      const patArmZ = 0.22 + 0.04 * beat;
-      const patElbowX = -1.18 - 0.20 * beat;
+      const patArmZ = 0.22 + 0.05 * beat;
+      const patElbowX = -1.18 - 0.22 * beat;
 
-      const openArmX = -0.56 - 0.10 * beat;
-      const openArmY = 0.40;
-      const openArmZ = 0.36 + 0.08 * beat;
-      const openElbowX = -0.66 - 0.14 * beat;
+      const openArmX = -0.60 - 0.10 * beat;
+      const openArmY = 0.42;
+      const openArmZ = 0.38 + 0.08 * beat;
+      const openElbowX = -0.64 - 0.14 * beat;
 
       tArmLX = patArmX + (openArmX - patArmX) * welcomeBlend;
       tArmLY = patArmY + (openArmY - patArmY) * welcomeBlend;
       tArmLZ = patArmZ + (openArmZ - patArmZ) * welcomeBlend;
       tElbowLX = patElbowX + (openElbowX - patElbowX) * welcomeBlend;
-    } else if (playerNear) {
-      // Friendly rhythmic double-chime bell greeting with shoulder -> elbow -> wrist follow-through
-      const chimeCycle = (elapsed * 0.55) % 1.0;
-      const chimeGate = Math.pow(Math.max(0, Math.sin(chimeCycle * Math.PI)), 1.4);
-      const rPhase = elapsed * 9.2;
+    } else if (guestNear) {
+      // Friendly rhythmic double-chime bell greeting with real spring wrist follow-through
+      const chimeCycle = (elapsed * 0.52) % 1.0;
+      const chimeGate = Math.pow(Math.max(0, Math.sin(chimeCycle * Math.PI)), 1.35);
+      const rPhase = elapsed * 8.8;
       const rShoulder = Math.sin(rPhase);
-      const rElbow = Math.sin(rPhase - 0.25);
-      const rWrist = Math.sin(rPhase - 0.70); // 0.45 rad wrist lag behind elbow!
+      const rElbow = Math.sin(rPhase - 0.24);
 
-      tArmRX = -0.62 + rShoulder * 0.09 * chimeGate;
+      tArmRX = -0.64 + rShoulder * 0.10 * chimeGate;
       tArmRY = 0.08;
       tArmRZ = -0.22 + Math.cos(rPhase) * 0.08 * chimeGate;
-      tElbowRX = -1.04 - rElbow * 0.16 * chimeGate;
-      tBellX = -rWrist * 0.30 * chimeGate;
-      tBellZ = Math.cos(rPhase - 0.45) * 0.22 * chimeGate;
+      tElbowRX = -1.04 - rElbow * 0.18 * chimeGate;
+      bellDrivePitch = -Math.sin(rPhase - 0.48) * 0.28 * chimeGate;
+      bellDriveRoll = Math.cos(rPhase - 0.36) * 0.20 * chimeGate;
 
-      // Left hand rests warmly near belt/belly, subtly opening toward guest
-      tArmLX = -0.22 + breath * 0.035;
-      tArmLY = -0.18 + sway * 0.08;
-      tArmLZ = 0.22 + breath * 0.025;
-      tElbowLX = -0.78 + breath * 0.045;
+      // Inviting beckoning left-hand wave ("Come closer, friend!") with cozy curving sweep & forearm follow-through!
+      const beckonCycle = (elapsed * 0.44 + 0.25) % 1.0;
+      const beckonGate = Math.pow(Math.max(0, Math.sin(beckonCycle * Math.PI)), 1.2);
+      const beckonWave = Math.sin(elapsed * 4.4);
+      const beckonLag = Math.sin(elapsed * 4.4 - 0.50);
+
+      tArmLX = -0.72 + beckonWave * 0.15 * beckonGate + breath * 0.03;
+      tArmLY = 0.14 + Math.cos(elapsed * 4.4) * 0.20 * beckonGate;
+      tArmLZ = 0.34 + Math.sin(elapsed * 2.2) * 0.08 * beckonGate;
+      tElbowLX = -0.92 - (0.28 + beckonLag * 0.26) * beckonGate;
     } else {
       tArmRX = -0.22 + breath * 0.04;
       tArmRY = 0.04;
       tArmRZ = -0.14 + sway * 0.025;
       tElbowRX = -0.78 + breath * 0.05;
-      tBellX = this.organicBreath(elapsed - 0.28, 0.35) * 0.08;
-      tBellZ = sway * 0.04;
+      bellDrivePitch = this.organicBreath(elapsed - 0.28, 0.35) * 0.07;
+      bellDriveRoll = sway * 0.04;
 
       // Idle: left hand rests naturally tucked near Santa's broad leather belt & belly
       tArmLX = -0.14 + breath * 0.028;
@@ -5047,13 +5989,86 @@ export class LivingMarketSystem {
     s.armR.rotation.y += (tArmRY - s.armR.rotation.y) * armAlpha;
     s.armR.rotation.z += (tArmRZ - s.armR.rotation.z) * armAlpha;
     s.elbowR.rotation.x += (tElbowRX - s.elbowR.rotation.x) * armAlpha;
-    s.bellPivot.rotation.x += (tBellX - s.bellPivot.rotation.x) * (1 - Math.exp(-16.0 * dt));
-    s.bellPivot.rotation.z += (tBellZ - s.bellPivot.rotation.z) * (1 - Math.exp(-16.0 * dt));
 
     s.armL.rotation.x += (tArmLX - s.armL.rotation.x) * armAlpha;
     s.armL.rotation.y += (tArmLY - s.armL.rotation.y) * armAlpha;
     s.armL.rotation.z += (tArmLZ - s.armL.rotation.z) * armAlpha;
     s.elbowL.rotation.x += (tElbowLX - s.elbowL.rotation.x) * armAlpha;
+
+    // Secondary spring-damped inertial physics for Santa's brass sleigh bell wrist & bouncing velvet hat tail!
+    const bellHandX = s.armR.rotation.x + s.elbowR.rotation.x;
+    const bellHandZ = s.armR.rotation.z;
+    if (!s.springInit || dt <= 1e-5) {
+      s.prevBellDriveX = bellHandX;
+      s.prevBellDriveZ = bellHandZ;
+      s.prevHeadPitch = s.headPivot.rotation.x;
+      s.prevHeadYaw = s.headPivot.rotation.y;
+      s.bellPitch = 0;
+      s.bellPitchVel = 0;
+      s.bellRoll = 0;
+      s.bellRollVel = 0;
+      s.hatTipPitch = 0;
+      s.hatTipPitchVel = 0;
+      s.hatTipRoll = 0;
+      s.hatTipRollVel = 0;
+      s.springInit = true;
+    } else {
+      const dBellX = THREE.MathUtils.clamp((bellHandX - s.prevBellDriveX) / dt, -10.0, 10.0);
+      const dBellZ = THREE.MathUtils.clamp((bellHandZ - s.prevBellDriveZ) / dt, -10.0, 10.0);
+      s.prevBellDriveX = bellHandX;
+      s.prevBellDriveZ = bellHandZ;
+
+      const dHeadP = THREE.MathUtils.clamp((s.headPivot.rotation.x - s.prevHeadPitch) / dt, -8.0, 8.0);
+      const dHeadY = THREE.MathUtils.clamp((s.headPivot.rotation.y - s.prevHeadYaw) / dt, -8.0, 8.0);
+      s.prevHeadPitch = s.headPivot.rotation.x;
+      s.prevHeadYaw = s.headPivot.rotation.y;
+
+      const bOmega = 14.8;
+      const bZeta = 0.25;
+      const bOmegaSq = bOmega * bOmega;
+      const bTwoZO = 2.0 * bZeta * bOmega;
+
+      const hOmega = 8.4;
+      const hZeta = 0.27;
+      const hOmegaSq = hOmega * hOmega;
+      const hTwoZO = 2.0 * hZeta * hOmega;
+
+      const hatBreezeP = Math.sin(elapsed * 2.1 + 0.4) * 0.032;
+      const hatBreezeR = Math.cos(elapsed * 1.7 + 0.9) * 0.038;
+      const hatLaughImp = (beat * 0.14 + jiggle * 0.08);
+
+      const steps = dt > 0.032 ? Math.min(4, Math.ceil(dt / 0.025)) : 1;
+      const h = dt / steps;
+      for (let st = 0; st < steps; st++) {
+        // Bell wrist damped spring follow-through
+        const bAccP = bOmegaSq * (bellDrivePitch - s.bellPitch) - bTwoZO * s.bellPitchVel - dBellX * 3.8;
+        s.bellPitchVel += bAccP * h;
+        s.bellPitch += s.bellPitchVel * h;
+
+        const bAccR = bOmegaSq * (bellDriveRoll - s.bellRoll) - bTwoZO * s.bellRollVel - dBellZ * 3.2;
+        s.bellRollVel += bAccR * h;
+        s.bellRoll += s.bellRollVel * h;
+
+        // Velvet cap tail & pom-pom lively bounce spring
+        const hAccP = hOmegaSq * (hatBreezeP + hatLaughImp - s.hatTipPitch) - hTwoZO * s.hatTipPitchVel - dHeadP * 1.6;
+        s.hatTipPitchVel += hAccP * h;
+        s.hatTipPitch += s.hatTipPitchVel * h;
+
+        const hAccR = hOmegaSq * (hatBreezeR - s.hatTipRoll) - hTwoZO * s.hatTipRollVel - dHeadY * 1.3;
+        s.hatTipRollVel += hAccR * h;
+        s.hatTipRoll += s.hatTipRollVel * h;
+      }
+
+      s.bellPitch = THREE.MathUtils.clamp(s.bellPitch, -0.62, 0.62);
+      s.bellRoll = THREE.MathUtils.clamp(s.bellRoll, -0.48, 0.48);
+      s.hatTipPitch = THREE.MathUtils.clamp(s.hatTipPitch, -0.26, 0.26);
+      s.hatTipRoll = THREE.MathUtils.clamp(s.hatTipRoll, -0.24, 0.24);
+    }
+
+    s.bellPivot.rotation.x = s.bellPitch;
+    s.bellPivot.rotation.z = s.bellRoll;
+    s.hatTailPivot.rotation.x = s.hatTipPitch;
+    s.hatTailPivot.rotation.z = s.hatTipRoll;
 
     // Clear-face frosty breath wisps spawned further forward & softer so Santa's face & spectacles stay crisp!
     if (distSq < 324) {
@@ -5164,42 +6179,88 @@ export class LivingMarketSystem {
       const distSq = dx * dx + dz * dz;
       const playerNear = distSq < 42.25; // 6.5m warm customer greeting
 
+      // Also detect strolling visitors pausing / browsing right outside this stall (zero allocations!)
+      let hasCustomer = playerNear;
+      let custX = playerPosition.x;
+      let custY = playerPosition.y + 1.55;
+      let custZ = playerPosition.z;
+      let custDistSq = distSq;
+      let visitorBrowsing = false;
+      if (!playerNear) {
+        let bestDSq = 30.25; // 5.5m stall counter zone
+        for (let vi = 0; vi < this.visitors.length; vi++) {
+          const vis = this.visitors[vi];
+          const vdx = vis.worldX - sk.position.x;
+          const vdz = vis.worldZ - sk.position.z;
+          const vdSq = vdx * vdx + vdz * vdz;
+          const effectiveDistSq = vis.pauseTimer > 0 && vis.pauseActivity === 'browse' ? vdSq * 0.65 : vdSq;
+          if (effectiveDistSq < bestDSq && vdSq < 30.25) {
+            bestDSq = effectiveDistSq;
+            hasCustomer = true;
+            visitorBrowsing = vis.pauseTimer > 0;
+            custX = vis.worldX;
+            custY = vis.worldY + (vis.isChild ? 1.05 : 1.50);
+            custZ = vis.worldZ;
+            custDistSq = vdSq;
+          }
+        }
+      }
+
+      // Trigger fresh welcoming wave burst when a customer arrives at the stall counter!
+      const prevBlend = sk.customerBlend;
+      sk.customerBlend += ((hasCustomer ? 1 : 0) - sk.customerBlend) * (1 - Math.exp(-5.0 * dt));
+      if (hasCustomer && prevBlend < 0.25 && sk.greetTimer <= 0) {
+        sk.greetTimer = 2.6;
+      }
+      if (sk.greetTimer > 0) {
+        sk.greetTimer = Math.max(0, sk.greetTimer - dt);
+      }
+
       sk.blinkTimer = this.updateBlink(rig.eyelidPivot, dt, sk.blinkTimer);
       this.updateScarfFlutter(rig.scarfTailPivot, elapsed, sk.phase, windStrength, 0);
 
       const breath = this.organicBreath(elapsed, sk.phase);
       const sway = this.organicSway(elapsed, sk.phase);
 
-      // Gentle multi-harmonic breathing & attentive waist lean behind counter (boots planted on root!)
-      rig.pelvisPivot.position.x = sway * 0.011;
-      rig.torsoPivot.position.y = 0.74 + breath * 0.007;
-      rig.torsoPivot.rotation.z = sway * 0.022;
-      const targetTorsoX = playerNear ? 0.05 : breath * 0.014;
-      rig.torsoPivot.rotation.x += (targetTorsoX - rig.torsoPivot.rotation.x) * (1 - Math.exp(-5.0 * dt));
-      rig.torsoPivot.rotation.y = sway * 0.036;
+      // Lively ribcage breath elevation, counter lean-in & counter-tilted shoulder posture (boots planted!)
+      rig.pelvisPivot.position.x = sway * 0.012;
+      rig.pelvisPivot.rotation.z = -sway * 0.014;
+      rig.torsoPivot.position.y = 0.74 + breath * 0.0085;
+      rig.torsoPivot.scale.set(1, 1 + breath * 0.008, 1 + breath * 0.011);
+      rig.torsoPivot.rotation.z = sway * 0.026 + (hasCustomer ? Math.sin(elapsed * 2.1 + sk.phase) * 0.018 : 0);
+      const targetTorsoX = hasCustomer
+        ? 0.095 * sk.customerBlend + breath * 0.012
+        : breath * 0.016;
+      rig.torsoPivot.rotation.x += (targetTorsoX - rig.torsoPivot.rotation.x) * (1 - Math.exp(-5.5 * dt));
 
-      // Human Gaze Hold + Crisp Saccade State Machine
+      // Human Gaze Hold + Crisp Saccade State Machine + friendly welcoming head-tilts!
       let targetHeadYaw = sk.gazeYaw;
       let targetHeadPitch = sk.gazePitch;
+      let targetHeadRoll = sway * 0.028;
       if (sk.role === 'station' && trainSignaling) {
         const relTrain = wrapAnglePi(Math.atan2(locoX - sk.position.x, locoZ - sk.position.z) - sk.baseYaw);
         targetHeadYaw = THREE.MathUtils.clamp(relTrain, -0.78, 0.78);
-        targetHeadPitch = -0.04;
-      } else if (playerNear && distSq > 0.01) {
-        const rel = wrapAnglePi(Math.atan2(dx, dz) - sk.baseYaw);
+        targetHeadPitch = -0.04 + Math.sin(elapsed * 3.4) * 0.03;
+        targetHeadRoll = -0.05;
+      } else if (hasCustomer && custDistSq > 0.01) {
+        const rel = wrapAnglePi(Math.atan2(custX - sk.position.x, custZ - sk.position.z) - sk.baseYaw);
         targetHeadYaw = THREE.MathUtils.clamp(rel, -0.75, 0.75);
-        const dy = playerPosition.y + 1.55 - (sk.position.y + 1.54);
-        targetHeadPitch = THREE.MathUtils.clamp(-Math.atan2(dy, Math.sqrt(distSq)), -0.20, 0.22);
+        const dy = custY - (sk.position.y + 1.54);
+        const friendlyNod = Math.sin(elapsed * 3.8 + sk.phase) * (visitorBrowsing || playerNear ? 0.048 : 0.025);
+        targetHeadPitch = THREE.MathUtils.clamp(-Math.atan2(dy, Math.sqrt(custDistSq)), -0.20, 0.22) + friendlyNod;
+        // Warm friendly head-tilt inviting guests to browse!
+        targetHeadRoll =
+          (i % 2 === 0 ? 1 : -1) * 0.085 * sk.customerBlend + Math.sin(elapsed * 1.6 + sk.phase) * 0.035;
       } else {
         sk.gazeHoldTimer -= dt;
         if (sk.gazeHoldTimer <= 0) {
           sk.gazeHoldTimer = 1.6 + this.rng() * 2.6;
           const pick = this.rng();
-          if (pick < 0.36) {
-            // Inspecting wares / craft on stall counter
+          if (pick < 0.42) {
+            // Inspecting wares / polishing mugs / wrapping parcels on stall counter
             sk.gazeYaw = (this.rng() - 0.5) * 0.44;
-            sk.gazePitch = 0.16 + this.rng() * 0.08;
-          } else if (pick < 0.62) {
+            sk.gazePitch = 0.17 + this.rng() * 0.08;
+          } else if (pick < 0.66) {
             // Admiring the glowing Hero Christmas Tree
             const relTree = wrapAnglePi(Math.atan2(-sk.position.x, -sk.position.z) - sk.baseYaw);
             sk.gazeYaw = THREE.MathUtils.clamp(relTree, -0.64, 0.64);
@@ -5212,27 +6273,62 @@ export class LivingMarketSystem {
         }
         targetHeadYaw = sk.gazeYaw;
         targetHeadPitch = sk.gazePitch;
+        targetHeadRoll = THREE.MathUtils.clamp(sk.gazeYaw * 0.08, -0.06, 0.06) + sway * 0.022;
       }
 
       sk.headYaw += (targetHeadYaw - sk.headYaw) * saccadeAlpha;
       sk.headPitch += (targetHeadPitch - sk.headPitch) * saccadeAlpha;
+      sk.headRoll += (targetHeadRoll - sk.headRoll) * (1 - Math.exp(-6.5 * dt));
       rig.headPivot.rotation.y = sk.headYaw;
-      rig.headPivot.rotation.x = sk.headPitch + breath * 0.014;
+      rig.headPivot.rotation.x = sk.headPitch + breath * 0.015;
+      rig.headPivot.rotation.z = sk.headRoll - rig.torsoPivot.rotation.z * 0.4;
+      rig.torsoPivot.rotation.y = sway * 0.034 + sk.headYaw * 0.18 * sk.customerBlend;
 
-      // Left arm performs warm natural bent-elbow wave with forearm follow-through lag when customer approaches
+      // Left arm: lively welcoming wave when greeting customer OR rich craft micro-motions (mug-polishing / parcel-wrapping)!
+      const wavingCustomer = playerNear || (hasCustomer && sk.greetTimer > 0);
+      const craftBeat = elapsed * 4.6 + sk.phase;
+      const craftLag = craftBeat - 0.44;
       let tArmLX: number;
       let tArmLZ: number;
       let tElbowLX: number;
-      if (playerNear) {
-        const wave = Math.sin(elapsed * 6.8 + sk.phase);
-        const waveLag = Math.sin(elapsed * 6.8 + sk.phase - 0.52);
-        tArmLX = -0.92 + wave * 0.12;
-        tArmLZ = 0.44 + Math.cos(elapsed * 6.8 + sk.phase) * 0.15;
-        tElbowLX = -1.04 + waveLag * 0.24;
+
+      if (wavingCustomer) {
+        // Alternates lively welcoming wave with warm inviting counter gesture so it never loops robotically
+        const waveCycle = (elapsed * 0.45 + sk.phase) % 1.0;
+        const doWave = playerNear && (waveCycle < 0.62 || sk.greetTimer > 0.3);
+        if (doWave) {
+          const wave = Math.sin(elapsed * 7.2 + sk.phase);
+          const waveLag = Math.sin(elapsed * 7.2 + sk.phase - 0.50);
+          tArmLX = -0.94 + wave * 0.13;
+          tArmLZ = 0.46 + Math.cos(elapsed * 7.2 + sk.phase) * 0.16;
+          tElbowLX = -1.04 + waveLag * 0.25;
+        } else {
+          // Warm open-palm welcoming gesture across the market stall wares
+          const offer = Math.sin(elapsed * 2.8 + sk.phase);
+          tArmLX = -0.46 + offer * 0.10;
+          tArmLZ = 0.22 + Math.cos(elapsed * 2.8 + sk.phase) * 0.09;
+          tElbowLX = -0.82 + Math.sin(elapsed * 2.8 + sk.phase - 0.42) * 0.14;
+        }
+      } else if (sk.role === 'gluhwein' || sk.role === 'lanterns') {
+        // Rhythmic circular mug-polishing / lantern-glass buffing micro-motion over counter!
+        const polishGate = Math.pow(Math.max(0, Math.sin(elapsed * 0.62 + sk.phase)), 1.4);
+        tArmLX = -0.34 + Math.sin(craftBeat) * 0.11 * polishGate + breath * 0.04;
+        tArmLZ = -0.06 + Math.cos(craftBeat) * 0.12 * polishGate;
+        tElbowLX = -0.96 + Math.sin(craftLag) * 0.16 * polishGate;
+      } else if (sk.role === 'toys' || sk.role === 'bakery' || sk.role === 'ornaments') {
+        // Cozy parcel-wrapping / ribbon-tying / tissue-folding micro-motions over stall counter!
+        const wrapGate = Math.pow(Math.max(0, Math.sin(elapsed * 0.55 + sk.phase + 0.8)), 1.3);
+        const fold = Math.sin(craftBeat * 0.92);
+        const foldLag = Math.sin(craftBeat * 0.92 - 0.46);
+        tArmLX = -0.38 + fold * 0.12 * wrapGate + breath * 0.035;
+        tArmLZ = -0.10 + Math.cos(craftBeat * 0.92) * 0.14 * wrapGate;
+        tElbowLX = -1.02 + foldLag * 0.18 * wrapGate;
       } else {
-        tArmLX = rig.baseArmLX - 0.08 + breath * 0.055;
-        tArmLZ = rig.baseArmLZ + sway * 0.035;
-        tElbowLX = rig.baseElbowLX - 0.24 + this.organicBreath(elapsed - 0.24, sk.phase) * 0.065;
+        // Station ticket master checking pocket watch / stamping tickets
+        const stampPulse = Math.pow(Math.max(0, Math.sin(elapsed * 2.1 + sk.phase)), 4);
+        tArmLX = -0.26 - stampPulse * 0.12 + breath * 0.04;
+        tArmLZ = 0.04 + sway * 0.03;
+        tElbowLX = -0.78 - stampPulse * 0.18 + breath * 0.05;
       }
       rig.armL.rotation.x += (tArmLX - rig.armL.rotation.x) * armAlpha;
       rig.armL.rotation.z += (tArmLZ - rig.armL.rotation.z) * armAlpha;
@@ -5244,10 +6340,11 @@ export class LivingMarketSystem {
       let tElbowRX = rig.baseElbowRX;
 
       if (sk.role === 'gluhwein') {
-        // Circular wooden/brass cauldron stirring with phase-lagged elbow follow-through
-        tArmRX = rig.baseArmRX + Math.sin(elapsed * 2.55) * 0.14;
-        tArmRZ = rig.baseArmRZ + Math.cos(elapsed * 2.55) * 0.14;
-        tElbowRX = rig.baseElbowRX + Math.cos(elapsed * 2.55 - 0.42) * 0.14;
+        // Circular wooden/brass cauldron stirring with periodic tasting/ladle lift
+        const stirLift = Math.pow(Math.max(0, Math.sin(elapsed * 0.55)), 6) * 0.18;
+        tArmRX = rig.baseArmRX - stirLift + Math.sin(elapsed * 2.55) * 0.15;
+        tArmRZ = rig.baseArmRZ + Math.cos(elapsed * 2.55) * 0.15;
+        tElbowRX = rig.baseElbowRX - stirLift * 0.5 + Math.cos(elapsed * 2.55 - 0.42) * 0.15;
       } else if (sk.role === 'station' && trainSignaling) {
         // Hold railway brass signal lantern high & swing smoothly as Winterbahn enters station!
         const sigWave = Math.sin(elapsed * 4.2);
@@ -5255,20 +6352,30 @@ export class LivingMarketSystem {
         tArmRZ = -0.22 + Math.cos(elapsed * 4.2) * 0.14;
         tElbowRX = -0.94 + Math.sin(elapsed * 4.2 - 0.45) * 0.12;
       } else if (sk.role === 'ornaments' || sk.role === 'toys') {
-        // Proudly presenting & admiring handcrafted bauble / Erzgebirge nutcracker
-        tArmRX = rig.baseArmRX - 0.08 + breath * 0.06;
+        // Proudly presenting & admiring handcrafted bauble / Erzgebirge nutcracker (lifts toward guest!)
+        const showLift = sk.customerBlend * 0.16;
+        tArmRX = rig.baseArmRX - 0.08 - showLift + Math.sin(elapsed * 2.2 + sk.phase) * 0.07;
+        tArmRZ = rig.baseArmRZ + sway * 0.06;
+        tElbowRX = rig.baseElbowRX - 0.08 - showLift * 0.4 + Math.sin(elapsed * 2.2 + sk.phase - 0.35) * 0.09;
+      } else if (sk.role === 'bakery') {
+        // Offering warm golden pretzel platter forward with inviting tilt
+        const offerLift = sk.customerBlend * 0.14;
+        tArmRX = rig.baseArmRX - offerLift + breath * 0.06;
         tArmRZ = rig.baseArmRZ + sway * 0.05;
-        tElbowRX = rig.baseElbowRX - 0.08 + this.organicBreath(elapsed - 0.25, sk.phase) * 0.08;
+        tElbowRX = rig.baseElbowRX - offerLift * 0.35 + this.organicBreath(elapsed - 0.25, sk.phase) * 0.07;
       } else {
-        tArmRX = rig.baseArmRX + breath * 0.06;
-        tArmRZ = rig.baseArmRZ + sway * 0.045;
-        tElbowRX = rig.baseElbowRX + this.organicBreath(elapsed - 0.25, sk.phase) * 0.065;
+        // Raising warm hurricane lantern gently to illuminate stall & customer
+        const glowLift = sk.customerBlend * 0.18;
+        tArmRX = rig.baseArmRX - glowLift + breath * 0.06;
+        tArmRZ = rig.baseArmRZ + sway * 0.05;
+        tElbowRX = rig.baseElbowRX - glowLift * 0.25 + this.organicBreath(elapsed - 0.25, sk.phase) * 0.065;
       }
       rig.armR.rotation.x += (tArmRX - rig.armR.rotation.x) * armAlpha;
       rig.armR.rotation.z += (tArmRZ - rig.armR.rotation.z) * armAlpha;
       rig.elbowR.rotation.x += (tElbowRX - rig.elbowR.rotation.x) * armAlpha;
 
       this.updateHeldLanternSpring(rig, dt, elapsed, sk.phase, windStrength, 0, 0);
+      this.updateCoatHemSpring(rig, dt, elapsed, sk.phase, windStrength, 0, 0, 0, 0);
 
       // Soft frosty breath wisps when customer is within 12m
       if (distSq < 144) {
@@ -5302,14 +6409,36 @@ export class LivingMarketSystem {
     }
 
     const applauding = this.carolerApplauseTimer > 0;
-    const applauseEnv = applauding
-      ? Math.sin((1.0 - this.carolerApplauseTimer / 3.2) * Math.PI)
+    const appT = applauding ? 1.0 - this.carolerApplauseTimer / 3.2 : 0; // 0 -> 1
+    // Act 1 (0..0.56): Joyful deep Victorian bow + proud high pole-lantern lift!
+    const bowEnv = applauding
+      ? Math.sin(THREE.MathUtils.clamp(appT / 0.56, 0, 1) * Math.PI)
       : 0;
+    // Act 2 (0.48..1.0): Exuberant rise, clapping / cheerful encore wave & joyful bounce!
+    const clapEnv = applauding
+      ? Math.sin(THREE.MathUtils.clamp((appT - 0.48) / 0.52, 0, 1) * Math.PI)
+      : 0;
+    const applauseEnv = applauding ? Math.sin(appT * Math.PI) : 0;
 
-    // 3/4 waltz musical phrase (~126 beats/min) with multi-harmonic phrase swell
-    const waltzSway = Math.sin(elapsed * 2.15) * 0.78 + Math.sin(elapsed * 1.075) * 0.22;
-    const waltzLift = Math.abs(Math.sin(elapsed * 2.15)) * 0.013;
-    const armAlpha = 1 - Math.exp(-8.5 * dt);
+    // Synchronized shared 3/4 Christmas carol musical pulse (~103 BPM -> 0.58s/beat, 1.74s/bar, 6.96s 4-bar phrase!)
+    const beatF = elapsed / 0.58;
+    const measureF = beatF / 3.0;
+    const phraseF = beatF / 12.0;
+    const measurePhase = measureF - Math.floor(measureF); // [0..1) across beats 1-2-3
+    const phrasePhase = phraseF - Math.floor(phraseF); // [0..1) across 4-bar phrase
+    const phraseIndex = Math.floor(phraseF);
+
+    // Classic 3/4 choral waltz sway (left on odd bars, right on even bars) + downbeat pulse + lyrical phrase swell
+    const waltzSway = Math.sin(measureF * Math.PI);
+    const beatDownPulse = Math.pow(Math.max(0, Math.cos(measurePhase * Math.PI * 2)), 2); // strong beat 1
+    const beatLilt = Math.sin(measurePhase * Math.PI * 6) * 0.35 + Math.cos(measurePhase * Math.PI * 2) * 0.65;
+    // Collective choir inhale right before the new 4-bar phrase begins!
+    const collectiveInhale =
+      THREE.MathUtils.smoothstep(phrasePhase, 0.86, 0.96) *
+      (1.0 - THREE.MathUtils.smoothstep(phrasePhase, 0.96, 1.0));
+    const phraseArc = Math.sin(THREE.MathUtils.clamp(phrasePhase / 0.86, 0, 1) * Math.PI);
+
+    const armAlpha = 1 - Math.exp(-9.0 * dt);
     const saccadeAlpha = 1 - Math.exp(-8.5 * dt);
 
     const cdx = playerPosition.x - this.carolerCenter.x;
@@ -5318,6 +6447,13 @@ export class LivingMarketSystem {
     const nearCarolers = distCenterSq < 256; // 16m for frosty singing breath wisps
     const playerClose = distCenterSq < 100; // 10m warm audience eye contact
 
+    // Synchronized collective frosty breath release right on the first held note of each musical phrase!
+    let emitPhraseBreath = false;
+    if (!applauding && nearCarolers && phrasePhase >= 0.04 && phrasePhase < 0.25 && phraseIndex !== this.carolerLastPhraseIndex) {
+      this.carolerLastPhraseIndex = phraseIndex;
+      emitPhraseBreath = true;
+    }
+
     for (let i = 0; i < this.carolers.length; i++) {
       const c = this.carolers[i];
       const rig = c.rig;
@@ -5325,16 +6461,23 @@ export class LivingMarketSystem {
       c.blinkTimer = this.updateBlink(rig.eyelidPivot, dt, c.blinkTimer);
       this.updateScarfFlutter(rig.scarfTailPivot, elapsed, c.phase, windStrength, 0);
 
+      // Shared musical pulse with delicate vocal-harmony offset so all 4 feel unified yet organically human
+      const voiceLag = c.voiceIndex * 0.055;
+      const harmonicSway = Math.sin((measureF - voiceLag * 0.2) * Math.PI);
+      const harmonicBob = Math.sin((measurePhase * 2.0 - voiceLag) * Math.PI) * 0.55 + beatDownPulse * 0.45;
       const breath = this.organicBreath(elapsed, c.phase);
 
-      // Center-of-Mass Pelvic Counterbalance on bows (hips pull back -0.055m & dip -0.018m; boots stay planted on root!)
-      rig.pelvisPivot.position.z = -0.055 * applauseEnv;
-      rig.pelvisPivot.position.y = -0.018 * applauseEnv;
-      rig.pelvisPivot.position.x = waltzSway * 0.014 * (1 - applauseEnv);
+      // Center-of-Mass Pelvic Counterbalance on bows (boots stay planted on root!) + graceful waltz weight shift
+      rig.pelvisPivot.position.z = -0.062 * bowEnv;
+      rig.pelvisPivot.position.y = -0.020 * bowEnv + Math.abs(Math.sin(elapsed * 9.5 + c.phase)) * 0.012 * clapEnv;
+      rig.pelvisPivot.position.x = harmonicSway * 0.018 * (1 - applauseEnv);
+      rig.pelvisPivot.rotation.z = -harmonicSway * 0.020 * (1 - applauseEnv);
 
-      // Human Gaze Hold + Crisp Saccade State Machine (songbook -> audience/player -> fellow singer -> Hero Tree)
+      // Human Gaze Hold + Musical Harmony Cue Glances + Expressive Head-Bob & Tilt!
       let targetHeadYaw = c.gazeYaw;
       let targetHeadPitch = c.gazePitch;
+      let targetHeadRoll = harmonicSway * 0.075 * (0.55 + 0.45 * phraseArc);
+
       if (applauding) {
         if (playerClose) {
           const relP = wrapAnglePi(Math.atan2(playerPosition.x - c.position.x, playerPosition.z - c.position.z) - c.baseYaw);
@@ -5342,30 +6485,33 @@ export class LivingMarketSystem {
         } else {
           targetHeadYaw = 0;
         }
-        targetHeadPitch = 0.14 * applauseEnv;
+        targetHeadPitch = 0.16 * bowEnv - 0.08 * clapEnv + Math.sin(elapsed * 9.0 + c.phase) * 0.06 * clapEnv;
+        targetHeadRoll = Math.sin(elapsed * 4.5 + c.phase) * 0.08 * applauseEnv;
+      } else if (collectiveInhale > 0.35) {
+        // Brief collective choir cue glance toward center of semicircle right before phrase downbeat!
+        const inwardDir = i < 2 ? 1 : -1;
+        targetHeadYaw = inwardDir * 0.24 * collectiveInhale;
+        targetHeadPitch = -0.07 * collectiveInhale;
+        targetHeadRoll = inwardDir * 0.04 * collectiveInhale;
       } else {
         c.gazeHoldTimer -= dt;
         if (c.gazeHoldTimer <= 0) {
           c.gazeHoldTimer = 1.6 + this.rng() * 2.4;
           const pick = this.rng();
           if (!c.isLanternHolder && pick < 0.34) {
-            // Glance down at open leather carol hymnal
             c.gazeYaw = (this.rng() - 0.5) * 0.12;
-            c.gazePitch = 0.20;
+            c.gazePitch = 0.18;
           } else if (pick < 0.66 && playerClose) {
-            // Warm singing gaze out toward player
             const relP = wrapAnglePi(Math.atan2(playerPosition.x - c.position.x, playerPosition.z - c.position.z) - c.baseYaw);
             c.gazeYaw = THREE.MathUtils.clamp(relP, -0.62, 0.62);
             c.gazePitch = -0.04;
           } else if (pick < 0.84) {
-            // Musical cue glance toward neighboring singer in the semicircle
             const sideDir = i === 0 ? 1 : i === this.carolers.length - 1 ? -1 : this.rng() < 0.5 ? -1 : 1;
-            c.gazeYaw = sideDir * 0.42;
+            c.gazeYaw = sideDir * 0.40;
             c.gazePitch = -0.02;
           } else {
-            // Lift chin slightly toward glowing Hero Christmas Tree star while holding high note
             c.gazeYaw = (this.rng() - 0.5) * 0.26;
-            c.gazePitch = -0.18;
+            c.gazePitch = -0.17;
           }
         }
         targetHeadYaw = c.gazeYaw;
@@ -5374,8 +6520,12 @@ export class LivingMarketSystem {
 
       c.headYaw += (targetHeadYaw - c.headYaw) * saccadeAlpha;
       c.headPitch += (targetHeadPitch - c.headPitch) * saccadeAlpha;
+      c.headRoll += (targetHeadRoll - c.headRoll) * (1 - Math.exp(-7.0 * dt));
+
+      const musicalHeadBob = applauding ? 0 : harmonicBob * 0.048 - phraseArc * 0.055;
       rig.headPivot.rotation.y = c.headYaw;
-      rig.headPivot.rotation.x = c.headPitch + breath * 0.016;
+      rig.headPivot.rotation.x = c.headPitch + musicalHeadBob + breath * 0.010;
+      rig.headPivot.rotation.z = c.headRoll - rig.torsoPivot.rotation.z * 0.30;
 
       let tArmLX: number;
       let tArmLZ: number;
@@ -5385,50 +6535,87 @@ export class LivingMarketSystem {
       let tElbowRX: number;
 
       if (applauding) {
-        // Warm coordinated waist-hinged Victorian bow & cheerful bent-elbow wave with forearm lag!
-        rig.torsoPivot.rotation.x = 0.32 * applauseEnv;
-        rig.torsoPivot.rotation.z = waltzSway * 0.032;
-        rig.torsoPivot.rotation.y = Math.sin(elapsed * 2.1 + c.phase) * 0.05 * applauseEnv;
-        rig.torsoPivot.position.y = 0.74 + 0.008 * applauseEnv;
-
-        const wave = Math.sin(elapsed * 8.2 + c.phase);
-        const waveLag = Math.sin(elapsed * 8.2 + c.phase - 0.52);
-        tArmLX = -0.92 * applauseEnv + wave * 0.14 * applauseEnv;
-        tArmLZ = 0.44 * applauseEnv + Math.cos(elapsed * 8.2 + c.phase) * 0.16 * applauseEnv;
-        tElbowLX = rig.baseElbowLX * (1 - applauseEnv) + (-1.04 + waveLag * 0.24) * applauseEnv;
-        if (!c.isLanternHolder) {
-          tArmRX = rig.baseArmRX * (1 - applauseEnv * 0.4);
-          tArmRZ = rig.baseArmRZ;
-          tElbowRX = rig.baseElbowRX * (1 - applauseEnv * 0.35);
-        } else {
-          tArmRX = rig.baseArmRX;
-          tArmRZ = rig.baseArmRZ;
-          tElbowRX = rig.baseElbowRX;
-        }
-      } else {
-        rig.torsoPivot.rotation.x = breath * 0.024;
-        rig.torsoPivot.rotation.z = waltzSway * 0.058;
-        rig.torsoPivot.rotation.y = this.organicSway(elapsed, c.phase) * 0.042;
-        rig.torsoPivot.position.y = 0.74 + waltzLift + breath * 0.005;
+        // Exuberant coordinated Victorian bow -> joyful rise with claps / cheering wave & proud pole-lantern lift!
+        const joyBounce = Math.abs(Math.sin(elapsed * 9.5 + c.phase)) * 0.014 * clapEnv;
+        rig.torsoPivot.rotation.x = 0.36 * bowEnv - 0.05 * clapEnv;
+        rig.torsoPivot.rotation.z = waltzSway * 0.028 + Math.sin(elapsed * 4.8 + c.phase) * 0.045 * clapEnv;
+        rig.torsoPivot.rotation.y = Math.sin(elapsed * 3.0 + c.phase) * 0.065 * applauseEnv;
+        rig.torsoPivot.position.y = 0.74 + 0.010 * bowEnv + joyBounce;
+        rig.torsoPivot.scale.set(1, 1 + 0.014 * clapEnv, 1 + 0.016 * clapEnv);
 
         if (c.isLanternHolder) {
-          // Expressive conductor-style 3/4 waltz rhythm with forearm follow-through while holding pole lantern steady
-          tArmLX = -0.28 + waltzSway * 0.14;
-          tArmLZ = 0.18 + Math.cos(elapsed * 2.15) * 0.10;
-          tElbowLX = -0.92 + Math.sin(elapsed * 2.15 - 0.48) * 0.18;
-          tArmRX = rig.baseArmRX + waltzSway * 0.045;
-          tArmRZ = rig.baseArmRZ;
-          tElbowRX = rig.baseElbowRX + Math.sin(elapsed * 2.15 - 0.42) * 0.04;
+          // Proudly lift the tall brass pole lantern high on the bow & keep it raised in celebration!
+          const liftEnv = Math.max(bowEnv, clapEnv * 0.72);
+          tArmRX = rig.baseArmRX - 0.62 * liftEnv;
+          tArmRZ = rig.baseArmRZ - 0.14 * liftEnv;
+          tElbowRX = rig.baseElbowRX + 0.16 * liftEnv;
+          // Free left hand sweeps courteously during bow, then waves exuberantly on the rise!
+          const wave = Math.sin(elapsed * 9.2 + c.phase);
+          const waveLag = Math.sin(elapsed * 9.2 + c.phase - 0.48);
+          tArmLX = -0.35 * bowEnv + (-1.08 + wave * 0.18) * clapEnv;
+          tArmLZ = 0.38 * bowEnv + (0.52 + Math.cos(elapsed * 9.2 + c.phase) * 0.20) * clapEnv;
+          tElbowLX = -0.58 * bowEnv + (-1.02 + waveLag * 0.26) * clapEnv;
         } else {
-          // Songbooks gently rising and breathing in 3/4 harmony with bent elbows
-          const swell = Math.sin(elapsed * 2.15 + c.phase) * 0.7 + breath * 0.3;
-          const swellLag = Math.sin(elapsed * 2.15 + c.phase - 0.40) * 0.7 + breath * 0.3;
-          tArmLX = rig.baseArmLX + swell * 0.06;
-          tArmLZ = rig.baseArmLZ;
-          tElbowLX = rig.baseElbowLX + swellLag * 0.08;
-          tArmRX = rig.baseArmRX + swell * 0.06;
+          // Songbook singers: gracious bow holding hymnal -> joyful rhythmic celebratory applause clap + cheerful wave!
+          const clapPulse = Math.pow(Math.abs(Math.sin(elapsed * 10.5 + c.voiceIndex * 0.35)), 1.6);
+          const wave = Math.sin(elapsed * 8.6 + c.phase);
+          const waveLag = Math.sin(elapsed * 8.6 + c.phase - 0.48);
+          if (i === 1) {
+            // Soprano raises left hand in joyous festive wave while cradling hymnal!
+            tArmLX = rig.baseArmLX * (1 - applauseEnv) + (-0.28 * bowEnv + (-1.02 + wave * 0.16) * clapEnv);
+            tArmLZ = rig.baseArmLZ * (1 - applauseEnv) + (0.28 * bowEnv + (0.48 + Math.cos(elapsed * 8.6 + c.phase) * 0.18) * clapEnv);
+            tElbowLX = rig.baseElbowLX * (1 - applauseEnv) + (-0.75 * bowEnv + (-1.04 + waveLag * 0.24) * clapEnv);
+            tArmRX = rig.baseArmRX + 0.12 * bowEnv - 0.14 * clapEnv;
+            tArmRZ = rig.baseArmRZ;
+            tElbowRX = rig.baseElbowRX + 0.12 * bowEnv - 0.12 * clapEnv;
+          } else {
+            // Tenor & Alto perform joyous rhythmic double-clap pulses on the rise!
+            tArmLX = rig.baseArmLX + 0.10 * bowEnv - 0.24 * clapEnv;
+            tArmLZ = rig.baseArmLZ - (0.14 - clapPulse * 0.24) * clapEnv;
+            tElbowLX = rig.baseElbowLX + 0.10 * bowEnv - (0.18 + clapPulse * 0.16) * clapEnv;
+            tArmRX = rig.baseArmRX + 0.10 * bowEnv - 0.24 * clapEnv;
+            tArmRZ = rig.baseArmRZ + (0.14 - clapPulse * 0.24) * clapEnv;
+            tElbowRX = rig.baseElbowRX + 0.10 * bowEnv - (0.18 + clapPulse * 0.16) * clapEnv;
+          }
+        }
+      } else {
+        // Collective breath-in elevation + lyrical 3/4 musical ribcage sway & shoulder counter-tilt!
+        const inhaleLift = collectiveInhale * 0.015;
+        const waltzLift = beatDownPulse * 0.011 + phraseArc * 0.006;
+        rig.torsoPivot.position.y = 0.74 + waltzLift + inhaleLift + breath * 0.004;
+        rig.torsoPivot.scale.set(
+          1,
+          1 + collectiveInhale * 0.016 + phraseArc * 0.009,
+          1 + collectiveInhale * 0.022 + phraseArc * 0.012,
+        );
+        rig.torsoPivot.rotation.x = -phraseArc * 0.036 - collectiveInhale * 0.028 + beatLilt * 0.018;
+        rig.torsoPivot.rotation.z = harmonicSway * 0.068;
+        rig.torsoPivot.rotation.y = harmonicSway * 0.055 + this.organicSway(elapsed, c.phase) * 0.024;
+
+        if (c.isLanternHolder) {
+          // True 3/4 musical triangle conducting pattern on left arm (Beat 1 down, Beat 2 out, Beat 3 up-rebound!)
+          const beatAng = measurePhase * Math.PI * 2;
+          const condDown = Math.cos(beatAng); // peaks down on beat 1
+          const condOut = Math.sin(beatAng - 0.65); // sweeps outward on beat 2
+          const condRebound = Math.sin(beatAng - 1.15); // graceful forearm follow-through!
+          tArmLX = -0.44 + condDown * 0.18 - collectiveInhale * 0.16 - phraseArc * 0.08;
+          tArmLZ = 0.26 + condOut * 0.18;
+          tElbowLX = -0.94 + condRebound * 0.24 - collectiveInhale * 0.10;
+
+          // Tall brass pole lantern sways softly in 3/4 harmony
+          tArmRX = rig.baseArmRX - phraseArc * 0.06 + harmonicSway * 0.04;
           tArmRZ = rig.baseArmRZ;
-          tElbowRX = rig.baseElbowRX + swellLag * 0.08;
+          tElbowRX = rig.baseElbowRX + Math.sin(beatAng - 0.45) * 0.045;
+        } else {
+          // Songbooks poise on pre-phrase inhale & rise expressively on musical phrasing crescendos!
+          const phrasingLift = phraseArc * 0.13 + collectiveInhale * 0.07;
+          const pulseLag = Math.sin((measurePhase * 2.0 - 0.25 - voiceLag) * Math.PI) * 0.045;
+          tArmLX = rig.baseArmLX - phrasingLift + beatDownPulse * 0.035;
+          tArmLZ = rig.baseArmLZ + harmonicSway * 0.025;
+          tElbowLX = rig.baseElbowLX - phrasingLift * 0.65 + pulseLag;
+          tArmRX = rig.baseArmRX - phrasingLift + beatDownPulse * 0.035;
+          tArmRZ = rig.baseArmRZ + harmonicSway * 0.025;
+          tElbowRX = rig.baseElbowRX - phrasingLift * 0.65 + pulseLag;
         }
       }
 
@@ -5439,13 +6626,14 @@ export class LivingMarketSystem {
       rig.armR.rotation.z += (tArmRZ - rig.armR.rotation.z) * armAlpha;
       rig.elbowR.rotation.x += (tElbowRX - rig.elbowR.rotation.x) * armAlpha;
 
-      this.updateHeldLanternSpring(rig, dt, elapsed, c.phase, windStrength, 0, waltzSway * 0.08);
+      this.updateHeldLanternSpring(rig, dt, elapsed, c.phase, windStrength, 0, harmonicSway * 0.09);
+      this.updateCoatHemSpring(rig, dt, elapsed, c.phase, windStrength, 0, harmonicSway * 0.03, 0, 0);
 
-      // Rhythmic frosty singing breath wisps floating into the pole lantern light!
+      // Collective synchronized breath wisps on phrase downbeats + gentle mid-phrase wisps!
       if (nearCarolers) {
         c.breathTimer -= dt;
-        if (c.breathTimer <= 0) {
-          c.breathTimer = 1.9 + this.rng() * 1.1;
+        if (emitPhraseBreath || c.breathTimer <= 0) {
+          c.breathTimer = 2.4 + this.rng() * 1.2;
           const lookYaw = c.baseYaw + c.headYaw;
           const fx = Math.sin(lookYaw);
           const fz = Math.cos(lookYaw);
@@ -5453,9 +6641,9 @@ export class LivingMarketSystem {
             c.position.x + fx * rig.mouthLocalZ,
             c.position.y + rig.mouthLocalY,
             c.position.z + fz * rig.mouthLocalZ,
-            fx * 0.24,
-            fz * 0.24,
-            0.25,
+            fx * 0.25,
+            fz * 0.25,
+            emitPhraseBreath ? 0.28 : 0.22,
           );
         }
       }
@@ -5493,48 +6681,51 @@ export class LivingMarketSystem {
       const dz = playerPosition.z - p.position.z;
       const distSq = dx * dx + dz * dz;
 
-      // Human Gaze Hold + Crisp Saccade State Machine
+      // Human Gaze Hold + Crisp Saccade State Machine + warm conversational head-tilts!
       let targetHeadYaw = p.gazeYaw;
       let targetHeadPitch = p.gazePitch;
+      let targetHeadRoll = sway * 0.032;
       if (trainExciting) {
-        // Excitedly track the Winterbahn steam locomotive arriving at Platform 1!
         const relLoco = wrapAnglePi(Math.atan2(locoX - p.position.x, locoZ - p.position.z) - rig.root.rotation.y);
         targetHeadYaw = THREE.MathUtils.clamp(relLoco, -0.78, 0.78);
         targetHeadPitch = -0.05;
+        targetHeadRoll = Math.sin(elapsed * 3.2 + p.phase) * 0.06;
       } else if (distSq < 36 && distSq > 0.01) {
         const relPlayer = wrapAnglePi(Math.atan2(dx, dz) - rig.root.rotation.y);
         targetHeadYaw = THREE.MathUtils.clamp(relPlayer, -0.70, 0.70);
         targetHeadPitch = 0;
+        targetHeadRoll = (i === 0 ? 0.055 : -0.055);
       } else {
         p.gazeHoldTimer -= dt;
         if (p.gazeHoldTimer <= 0) {
           p.gazeHoldTimer = 1.8 + this.rng() * 2.4;
           const pick = this.rng();
           if (pick < 0.40) {
-            // Glance down the tracks watching for the Winterbahn steam locomotive
             p.gazeYaw = i === 0 ? -0.32 : 0.32;
             p.gazePitch = -0.02;
           } else if (pick < 0.74) {
-            // Warm conversational glance toward fellow platform passenger
             p.gazeYaw = i === 0 ? 0.36 : -0.36;
             p.gazePitch = 0.02;
           } else {
-            // Admire the glowing Hero Christmas Tree & market stalls
             const relTree = wrapAnglePi(Math.atan2(-p.position.x, -p.position.z) - rig.root.rotation.y);
             p.gazeYaw = THREE.MathUtils.clamp(relTree, -0.68, 0.68);
             p.gazePitch = -0.10;
           }
         }
         targetHeadYaw = p.gazeYaw;
-        targetHeadPitch = p.gazePitch;
+        targetHeadPitch = p.gazePitch + Math.sin(elapsed * 2.4 + p.phase) * 0.028;
+        targetHeadRoll = THREE.MathUtils.clamp(p.gazeYaw * 0.12, -0.07, 0.07);
       }
 
       p.headYaw += (targetHeadYaw - p.headYaw) * saccadeAlpha;
       p.headPitch += (targetHeadPitch - p.headPitch) * saccadeAlpha;
+      p.headRoll += (targetHeadRoll - p.headRoll) * (1 - Math.exp(-6.5 * dt));
       rig.headPivot.rotation.y = p.headYaw;
       rig.headPivot.rotation.x = p.headPitch + breath * 0.014;
+      rig.headPivot.rotation.z = p.headRoll - rig.torsoPivot.rotation.z * 0.35;
 
       rig.pelvisPivot.position.x = sway * 0.012;
+      rig.pelvisPivot.rotation.z = -sway * 0.014;
 
       let tArmLX: number;
       let tArmLZ: number;
@@ -5544,11 +6735,12 @@ export class LivingMarketSystem {
       let tElbowRX: number;
 
       if (trainExciting) {
-        // Eager joyful bent-elbow waving with forearm follow-through lag as Winterbahn arrives!
         const wave = Math.sin(elapsed * 9.0 + p.phase);
         const waveLag = Math.sin(elapsed * 9.0 + p.phase - 0.52);
         rig.torsoPivot.position.y = 0.74 + Math.abs(Math.sin(elapsed * 4.8 + p.phase)) * 0.018;
-        rig.torsoPivot.rotation.z = Math.sin(elapsed * 2.8 + p.phase) * 0.036;
+        rig.torsoPivot.scale.set(1, 1 + 0.010, 1 + 0.012);
+        rig.torsoPivot.rotation.z = Math.sin(elapsed * 2.8 + p.phase) * 0.038;
+        rig.torsoPivot.rotation.y = Math.sin(elapsed * 2.8 + p.phase) * 0.045;
         rig.torsoPivot.rotation.x = 0.03;
         tArmLX = -1.10 + wave * 0.16;
         tArmLZ = 0.52 + Math.cos(elapsed * 9.0 + p.phase) * 0.18;
@@ -5557,10 +6749,11 @@ export class LivingMarketSystem {
         tArmRZ = rig.baseArmRZ;
         tElbowRX = rig.baseElbowRX + breath * 0.045;
       } else {
-        // Warm cozy waiting & chatting (2-handed gift cradling preserved for gift carrier!)
-        rig.torsoPivot.position.y = 0.74 + breath * 0.007;
-        rig.torsoPivot.rotation.z = sway * 0.022;
-        rig.torsoPivot.rotation.x = breath * 0.012;
+        rig.torsoPivot.position.y = 0.74 + breath * 0.008;
+        rig.torsoPivot.scale.set(1, 1 + breath * 0.008, 1 + breath * 0.010);
+        rig.torsoPivot.rotation.z = sway * 0.024;
+        rig.torsoPivot.rotation.y = sway * 0.032;
+        rig.torsoPivot.rotation.x = breath * 0.014;
         if (rig.prop === 'gift') {
           tArmLX = rig.baseArmLX + breath * 0.03;
           tArmLZ = rig.baseArmLZ;
@@ -5586,6 +6779,7 @@ export class LivingMarketSystem {
       rig.elbowR.rotation.x += (tElbowRX - rig.elbowR.rotation.x) * armAlpha;
 
       this.updateHeldLanternSpring(rig, dt, elapsed, p.phase, windStrength, 0, 0);
+      this.updateCoatHemSpring(rig, dt, elapsed, p.phase, windStrength, 0, 0, 0, 0);
 
       // Occasional frosty breath wisps when player is near Winterbahn Station
       if (distSq < 225) {
@@ -5626,11 +6820,12 @@ export class LivingMarketSystem {
     const breath = this.organicBreath(elapsed, 0.7);
     const sway = this.organicSway(elapsed, 1.1);
 
-    // Subtle mechanical chug bob synced with steam locomotive wheel motion
+    // Subtle mechanical chug bob synced with steam locomotive wheel motion + organic ribcage lift
     const chugBob = Math.sin(trainEvent.wheelPhase * 2.0) * Math.min(0.022, speed * 0.006);
     rig.root.position.y = this.engineerBaseY + chugBob;
-    rig.torsoPivot.position.y = 0.74 + breath * 0.005;
-    rig.torsoPivot.rotation.z = sway * 0.028;
+    rig.torsoPivot.position.y = 0.74 + breath * 0.006;
+    rig.torsoPivot.rotation.z = sway * 0.030;
+    rig.torsoPivot.rotation.y = sway * 0.028;
 
     // Check distance from locomotive to player OR arriving/stopped at Winterbahn Station
     this.tmpLocoWorld.copy(trainEvent.locoPosition);
@@ -5646,22 +6841,24 @@ export class LivingMarketSystem {
     // Deliberate Gaze Hold + Saccade for Engineer
     let targetYaw = this.engineerGazeYaw;
     let targetPitch = this.engineerGazePitch;
+    let targetRoll = sway * 0.025;
     if (waving) {
       targetYaw = 0.50;
       targetPitch = 0.04;
+      targetRoll = -0.07;
     } else {
       this.engineerGazeHoldTimer -= dt;
       if (this.engineerGazeHoldTimer <= 0) {
         this.engineerGazeHoldTimer = 1.8 + this.rng() * 2.4;
         const pick = this.rng();
         if (pick < 0.45) {
-          this.engineerGazeYaw = 0.05; // eyes ahead down Winterbahn rails
+          this.engineerGazeYaw = 0.05;
           this.engineerGazePitch = -0.02;
         } else if (pick < 0.75) {
-          this.engineerGazeYaw = -0.24; // checking brass boiler pressure gauges
+          this.engineerGazeYaw = -0.24;
           this.engineerGazePitch = 0.16;
         } else {
-          this.engineerGazeYaw = 0.38; // glancing out cab window across plaza
+          this.engineerGazeYaw = 0.38;
           this.engineerGazePitch = 0.02;
         }
       }
@@ -5670,8 +6867,10 @@ export class LivingMarketSystem {
     }
     this.engineerHeadYaw += (targetYaw - this.engineerHeadYaw) * saccadeAlpha;
     this.engineerHeadPitch += (targetPitch - this.engineerHeadPitch) * saccadeAlpha;
+    this.engineerHeadRoll += (targetRoll - this.engineerHeadRoll) * (1 - Math.exp(-6.5 * dt));
     rig.headPivot.rotation.y = this.engineerHeadYaw;
     rig.headPivot.rotation.x = this.engineerHeadPitch + breath * 0.012;
+    rig.headPivot.rotation.z = this.engineerHeadRoll;
 
     let tArmLX: number;
     let tArmLZ: number;
@@ -5681,13 +6880,11 @@ export class LivingMarketSystem {
     let tElbowRX: number;
 
     if (waving) {
-      // Lean cheerily toward open plaza-side cab window (+X) and wave bent left arm with elbow lag!
       const wave = Math.sin(elapsed * 8.4);
       const waveLag = Math.sin(elapsed * 8.4 - 0.52);
       tArmLX = -1.04 + wave * 0.16;
       tArmLZ = 0.60 + Math.cos(elapsed * 8.4) * 0.18;
       tElbowLX = -1.02 + waveLag * 0.24;
-      // Right hand rests naturally on brass throttle lever with bent elbow
       tArmRX = -0.35 + breath * 0.04;
       tArmRZ = 0.06;
       tElbowRX = -0.82;
@@ -5706,6 +6903,8 @@ export class LivingMarketSystem {
     rig.armR.rotation.x += (tArmRX - rig.armR.rotation.x) * armAlpha;
     rig.armR.rotation.z += (tArmRZ - rig.armR.rotation.z) * armAlpha;
     rig.elbowR.rotation.x += (tElbowRX - rig.elbowR.rotation.x) * armAlpha;
+
+    this.updateCoatHemSpring(rig, dt, elapsed, 0.7, windStrength + Math.min(0.8, speed * 0.18), 0, 0, 0, 0);
   }
 
   private updateStrollingVisitors(
@@ -5726,11 +6925,11 @@ export class LivingMarketSystem {
       const v = this.visitors[i];
       v.accumDt += dt;
 
-      // Distance-throttle far visitors (> 26m from camera update every 2nd frame)
+      // Distance-throttle far visitors (> 26m from camera update every 2nd frame; couples stay synced!)
       const camDx = v.worldX - camX;
       const camDz = v.worldZ - camZ;
       const isFar = camDx * camDx + camDz * camDz > FAR_THROTTLE_DIST_SQ;
-      if (isFar && ((this.frameIndex + v.index) & 1) === 1 && v.partnerIndex < 0) {
+      if (isFar && ((this.frameIndex + v.index) & 1) === 1 && v.coupleMateIndex < 0) {
         continue;
       }
 
@@ -5739,56 +6938,102 @@ export class LivingMarketSystem {
 
       const loop = this.loops[v.loopIndex];
       const partner = v.partnerIndex >= 0 ? this.visitors[v.partnerIndex] : null;
+      const mate = v.coupleMateIndex >= 0 ? this.visitors[v.coupleMateIndex] : null;
 
       let isPaused = false;
       let moveFactor = 1.0;
 
       if (partner) {
-        // Couple partner stays neatly side-by-side with leader
+        // Couple follower glides seamlessly in lockstep deceleration & acceleration beside leader!
         v.s = partner.s;
+        v.speedScale = partner.speedScale;
         isPaused = partner.pauseTimer > 0;
         v.pauseActivity = partner.pauseActivity;
         v.pauseLookX = partner.pauseLookX;
         v.pauseLookZ = partner.pauseLookZ;
-        moveFactor = isPaused ? 0 : 1;
+        v.settleTimer = partner.settleTimer;
+        moveFactor = v.speedScale;
       } else {
         if (v.pauseTimer > 0) {
-          v.pauseTimer -= stepDt;
+          const prevPause = v.pauseTimer;
+          v.pauseTimer = Math.max(0, v.pauseTimer - stepDt);
           isPaused = v.pauseTimer > 0;
-          moveFactor = 0;
+          // Smooth natural stride deceleration coast into stall / tree viewpoint (never snaps!)
+          const prevScale = v.speedScale;
+          v.speedScale += (0 - v.speedScale) * (1 - Math.exp(-4.8 * stepDt));
+          if (v.speedScale < 0.015) v.speedScale = 0;
+          if (prevScale >= 0.22 && v.speedScale < 0.22) {
+            v.settleTimer = 0.55; // subtle momentum settle-bob as boots come to rest
+          }
+          if (prevPause > 0 && v.pauseTimer <= 0) {
+            v.settleTimer = 0;
+          }
+          moveFactor = v.speedScale;
         } else {
           if (v.pauseCooldown > 0) {
             v.pauseCooldown -= stepDt;
           }
+          // Smooth anticipation & acceleration ramp when resuming walk
+          v.speedScale += (1 - v.speedScale) * (1 - Math.exp(-3.6 * stepDt));
+          moveFactor = v.speedScale;
+        }
 
-          const ds = (v.walkSpeed * stepDt) / loop.length;
-          const prevS = v.s;
-          let nextS = prevS + ds * v.direction;
+        if (v.settleTimer > 0) {
+          v.settleTimer = Math.max(0, v.settleTimer - stepDt);
+        }
+
+        if (v.speedScale > 0.001) {
+          const ds = (v.walkSpeed * v.speedScale * stepDt) / loop.length;
+          let nextS = v.s + ds * v.direction;
           if (nextS >= 1) nextS -= 1;
           else if (nextS < 0) nextS += 1;
           v.s = nextS;
 
           // Organic POI pause check (stalls, fire baskets, Hero Tree)
-          if (v.pauseCooldown <= 0 && loop.pois.length > 0) {
+          if (!isPaused && v.pauseCooldown <= 0 && loop.pois.length > 0) {
             for (let pi = 0; pi < loop.pois.length; pi++) {
               const poi = loop.pois[pi];
               let delta = Math.abs(nextS - poi.s);
               if (delta > 0.5) delta = 1 - delta;
-              if (delta < ds * 1.45) {
+              if (delta < Math.max(ds * 1.55, 0.004)) {
                 if (this.rng() < 0.62) {
-                  v.pauseTimer = 3.0 + this.rng() * 3.5; // 3.0–6.5s organic pause
+                  v.pauseTimer = 3.2 + this.rng() * 3.6; // 3.2–6.8s organic pause
                   v.pauseCooldown = 8.5 + this.rng() * 6.0;
                   v.pauseActivity = poi.activity;
                   v.pauseLookX = poi.lookX;
                   v.pauseLookZ = poi.lookZ;
                   isPaused = true;
-                  moveFactor = 0;
                 } else {
                   v.pauseCooldown = 2.6;
                 }
                 break;
               }
             }
+          }
+        }
+      }
+
+      // Synchronized living couple conversation micro-story scheduler (leader drives both!)
+      if (mate && !partner) {
+        if (v.chatTimer > 0) {
+          v.chatTimer = Math.max(0, v.chatTimer - stepDt);
+          // Swap speaker & listener cleanly mid-conversation for natural back-and-forth banter!
+          const swapPhase = v.chatTimer < 1.85;
+          v.chatSpeaking = !swapPhase;
+          mate.chatTimer = v.chatTimer;
+          mate.chatSpeaking = swapPhase;
+        } else {
+          mate.chatTimer = 0;
+          mate.chatSpeaking = false;
+          v.chatCooldown -= stepDt;
+          if (v.chatCooldown <= 0) {
+            const dur = 3.2 + this.rng() * 1.5;
+            v.chatTimer = dur;
+            v.chatCooldown = 5.2 + this.rng() * 4.5;
+            const leaderFirst = this.rng() < 0.5;
+            v.chatSpeaking = leaderFirst;
+            mate.chatTimer = dur;
+            mate.chatSpeaking = !leaderFirst;
           }
         }
       }
@@ -5866,9 +7111,9 @@ export class LivingMarketSystem {
       v.worldY = wy;
       v.worldZ = wz;
 
-      // Align body yaw smoothly with actual travel vector while strolling, or POI while paused
+      // Align body yaw smoothly with actual travel vector while strolling, or POI as speed coasts down
       let desiredYaw: number;
-      if (isPaused) {
+      if (isPaused && v.speedScale < 0.45) {
         desiredYaw = Math.atan2(v.pauseLookX - wx, v.pauseLookZ - wz);
       } else if (rawDist > 0.0025) {
         const invD = 1 / rawDist;
@@ -5880,11 +7125,25 @@ export class LivingMarketSystem {
       }
       v.currentYaw = lerpAngle(v.currentYaw, desiredYaw, 1 - Math.exp(-5.8 * stepDt));
 
+      // Measure angular yaw velocity & smooth lean-into-turns banking!
+      if (stepDt > 1e-4) {
+        const rawYawVel = THREE.MathUtils.clamp(wrapAnglePi(v.currentYaw - v.prevYaw) / stepDt, -3.0, 3.0);
+        v.yawVel += (rawYawVel - v.yawVel) * (1 - Math.exp(-7.0 * stepDt));
+      }
+      v.prevYaw = v.currentYaw;
+
       const rig = v.rig;
       rig.root.position.set(wx, wy, wz);
       rig.root.rotation.y = v.currentYaw;
 
-      // Measure horizontal acceleration in character frame for real lantern pendulum inertia
+      // Measure horizontal velocity & acceleration for lantern pendulum AND coat-tail hem sway!
+      const actualSpeed = stepDt > 1e-4 ? dDist / stepDt : 0;
+      if (stepDt > 1e-4) {
+        const rawFwdAccel = THREE.MathUtils.clamp((actualSpeed - v.prevSpeed) / stepDt, -4.5, 4.5);
+        v.forwardAccel += (rawFwdAccel - v.forwardAccel) * (1 - Math.exp(-8.5 * stepDt));
+      }
+      v.prevSpeed = actualSpeed;
+
       let lanternSurgeFwd = 0;
       let lanternSurgeLat = 0;
       if (rig.propPivot && stepDt > 1e-4) {
@@ -5904,7 +7163,7 @@ export class LivingMarketSystem {
         rig.prevHandZ = velZ;
       }
 
-      // Natural blinking & multi-harmonic breathing
+      // Natural blinking & multi-harmonic ribcage breathing
       v.blinkTimer = this.updateBlink(rig.eyelidPivot, stepDt, v.blinkTimer);
       const breath = this.organicBreath(elapsed, v.phase);
       const sway = this.organicSway(elapsed, v.phase);
@@ -5918,16 +7177,23 @@ export class LivingMarketSystem {
         if (v.stridePhase > Math.PI * 200) {
           v.stridePhase -= Math.PI * 200;
         }
+      } else if (isPaused && v.speedScale < 0.08) {
+        // Gently bring swinging leg cleanly back to neutral stance when settled at a stall!
+        const nearestNeutral = Math.round(v.stridePhase / Math.PI) * Math.PI;
+        v.stridePhase += (nearestNeutral - v.stridePhase) * (1 - Math.exp(-5.0 * stepDt));
       }
 
-      // Smooth continuous walkBlend tied to actual ground motion (eliminates start/stop popping!)
-      const actualSpeed = stepDt > 1e-4 ? dDist / stepDt : 0;
+      // Smooth continuous walkBlend tied to actual ground motion & anticipation deceleration
       const targetWalk =
-        !isPaused && moveFactor > 0.01
-          ? THREE.MathUtils.clamp(actualSpeed / Math.max(0.30, v.walkSpeed * 0.52), 0, 1)
+        moveFactor > 0.02
+          ? THREE.MathUtils.clamp(actualSpeed / Math.max(0.30, v.walkSpeed * 0.58), 0, 1)
           : 0.0;
-      v.walkBlend += (targetWalk - v.walkBlend) * (1 - Math.exp(-7.5 * stepDt));
+      v.walkBlend += (targetWalk - v.walkBlend) * (1 - Math.exp(-7.2 * stepDt));
       const wb = v.walkBlend;
+
+      // Smooth lean-into-turns bank angle proportional to angular yaw velocity
+      const targetBank = THREE.MathUtils.clamp(v.yawVel * (v.isChild ? 0.085 : 0.068) * wb, -0.13, 0.13);
+      v.turnBank += (targetBank - v.turnBank) * (1 - Math.exp(-6.5 * stepDt));
 
       this.updateScarfFlutter(rig.scarfTailPivot, elapsed, v.phase, windStrength, wb);
 
@@ -5939,7 +7205,6 @@ export class LivingMarketSystem {
           v.sipTimer = Math.max(0, v.sipTimer - stepDt);
           const sipP = 1.0 - v.sipTimer / 2.2;
           sipWeight = Math.sin(sipP * Math.PI);
-          // Exhale a satisfied warm frosty puff right as the sip finishes!
           if (prevSip > 0.45 && v.sipTimer <= 0.45 && playerDistSq < 196) {
             const lookYaw = v.currentYaw + v.headYaw;
             const fx = Math.sin(lookYaw);
@@ -5962,28 +7227,42 @@ export class LivingMarketSystem {
         }
       }
 
-      // Human Gaze Hold + Crisp Saccade State Machine (zero windshield-wiper head shaking!)
+      // Human Gaze Hold + Crisp Saccade State Machine + Cozy Couple Conversational Head-Turns & Nods!
       const locoDx = locoX - wx;
       const locoDz = locoZ - wz;
       const nearTrain = locoDx * locoDx + locoDz * locoDz < 132.25; // 11.5m
       const nearPlayer = playerDistSq < 20.25; // 4.5m polite friendly glance
-      const isInCouple = partner !== null || v.lateralOffset > 0.1;
+      const isInCouple = mate !== null;
+      const coupleChatting = isInCouple && v.chatTimer > 0 && !nearTrain && !nearPlayer;
 
       let targetHeadYaw = v.gazeYaw;
       let targetHeadPitch = v.gazePitch;
+      let targetHeadRoll = -v.turnBank * 0.35; // gently look & tilt into promenade turns!
 
       if (nearTrain) {
         const relTrain = wrapAnglePi(Math.atan2(locoDx, locoDz) - v.currentYaw);
         targetHeadYaw = THREE.MathUtils.clamp(relTrain, -0.82, 0.82);
         targetHeadPitch = -0.08;
+        targetHeadRoll = THREE.MathUtils.clamp(relTrain * 0.10, -0.07, 0.07);
       } else if (nearPlayer) {
         const relPlayer = wrapAnglePi(Math.atan2(playerX - wx, playerZ - wz) - v.currentYaw);
         targetHeadYaw = THREE.MathUtils.clamp(relPlayer, -0.72, 0.72);
         targetHeadPitch = v.isChild ? -0.18 : 0.0;
+        targetHeadRoll = THREE.MathUtils.clamp(relPlayer * 0.09, -0.06, 0.06);
+      } else if (coupleChatting && mate) {
+        // Strolling couple turns warmly toward each other with fond head-tilts & conversational nods!
+        const relMate = wrapAnglePi(Math.atan2(mate.worldX - wx, mate.worldZ - wz) - v.currentYaw);
+        const chatEnv = Math.min(1, v.chatTimer / 0.45);
+        targetHeadYaw = THREE.MathUtils.clamp(relMate, -0.68, 0.68) * chatEnv;
+        const nodFreq = v.chatSpeaking ? 5.2 : 3.6;
+        const nodAmp = v.chatSpeaking ? 0.068 : 0.052;
+        const nodPhase = v.chatSpeaking ? v.phase : v.phase + 1.1;
+        targetHeadPitch = (rig.isLady ? -0.04 : 0.03) + Math.sin(elapsed * nodFreq + nodPhase) * nodAmp * chatEnv;
+        targetHeadRoll = (relMate >= 0 ? -0.085 : 0.085) * chatEnv;
       } else {
         v.gazeHoldTimer -= stepDt;
         if (v.gazeHoldTimer <= 0) {
-          v.gazeHoldTimer = 1.6 + this.rng() * 2.6; // steady 1.6–4.2s glance hold
+          v.gazeHoldTimer = 1.6 + this.rng() * 2.6;
           const pick = this.rng();
           if (isPaused) {
             if (v.pauseActivity === 'admire-tree') {
@@ -5992,7 +7271,7 @@ export class LivingMarketSystem {
                 v.gazePitch = -0.04;
               } else {
                 v.gazeYaw = (this.rng() - 0.5) * 0.36;
-                v.gazePitch = -0.32 - this.rng() * 0.12; // admiring 14m Hero Christmas Tree star!
+                v.gazePitch = -0.32 - this.rng() * 0.12;
               }
             } else if (v.pauseActivity === 'warm-hands') {
               if (isInCouple && pick < 0.32) {
@@ -6000,14 +7279,13 @@ export class LivingMarketSystem {
                 v.gazePitch = 0.02;
               } else if (pick < 0.74) {
                 v.gazeYaw = (this.rng() - 0.5) * 0.24;
-                v.gazePitch = 0.16 + this.rng() * 0.08; // gazing down at crackling fire basket
+                v.gazePitch = 0.16 + this.rng() * 0.08;
               } else {
                 const relTree = wrapAnglePi(Math.atan2(-wx, -wz) - v.currentYaw);
                 v.gazeYaw = THREE.MathUtils.clamp(relTree, -0.66, 0.66);
                 v.gazePitch = -0.14;
               }
             } else {
-              // Browsing market stall counter
               if (isInCouple && pick < 0.32) {
                 v.gazeYaw = v.lateralOffset > 0 ? -0.50 : 0.50;
                 v.gazePitch = 0.02;
@@ -6017,7 +7295,6 @@ export class LivingMarketSystem {
               }
             }
           } else {
-            // Strolling along promenade: deliberate glances at path ahead, Hero Tree star, partner, or stalls
             if (pick < 0.38) {
               v.gazeYaw = (this.rng() - 0.5) * 0.14;
               v.gazePitch = v.isChild ? -0.06 : 0.01;
@@ -6035,14 +7312,16 @@ export class LivingMarketSystem {
           }
         }
         targetHeadYaw = v.gazeYaw;
-        targetHeadPitch = v.gazePitch;
+        targetHeadPitch = v.gazePitch + (isPaused && v.pauseActivity === 'browse' ? Math.sin(elapsed * 2.8 + v.phase) * 0.036 : 0);
+        targetHeadRoll =
+          -v.turnBank * 0.35 +
+          (isPaused ? THREE.MathUtils.clamp(v.gazeYaw * 0.12, -0.08, 0.08) + sway * 0.03 : sway * 0.015);
       }
 
       const saccadeAlpha = 1 - Math.exp(-8.5 * stepDt);
       v.headYaw += (targetHeadYaw - v.headYaw) * saccadeAlpha;
       v.headPitch += (targetHeadPitch - sipWeight * 0.14 - v.headPitch) * saccadeAlpha;
-      rig.headPivot.rotation.y = v.headYaw;
-      rig.headPivot.rotation.x = v.headPitch + breath * 0.014;
+      v.headRoll += (targetHeadRoll - v.headRoll) * (1 - Math.exp(-6.8 * stepDt));
 
       // Grounded 3-segment biomechanical leg gait (Hip -> Knee -> Ankle Boot)
       const swing = Math.sin(v.stridePhase);
@@ -6080,21 +7359,41 @@ export class LivingMarketSystem {
         rig.ankleR.rotation.x = THREE.MathUtils.clamp(rawBootR * wb - (legRX + kneeRX), -0.45 * wb, 0.42 * wb);
       }
 
-      // Grounded vertical pelvis kinematics: drops at double-support so planted boots remain glued to cobbles!
+      // Grounded vertical pelvis kinematics + subtle deceleration settle-bob + turn banking lean!
       const hipDrop = -0.77 * (1 - Math.cos(Math.abs(swing) * legAmp)) * 0.85 * wb;
       const midStanceSpring =
-        Math.pow(Math.max(0, Math.cos(v.stridePhase * 2)), 2) * (v.isChild ? 0.014 : 0.009) * wb;
-      rig.pelvisPivot.position.y = hipDrop + midStanceSpring;
-      // Lateral weight shift directly over stance foot + pelvic hip yaw twist + subtle pelvic obliquity
-      rig.pelvisPivot.position.x = -cosPhase * (v.isChild ? 0.020 : 0.015) * wb + sway * 0.008 * (1 - wb);
-      rig.pelvisPivot.rotation.y = -swing * (v.isChild ? 0.11 : 0.075) * wb;
-      rig.pelvisPivot.rotation.z = -cosPhase * (v.isChild ? 0.030 : 0.022) * wb;
+        Math.pow(Math.max(0, Math.cos(v.stridePhase * 2)), 2) * (v.isChild ? 0.015 : 0.010) * wb;
+      const settleDip = v.settleTimer > 0 ? -Math.sin((v.settleTimer / 0.55) * Math.PI) * 0.014 : 0;
+      const childTreeHop =
+        v.isChild && wb < 0.25 && v.pauseActivity === 'admire-tree'
+          ? Math.pow(Math.max(0, Math.sin(elapsed * 4.4 + v.phase)), 4) * 0.032
+          : 0;
+      rig.pelvisPivot.position.y = hipDrop + midStanceSpring + settleDip + childTreeHop;
+      rig.pelvisPivot.position.x =
+        -cosPhase * (v.isChild ? 0.022 : 0.016) * wb + sway * 0.010 * (1 - wb);
+      rig.pelvisPivot.rotation.y = -swing * (v.isChild ? 0.115 : 0.082) * wb;
+      // Pelvic hip-drop obliquity + smooth lean-into-turns bank (-turnBank leans top toward +X on left turn!)
+      rig.pelvisPivot.rotation.z =
+        -cosPhase * (v.isChild ? 0.034 : 0.026) * wb - v.turnBank * 0.65 - sway * 0.012 * (1 - wb);
 
-      // Opposing torso counter-rotation twist & organic multi-harmonic breathing
-      rig.torsoPivot.position.y = 0.74 + breath * 0.006 * (1 - wb);
-      rig.torsoPivot.rotation.y = swing * (v.isChild ? 0.14 : 0.105) * wb + sway * 0.022 * (1 - wb);
+      // Full-body organic spine counter-twist + synchronized opposite shoulder-line counter-tilt + lively ribcage breath!
+      const spineTwistPhase = Math.sin(v.stridePhase - 0.14);
+      const shoulderTiltPhase = Math.cos(v.stridePhase - 0.18);
+      const ribBreathLift = breath * (0.0085 - 0.0035 * wb);
+      rig.torsoPivot.position.y = 0.74 + ribBreathLift + midStanceSpring * 0.35;
+      rig.torsoPivot.scale.set(1, 1 + breath * 0.0075 * (1 - wb * 0.45), 1 + breath * 0.010 * (1 - wb * 0.45));
+      const chatSpineYaw = coupleChatting ? THREE.MathUtils.clamp(v.headYaw * 0.16, -0.10, 0.10) : 0;
+      rig.torsoPivot.rotation.y =
+        spineTwistPhase * (v.isChild ? 0.16 : 0.122) * wb + sway * 0.026 * (1 - wb) + chatSpineYaw;
       rig.torsoPivot.rotation.z =
-        cosPhase * (v.isChild ? 0.040 : 0.028) * wb + sway * 0.016 * (1 - wb);
+        shoulderTiltPhase * (v.isChild ? 0.048 : 0.036) * wb -
+        v.turnBank * 0.45 +
+        sway * 0.020 * (1 - wb);
+
+      // Apply head orientation with gentle stabilization counter-roll against torso tilt!
+      rig.headPivot.rotation.y = v.headYaw - rig.torsoPivot.rotation.y * 0.18 * wb;
+      rig.headPivot.rotation.x = v.headPitch + breath * 0.015;
+      rig.headPivot.rotation.z = v.headRoll - rig.torsoPivot.rotation.z * 0.32;
 
       // Upper-body posture & 2-segment bent-elbow arm gestures with phase-lagged forearm follow-through!
       const poseAlpha = 1 - Math.exp(-8.5 * stepDt);
@@ -6102,7 +7401,14 @@ export class LivingMarketSystem {
       const armSwingAmp = v.isChild ? 0.50 : 0.40;
       const elbowLagAmp = v.isChild ? 0.50 : 0.42;
 
-      let tTorsoX = (v.isChild ? 0.055 : 0.028) * wb + breath * 0.010 * (1 - wb);
+      // Subtle forward anticipation lean when accelerating into a walk + gentle momentum settle pitch
+      const startAnticipation = !isPaused && v.speedScale < 0.75 ? (1 - v.speedScale) * 0.055 : 0;
+      const accelLean = THREE.MathUtils.clamp(v.forwardAccel * 0.016, -0.045, 0.055);
+      let tTorsoX =
+        (v.isChild ? 0.058 : 0.032) * wb +
+        startAnticipation +
+        accelLean +
+        breath * 0.012 * (1 - wb);
       let tArmLX: number;
       let tArmLZ: number;
       let tElbowLX: number;
@@ -6111,14 +7417,13 @@ export class LivingMarketSystem {
       let tElbowRX: number;
 
       if (rig.prop === 'gift') {
-        // 2-handed natural gift cradling: both gloved hands stay snugly supporting the wrapped parcel!
         const cradleBob = Math.sin(v.stridePhase * 2) * 0.032 * wb + breath * 0.022 * (1 - wb);
         if (wb <= 0.35 && v.pauseActivity === 'admire-tree') {
-          tTorsoX = -0.05;
+          tTorsoX = -0.055;
         } else if (wb <= 0.35 && v.pauseActivity === 'browse') {
-          tTorsoX = 0.05;
+          tTorsoX = 0.065;
         } else if (wb <= 0.35 && v.pauseActivity === 'warm-hands') {
-          tTorsoX = 0.08;
+          tTorsoX = 0.09;
         }
         tArmLX = rig.baseArmLX + cradleBob;
         tArmLZ = rig.baseArmLZ;
@@ -6127,13 +7432,20 @@ export class LivingMarketSystem {
         tArmRZ = rig.baseArmRZ;
         tElbowRX = rig.baseElbowRX - cradleBob * 0.85;
       } else if (wb > 0.35) {
-        // Strolling arms with true double-pendulum forearm follow-through lag (armLag)
+        // Strolling arms with true double-pendulum forearm follow-through + subtle couple conversational gesturing!
         if (v.isChild && nearTrain) {
           const wave = Math.sin(elapsed * 10.6 + v.phase);
           const waveLag = Math.sin(elapsed * 10.6 + v.phase - 0.52);
           tArmLX = -1.16 + wave * 0.18;
           tArmLZ = 0.48 + Math.cos(elapsed * 10.6 + v.phase) * 0.20;
           tElbowLX = -1.04 + waveLag * 0.26;
+        } else if (coupleChatting && v.chatSpeaking) {
+          // Warm conversational left-hand gesture while strolling side-by-side!
+          const gWave = Math.sin(elapsed * 4.2 + v.phase);
+          const gLag = Math.sin(elapsed * 4.2 + v.phase - 0.42);
+          tArmLX = -0.34 + gWave * 0.12 + swing * 0.14 * wb;
+          tArmLZ = 0.14 + Math.cos(elapsed * 4.2 + v.phase) * 0.10;
+          tElbowLX = -0.84 + gLag * 0.18;
         } else {
           tArmLX = rig.baseArmLX + swing * armSwingAmp * wb;
           tArmLZ = rig.baseArmLZ - Math.max(0, -swing) * 0.05 * wb;
@@ -6164,11 +7476,11 @@ export class LivingMarketSystem {
           tElbowRX = rig.baseElbowRX - armLag * 0.055 * wb - sipWeight * 0.46;
         }
       } else {
-        // Paused expressive vignettes (fire-basket hand warming, admiring 14m Hero Tree, browsing stalls!)
+        // Paused expressive vignettes (fire-basket hand warming, admiring 14m Hero Tree, browsing stalls & couple banter!)
         if (v.pauseActivity === 'warm-hands') {
           const rub = Math.sin(elapsed * 6.4 + v.phase);
           const rubLag = Math.sin(elapsed * 6.4 + v.phase - 0.42);
-          tTorsoX = 0.14; // natural waist lean toward crackling wrought-iron fire basket
+          tTorsoX = 0.15;
           tArmLX = -0.56 + rub * 0.08;
           tArmLZ = -0.18 + rub * 0.06;
           tElbowLX = -0.84 - rubLag * 0.12;
@@ -6182,19 +7494,23 @@ export class LivingMarketSystem {
             tElbowRX = rig.baseElbowRX;
           }
         } else if (v.pauseActivity === 'admire-tree') {
-          tTorsoX = -0.05;
-          tArmLX = -0.16 + breath * 0.045;
-          tArmLZ = 0.12;
-          tElbowLX = -0.42 + this.organicBreath(elapsed - 0.24, v.phase) * 0.055;
+          tTorsoX = -0.06;
+          // Excited children & conversational partners point gently upward toward the glowing star!
+          const pointUp = v.isChild || (coupleChatting && v.chatSpeaking) ? 1.0 : 0.0;
+          tArmLX = -0.18 - pointUp * 0.56 + breath * 0.05;
+          tArmLZ = 0.12 + pointUp * 0.10;
+          tElbowLX = -0.44 - pointUp * 0.24 + this.organicBreath(elapsed - 0.24, v.phase) * 0.06;
           tArmRX = rig.baseArmRX + breath * 0.035 - sipWeight * 0.42;
           tArmRZ = rig.baseArmRZ + sipWeight * 0.16;
           tElbowRX = rig.baseElbowRX - sipWeight * 0.46;
         } else {
-          // Browsing market stall counter with lively appreciative bent-elbow gesture
-          tTorsoX = 0.05;
-          tArmLX = -0.34 + breath * 0.095;
-          tArmLZ = 0.12 + sway * 0.065;
-          tElbowLX = -0.78 + this.organicBreath(elapsed - 0.26, v.phase) * 0.13;
+          // Browsing market stall counter with curious lean & lively conversational/appreciative gesture
+          const gesture = Math.sin(elapsed * 3.1 + v.phase);
+          const gestureLag = Math.sin(elapsed * 3.1 + v.phase - 0.44);
+          tTorsoX = 0.075 + breath * 0.012;
+          tArmLX = -0.40 + gesture * 0.11;
+          tArmLZ = 0.12 + Math.cos(elapsed * 3.1 + v.phase) * 0.09;
+          tElbowLX = -0.84 + gestureLag * 0.16;
           tArmRX = rig.baseArmRX + breath * 0.045 - sipWeight * 0.42;
           tArmRZ = rig.baseArmRZ + sipWeight * 0.16;
           tElbowRX = rig.baseElbowRX - sipWeight * 0.46;
@@ -6209,7 +7525,7 @@ export class LivingMarketSystem {
       rig.armR.rotation.z += (tArmRZ - rig.armR.rotation.z) * poseAlpha;
       rig.elbowR.rotation.x += (tElbowRX - rig.elbowR.rotation.x) * poseAlpha;
 
-      // Real damped spring-pendulum physics for held brass hurricane lanterns!
+      // Secondary spring physics: held brass hurricane lanterns AND flared coat-tail / skirt hems!
       this.updateHeldLanternSpring(
         rig,
         stepDt,
@@ -6218,6 +7534,17 @@ export class LivingMarketSystem {
         windStrength,
         lanternSurgeFwd + cosPhase * 0.24 * wb,
         lanternSurgeLat + swing * 0.14 * wb,
+      );
+      this.updateCoatHemSpring(
+        rig,
+        stepDt,
+        elapsed,
+        v.phase,
+        windStrength,
+        v.forwardAccel,
+        v.turnBank,
+        swing,
+        wb,
       );
 
       // Soft -4°C breath wisps from nearby visitors within 14m of player

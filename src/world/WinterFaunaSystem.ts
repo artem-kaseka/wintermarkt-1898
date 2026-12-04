@@ -118,6 +118,681 @@ const _bVec = new THREE.Vector3();
 const _bCol = new THREE.Color();
 const _bColA = new THREE.Color();
 const _bColB = new THREE.Color();
+const _bColC = new THREE.Color();
+const _bColTmp = new THREE.Color();
+
+function smoothstep01(edge0: number, edge1: number, x: number): number {
+  const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Evaluates a C1 monotone cubic Hermite curve (Fritsch-Carlson clamped slopes)
+ * through `vals[0..n-1]` at normalized `t in [0, 1]` — smooth with ZERO overshoot/bulging.
+ */
+function sampleMonotoneCubic(vals: readonly number[], t: number): number {
+  const n = vals.length;
+  if (n === 0) return 0;
+  if (n === 1) return vals[0];
+  const clamped = t <= 0 ? 0 : t >= 1 ? 1 : t;
+  const scaled = clamped * (n - 1);
+  const i = Math.min(n - 2, Math.floor(scaled));
+  const f = scaled - i;
+
+  const slopeAt = (idx: number): number => {
+    if (idx <= 0) return vals[1] - vals[0];
+    if (idx >= n - 1) return vals[n - 1] - vals[n - 2];
+    const d0 = vals[idx] - vals[idx - 1];
+    const d1 = vals[idx + 1] - vals[idx];
+    if (d0 * d1 <= 0) return 0;
+    return (2 * d0 * d1) / (d0 + d1);
+  };
+
+  const m0 = slopeAt(i);
+  const m1 = slopeAt(i + 1);
+  const f2 = f * f;
+  const f3 = f2 * f;
+  return (
+    (2 * f3 - 3 * f2 + 1) * vals[i] +
+    (f3 - 2 * f2 + f) * m0 +
+    (-2 * f3 + 3 * f2) * vals[i + 1] +
+    (f3 - f2) * m1
+  );
+}
+
+interface AnatomicalLoftStation {
+  y: number;
+  z: number;
+  rx: number;
+  ryTop: number;
+  ryBot: number;
+  x?: number;
+  colTop: number;
+  colSide: number;
+  colBot: number;
+  crest?: number;
+  keel?: number;
+  flankFull?: number;
+  dapple?: number;
+}
+
+/**
+ * Builds a seamless continuous organic mesh by smoothly lofting anatomical cross-sections
+ * along a YZ-plane centerline curve. Uses monotone cubic Hermite interpolation (ZERO ring seams,
+ * ZERO marshmallow bulges), guaranteed outward CCW normals (Right x U = +Tangent), welded wrap
+ * seam normals, arc-length fur UVs, and smooth dorsal/flank/ventral vertex color shading.
+ */
+function buildAnatomicalLoft(
+  stations: readonly AnatomicalLoftStation[],
+  subdivisions: number,
+  radialSegments: number,
+  closeStart = true,
+  closeEnd = true,
+  uvScaleU = 1.0,
+  uvScaleV = 1.6,
+  dappleSeed = 1.0,
+): THREE.BufferGeometry {
+  const n = stations.length;
+  const xs = new Array<number>(n);
+  const ys = new Array<number>(n);
+  const zs = new Array<number>(n);
+  const rxs = new Array<number>(n);
+  const ryTs = new Array<number>(n);
+  const ryBs = new Array<number>(n);
+  const crests = new Array<number>(n);
+  const keels = new Array<number>(n);
+  const flanks = new Array<number>(n);
+  const dapples = new Array<number>(n);
+  const topR = new Array<number>(n);
+  const topG = new Array<number>(n);
+  const topB = new Array<number>(n);
+  const sideR = new Array<number>(n);
+  const sideG = new Array<number>(n);
+  const sideB = new Array<number>(n);
+  const botR = new Array<number>(n);
+  const botG = new Array<number>(n);
+  const botB = new Array<number>(n);
+
+  for (let i = 0; i < n; i++) {
+    const s = stations[i];
+    xs[i] = s.x ?? 0;
+    ys[i] = s.y;
+    zs[i] = s.z;
+    rxs[i] = s.rx;
+    ryTs[i] = s.ryTop;
+    ryBs[i] = s.ryBot;
+    crests[i] = s.crest ?? 0;
+    keels[i] = s.keel ?? 0;
+    flanks[i] = s.flankFull ?? 0;
+    dapples[i] = s.dapple ?? 0;
+
+    _bColA.setHex(s.colTop);
+    topR[i] = _bColA.r;
+    topG[i] = _bColA.g;
+    topB[i] = _bColA.b;
+
+    _bColB.setHex(s.colSide);
+    sideR[i] = _bColB.r;
+    sideG[i] = _bColB.g;
+    sideB[i] = _bColB.b;
+
+    _bColC.setHex(s.colBot);
+    botR[i] = _bColC.r;
+    botG[i] = _bColC.g;
+    botB[i] = _bColC.b;
+  }
+
+  const ringCount = subdivisions + 1;
+  const cxArr = new Float32Array(ringCount);
+  const cyArr = new Float32Array(ringCount);
+  const czArr = new Float32Array(ringCount);
+  const arcV = new Float32Array(ringCount);
+
+  for (let i = 0; i < ringCount; i++) {
+    const t = i / subdivisions;
+    cxArr[i] = sampleMonotoneCubic(xs, t);
+    cyArr[i] = sampleMonotoneCubic(ys, t);
+    czArr[i] = sampleMonotoneCubic(zs, t);
+    if (i > 0) {
+      arcV[i] =
+        arcV[i - 1] +
+        Math.hypot(
+          cxArr[i] - cxArr[i - 1],
+          cyArr[i] - cyArr[i - 1],
+          czArr[i] - czArr[i - 1],
+        );
+    }
+  }
+
+  const stride = radialSegments + 1;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i < ringCount; i++) {
+    const t = i / subdivisions;
+    const iPrev = Math.max(0, i - 1);
+    const iNext = Math.min(ringCount - 1, i + 1);
+    let ty = cyArr[iNext] - cyArr[iPrev];
+    let tz = czArr[iNext] - czArr[iPrev];
+    const tLen = Math.hypot(ty, tz);
+    if (tLen > 1e-7) {
+      ty /= tLen;
+      tz /= tLen;
+    } else {
+      ty = 0;
+      tz = 1;
+    }
+    // Right = (1,0,0), U = (0, tz, -ty) => Right x U = (0, ty, tz) = +Tangent
+    const uy = tz;
+    const uz = -ty;
+
+    const rx = Math.max(0.002, sampleMonotoneCubic(rxs, t));
+    const ryTop = Math.max(0.002, sampleMonotoneCubic(ryTs, t));
+    const ryBot = Math.max(0.002, sampleMonotoneCubic(ryBs, t));
+    const crest = Math.max(0, sampleMonotoneCubic(crests, t));
+    const keel = Math.max(0, sampleMonotoneCubic(keels, t));
+    const flankFull = sampleMonotoneCubic(flanks, t);
+    const dapple = Math.max(0, sampleMonotoneCubic(dapples, t));
+
+    const tr = THREE.MathUtils.clamp(sampleMonotoneCubic(topR, t), 0, 1);
+    const tg = THREE.MathUtils.clamp(sampleMonotoneCubic(topG, t), 0, 1);
+    const tb = THREE.MathUtils.clamp(sampleMonotoneCubic(topB, t), 0, 1);
+    const sr = THREE.MathUtils.clamp(sampleMonotoneCubic(sideR, t), 0, 1);
+    const sg = THREE.MathUtils.clamp(sampleMonotoneCubic(sideG, t), 0, 1);
+    const sb = THREE.MathUtils.clamp(sampleMonotoneCubic(sideB, t), 0, 1);
+    const br = THREE.MathUtils.clamp(sampleMonotoneCubic(botR, t), 0, 1);
+    const bg = THREE.MathUtils.clamp(sampleMonotoneCubic(botG, t), 0, 1);
+    const bb = THREE.MathUtils.clamp(sampleMonotoneCubic(botB, t), 0, 1);
+
+    const cx = cxArr[i];
+    const cy = cyArr[i];
+    const cz = czArr[i];
+    const vCoord = arcV[i] * uvScaleV;
+
+    for (let j = 0; j <= radialSegments; j++) {
+      const a = (j / radialSegments) * Math.PI * 2;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+
+      const rxEff = rx * (1 + flankFull * (1 - sa * sa));
+      let uOff = (sa >= 0 ? ryTop : ryBot) * sa;
+      if (crest > 0 && sa > 0) {
+        uOff += crest * ryTop * sa * sa * sa;
+      }
+      if (keel > 0 && sa < 0) {
+        const negSa = -sa;
+        uOff -= keel * ryBot * negSa * negSa * Math.sqrt(negSa);
+      }
+
+      positions.push(cx + rxEff * ca, cy + uy * uOff, cz + uz * uOff);
+      uvs.push((j / radialSegments) * uvScaleU, vCoord);
+
+      let cr: number;
+      let cg: number;
+      let cb: number;
+      if (sa >= 0) {
+        const w = smoothstep01(0.05, 0.88, sa);
+        cr = sr + (tr - sr) * w;
+        cg = sg + (tg - sg) * w;
+        cb = sb + (tb - sb) * w;
+      } else {
+        const w = smoothstep01(0.05, 0.84, -sa);
+        cr = sr + (br - sr) * w;
+        cg = sg + (bg - sg) * w;
+        cb = sb + (bb - sb) * w;
+      }
+
+      if (dapple > 0.001) {
+        // Subtle organic shoulder/flank dappled caribou coat modulation
+        const flankMask = Math.max(0, 1 - sa * sa * 1.45);
+        const mott =
+          Math.sin(t * 17.0 + ca * 4.2 + dappleSeed) *
+            Math.cos(a * 3.0 - t * 9.5 + dappleSeed * 1.7) *
+            0.55 +
+          Math.sin(t * 29.0 - sa * 6.0 + dappleSeed * 2.3) * 0.45;
+        const mul = 1 + mott * dapple * flankMask * 0.11;
+        cr = THREE.MathUtils.clamp(cr * mul, 0, 1);
+        cg = THREE.MathUtils.clamp(cg * mul, 0, 1);
+        cb = THREE.MathUtils.clamp(cb * mul, 0, 1);
+      }
+
+      colors.push(cr, cg, cb);
+    }
+  }
+
+  for (let i = 0; i < subdivisions; i++) {
+    for (let j = 0; j < radialSegments; j++) {
+      const a = i * stride + j;
+      const b = a + 1;
+      const c = (i + 1) * stride + j;
+      const d = c + 1;
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+
+  if (closeStart) {
+    const startCenterIdx = positions.length / 3;
+    const s0 = stations[0];
+    positions.push(cxArr[0], cyArr[0], czArr[0]);
+    uvs.push(0.5 * uvScaleU, 0);
+    _bColTmp.setHex(s0.colSide);
+    colors.push(_bColTmp.r, _bColTmp.g, _bColTmp.b);
+    for (let j = 0; j < radialSegments; j++) {
+      indices.push(startCenterIdx, j + 1, j);
+    }
+  }
+
+  if (closeEnd) {
+    const endCenterIdx = positions.length / 3;
+    const lastRingOffset = subdivisions * stride;
+    const sEnd = stations[n - 1];
+    positions.push(cxArr[subdivisions], cyArr[subdivisions], czArr[subdivisions]);
+    uvs.push(0.5 * uvScaleU, arcV[subdivisions] * uvScaleV);
+    _bColTmp.setHex(sEnd.colSide);
+    colors.push(_bColTmp.r, _bColTmp.g, _bColTmp.b);
+    for (let j = 0; j < radialSegments; j++) {
+      indices.push(endCenterIdx, lastRingOffset + j, lastRingOffset + j + 1);
+    }
+  }
+
+  const raw = new THREE.BufferGeometry();
+  raw.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  raw.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  raw.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  raw.setIndex(indices);
+  raw.computeVertexNormals();
+
+  // Weld wrap-seam vertex normals (j=0 and j=radialSegments) for zero lighting seam
+  const normAttr = raw.getAttribute('normal') as THREE.BufferAttribute;
+  for (let i = 0; i < ringCount; i++) {
+    const idx0 = i * stride;
+    const idx1 = idx0 + radialSegments;
+    const nx = normAttr.getX(idx0) + normAttr.getX(idx1);
+    const ny = normAttr.getY(idx0) + normAttr.getY(idx1);
+    const nz = normAttr.getZ(idx0) + normAttr.getZ(idx1);
+    const len = Math.hypot(nx, ny, nz);
+    if (len > 1e-6) {
+      const inv = 1 / len;
+      normAttr.setXYZ(idx0, nx * inv, ny * inv, nz * inv);
+      normAttr.setXYZ(idx1, nx * inv, ny * inv, nz * inv);
+    }
+  }
+
+  return toNonIndexedClean(raw);
+}
+
+/**
+ * Builds a smooth `THREE.LatheGeometry` from (radius, y) profile points with optional
+ * non-uniform XZ scaling and bottom->mid->top vertex color gradient.
+ */
+function buildLatheProfileGeometry(
+  profileRY: ReadonlyArray<readonly [number, number]>,
+  segments: number,
+  scaleX = 1.0,
+  scaleZ = 1.0,
+  hexBot?: number,
+  hexTop?: number,
+): THREE.BufferGeometry {
+  const pts: THREE.Vector2[] = [];
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < profileRY.length; i++) {
+    const r = Math.max(0.0004, profileRY[i][0]);
+    const y = profileRY[i][1];
+    pts.push(new THREE.Vector2(r, y));
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+
+  const lathe = new THREE.LatheGeometry(pts, segments);
+  const posAttr = lathe.getAttribute('position') as THREE.BufferAttribute;
+  if (scaleX !== 1.0 || scaleZ !== 1.0) {
+    for (let i = 0; i < posAttr.count; i++) {
+      posAttr.setXYZ(
+        i,
+        posAttr.getX(i) * scaleX,
+        posAttr.getY(i),
+        posAttr.getZ(i) * scaleZ,
+      );
+    }
+    posAttr.needsUpdate = true;
+  }
+
+  lathe.computeVertexNormals();
+
+  if (hexBot !== undefined && hexTop !== undefined) {
+    _bColA.setHex(hexBot);
+    _bColB.setHex(hexTop);
+    const spanY = Math.max(1e-5, maxY - minY);
+    const colArr = new Float32Array(posAttr.count * 3);
+    for (let i = 0; i < posAttr.count; i++) {
+      const t = THREE.MathUtils.clamp((posAttr.getY(i) - minY) / spanY, 0, 1);
+      colArr[i * 3] = _bColA.r + (_bColB.r - _bColA.r) * t;
+      colArr[i * 3 + 1] = _bColA.g + (_bColB.g - _bColA.g) * t;
+      colArr[i * 3 + 2] = _bColA.b + (_bColB.b - _bColA.b) * t;
+    }
+    lathe.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+  }
+
+  return toNonIndexedClean(lathe);
+}
+
+/**
+ * Builds a watertight curved cupped reindeer ear leaf with true 3D inner-ear concavity,
+ * rolled outer helix rim, tapered dark tip, and soft pinkish-cream inner concavity coloring.
+ */
+function buildCuppedEarGeometry(
+  pal: ReindeerCoatPalette,
+  innerHex = 0xe4c6b4,
+  innerDeepHex = 0xd6ae9c,
+): THREE.BufferGeometry {
+  const segU = 10;
+  const segV = 10;
+  const maxWidth = 0.036;
+  const height = 0.162;
+
+  const frontPos: number[] = [];
+  const backPos: number[] = [];
+  const frontUv: number[] = [];
+  const backUv: number[] = [];
+  const frontCol: number[] = [];
+  const backCol: number[] = [];
+
+  _bColA.setHex(pal.coatPrimary);
+  _bColB.setHex(pal.coatDark);
+  _bColC.setHex(innerHex);
+  _bColTmp.setHex(innerDeepHex);
+
+  const cols = segU + 1;
+  for (let iv = 0; iv <= segV; iv++) {
+    const v = iv / segV;
+    // Broad cupped leaf silhouette tapering smoothly to a delicate point at v = 1
+    const widthProfile = Math.pow(Math.sin(Math.pow(v, 0.74) * Math.PI), 0.92);
+    const halfW = maxWidth * (0.14 * (1 - v) + 0.86 * widthProfile);
+    const y = v * height;
+    const tipCurveZ = -0.012 * v * v;
+
+    for (let iu = 0; iu <= segU; iu++) {
+      const u = (iu / segU) * 2 - 1; // [-1 .. +1]
+      const x = u * halfW;
+      const cupFactor = (1 - u * u) * Math.sin(v * Math.PI);
+      // True inward spoon concavity facing +Z
+      const zFront = tipCurveZ - 0.017 * cupFactor + 0.004 * (u * u) * Math.sin(v * Math.PI);
+      const thickness = 0.0045 + 0.0075 * (1 - u * u) * (1 - v * 0.55);
+      const zBack = zFront - thickness;
+
+      frontPos.push(x, y, zFront);
+      backPos.push(x, y, zBack);
+      frontUv.push(iu / segU, v);
+      backUv.push(iu / segU, v);
+
+      // Inner ear: warm pinkish-cream concavity transitioning cleanly to outer fur rim & dark tip
+      const rimBlend = smoothstep01(0.68, 0.98, Math.abs(u));
+      const tipBlend = smoothstep01(0.76, 0.98, v);
+      const deepBlend = smoothstep01(0.15, 0.85, cupFactor);
+      const inR = _bColC.r + (_bColTmp.r - _bColC.r) * deepBlend;
+      const inG = _bColC.g + (_bColTmp.g - _bColC.g) * deepBlend;
+      const inB = _bColC.b + (_bColTmp.b - _bColC.b) * deepBlend;
+      const edgeMask = Math.max(rimBlend, tipBlend);
+      const furR = _bColA.r + (_bColB.r - _bColA.r) * tipBlend;
+      const furG = _bColA.g + (_bColB.g - _bColA.g) * tipBlend;
+      const furB = _bColA.b + (_bColB.b - _bColA.b) * tipBlend;
+
+      frontCol.push(
+        inR + (furR - inR) * edgeMask,
+        inG + (furG - inG) * edgeMask,
+        inB + (furB - inB) * edgeMask,
+      );
+      backCol.push(furR, furG, furB);
+    }
+  }
+
+  const frontVertCount = (segU + 1) * (segV + 1);
+  const positions = frontPos.concat(backPos);
+  const uvs = frontUv.concat(backUv);
+  const colors = frontCol.concat(backCol);
+  const indices: number[] = [];
+
+  for (let iv = 0; iv < segV; iv++) {
+    for (let iu = 0; iu < segU; iu++) {
+      const a = iv * cols + iu;
+      const b = a + 1;
+      const c = (iv + 1) * cols + iu;
+      const d = c + 1;
+      // Front concave face (+Z outward): (+X) x (+Y) = +Z
+      indices.push(a, b, c, b, d, c);
+
+      // Back outer face (-Z outward): reversed winding
+      const ba = frontVertCount + a;
+      const bb = frontVertCount + b;
+      const bc = frontVertCount + c;
+      const bd = frontVertCount + d;
+      indices.push(ba, bc, bb, bb, bc, bd);
+    }
+  }
+
+  // Stitch left/right helix edges and bottom/top rims watertight with outward normals
+  for (let iv = 0; iv < segV; iv++) {
+    // Left edge (iu = 0, outward -X)
+    const f0 = iv * cols;
+    const f1 = (iv + 1) * cols;
+    const b0 = frontVertCount + f0;
+    const b1 = frontVertCount + f1;
+    indices.push(f0, f1, b0, f1, b1, b0);
+
+    // Right edge (iu = segU, outward +X)
+    const rf0 = iv * cols + segU;
+    const rf1 = (iv + 1) * cols + segU;
+    const rb0 = frontVertCount + rf0;
+    const rb1 = frontVertCount + rf1;
+    indices.push(rf0, rb0, rf1, rf1, rb0, rb1);
+  }
+  for (let iu = 0; iu < segU; iu++) {
+    // Bottom edge (iv = 0, outward -Y)
+    const f0 = iu;
+    const f1 = iu + 1;
+    const b0 = frontVertCount + f0;
+    const b1 = frontVertCount + f1;
+    indices.push(f0, b0, f1, f1, b0, b1);
+
+    // Top tip edge (iv = segV, outward +Y)
+    const tf0 = segV * cols + iu;
+    const tf1 = tf0 + 1;
+    const tb0 = frontVertCount + tf0;
+    const tb1 = frontVertCount + tf1;
+    indices.push(tf0, tf1, tb0, tf1, tb1, tb0);
+  }
+
+  const raw = new THREE.BufferGeometry();
+  raw.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  raw.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  raw.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  raw.setIndex(indices);
+  raw.computeVertexNormals();
+  return toNonIndexedClean(raw);
+}
+
+/**
+ * Builds a contoured festive holiday saddle blanket draped tightly over the reindeer torso
+ * curvature with scalloped lower edges and integrated golden braided trim border.
+ */
+function buildDrapedSaddleBlanket(
+  saddleHex: number,
+  trimHex: number,
+): THREE.BufferGeometry {
+  const segZ = 14;
+  const segA = 20;
+  const zMin = -0.235;
+  const zMax = 0.155;
+  const maxAngle = 1.92; // wraps smoothly from spine (0) down both flanks (~110 deg)
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+
+  _bColA.setHex(saddleHex);
+  _bColB.setHex(trimHex);
+
+  const cols = segA + 1;
+  const layerVerts = (segZ + 1) * cols;
+
+  // Build outer draped shell (layer 0) and inner shell (layer 1)
+  for (let layer = 0; layer < 2; layer++) {
+    const radialPad = layer === 0 ? 0.014 : 0.004;
+    for (let iz = 0; iz <= segZ; iz++) {
+      const vz = iz / segZ;
+      const z = zMin + (zMax - zMin) * vz;
+      // Match torso cross-section envelope smoothly along [-0.235 .. +0.155]
+      const zNorm = (z + 0.24) / 0.40;
+      const rx = 0.160 + Math.sin(zNorm * Math.PI) * 0.017 + zNorm * 0.010;
+      const ryTop = 0.174 + zNorm * 0.024;
+      const ryBot = 0.165 + zNorm * 0.018;
+      const centerY = 0.015 - Math.sin(zNorm * Math.PI) * 0.012;
+
+      // Subtle festive scalloped lower hem wave along Z
+      const scallop = Math.abs(Math.sin(vz * Math.PI * 4.0)) * 0.065;
+
+      for (let ia = 0; ia <= segA; ia++) {
+        const va = ia / segA;
+        // Angle from -maxAngle (right flank) through 0 (spine top) to +maxAngle (left flank)
+        const ang = (va * 2 - 1) * (maxAngle + scallop);
+        const sa = Math.sin(ang);
+        const ca = Math.cos(ang);
+        const ry = ca >= 0 ? ryTop : ryBot;
+
+        const px = (rx + radialPad) * sa;
+        const py = centerY + (ry + radialPad) * ca;
+        positions.push(px, py, z);
+        uvs.push(va * 2.0, vz * 2.0);
+
+        // Golden braided border trim along bottom hem, front edge, and rear edge + side diamond accent
+        const edgeA = Math.abs(va * 2 - 1);
+        const edgeZ = Math.min(vz, 1 - vz);
+        const isTrim =
+          edgeA > 0.85 ||
+          edgeZ < 0.095 ||
+          (edgeA > 0.44 &&
+            edgeA < 0.68 &&
+            Math.abs(vz - 0.5) + Math.abs(edgeA - 0.56) * 0.9 < 0.11);
+        const col = isTrim ? _bColB : _bColA;
+        colors.push(col.r, col.g, col.b);
+      }
+    }
+  }
+
+  // Outer shell triangles (va increases -X -> +X across top; vz increases -Z -> +Z)
+  // At spine top (ang=0): d/dva = (+X), d/dvz = (+Z); (+Z) x (+X) = +Y (outward!)
+  for (let iz = 0; iz < segZ; iz++) {
+    for (let ia = 0; ia < segA; ia++) {
+      const a = iz * cols + ia;
+      const b = a + 1;
+      const c = (iz + 1) * cols + ia;
+      const d = c + 1;
+      indices.push(a, c, b, b, c, d);
+
+      // Inner shell (inward normal)
+      const ia0 = layerVerts + a;
+      const ib0 = layerVerts + b;
+      const ic0 = layerVerts + c;
+      const id0 = layerVerts + d;
+      indices.push(ia0, ib0, ic0, ib0, id0, ic0);
+    }
+  }
+
+  // Stitch outer perimeter edges so blanket has clean plush thickness
+  for (let iz = 0; iz < segZ; iz++) {
+    // Right hem (ia = 0)
+    const o0 = iz * cols;
+    const o1 = (iz + 1) * cols;
+    indices.push(o0, layerVerts + o0, o1, o1, layerVerts + o0, layerVerts + o1);
+    // Left hem (ia = segA)
+    const lo0 = iz * cols + segA;
+    const lo1 = (iz + 1) * cols + segA;
+    indices.push(lo0, lo1, layerVerts + lo0, lo1, layerVerts + lo1, layerVerts + lo0);
+  }
+  for (let ia = 0; ia < segA; ia++) {
+    // Rear edge (iz = 0, outward -Z)
+    const o0 = ia;
+    const o1 = ia + 1;
+    indices.push(o0, o1, layerVerts + o0, o1, layerVerts + o1, layerVerts + o0);
+    // Front edge (iz = segZ, outward +Z)
+    const fo0 = segZ * cols + ia;
+    const fo1 = fo0 + 1;
+    indices.push(fo0, layerVerts + fo0, fo1, fo1, layerVerts + fo0, layerVerts + fo1);
+  }
+
+  const raw = new THREE.BufferGeometry();
+  raw.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  raw.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  raw.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  raw.setIndex(indices);
+  raw.computeVertexNormals();
+  return toNonIndexedClean(raw);
+}
+
+/**
+ * Builds a single sculpted cloven caribou hoof half via smooth LatheGeometry with sloped
+ * dorsal wall and crisp flat ground sole at local y = 0.
+ */
+function buildClovenHoofHalfGeometry(hoofHex: number): THREE.BufferGeometry {
+  // Profile from flat sole (y = 0) curving smoothly up to coronet band (y = 0.056)
+  const geo = buildLatheProfileGeometry(
+    [
+      [0.001, 0.0],
+      [0.0175, 0.0],
+      [0.0195, 0.008],
+      [0.0185, 0.022],
+      [0.0160, 0.038],
+      [0.0142, 0.050],
+      [0.0120, 0.056],
+      [0.001, 0.056],
+    ],
+    10,
+    0.84,
+    1.52,
+    hoofHex,
+    0x332924,
+  );
+  // Subtle forward dorsal toe shear so the cloven toe angles forward naturally like real deer hooves
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    pos.setZ(i, z + (0.056 - y) * 0.24);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a turned vintage brass sleigh bell via LatheGeometry with spherical bell shell,
+ * raised equatorial casting lip, and lower acoustic rim.
+ */
+function buildBrassSleighBellGeometry(): THREE.BufferGeometry {
+  return buildLatheProfileGeometry(
+    [
+      [0.001, -1.0],
+      [0.42, -0.94],
+      [0.74, -0.72],
+      [0.95, -0.34],
+      [1.08, -0.06],
+      [1.10, 0.04],
+      [0.96, 0.14],
+      [0.92, 0.42],
+      [0.72, 0.76],
+      [0.38, 0.96],
+      [0.18, 1.04],
+      [0.001, 1.06],
+    ],
+    12,
+    1.0,
+    1.0,
+  );
+}
 
 function toNonIndexedClean(src: THREE.BufferGeometry): THREE.BufferGeometry {
   const geo = src.index ? src.toNonIndexed() : src;
@@ -408,26 +1083,83 @@ function createFaunaPrimitives(): FaunaPrimitives {
   };
 }
 
+function periodicValueNoise(
+  u: number,
+  v: number,
+  periodX: number,
+  periodY: number,
+  seed: number,
+): number {
+  const gx = u * periodX;
+  const gy = v * periodY;
+  const ix = Math.floor(gx);
+  const iy = Math.floor(gy);
+  const fx = gx - ix;
+  const fy = gy - iy;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const x0 = ((ix % periodX) + periodX) % periodX;
+  const y0 = ((iy % periodY) + periodY) % periodY;
+  const x1 = (x0 + 1) % periodX;
+  const y1 = (y0 + 1) % periodY;
+  const n00 = hash2D(x0, y0, seed);
+  const n10 = hash2D(x1, y0, seed);
+  const n01 = hash2D(x0, y1, seed);
+  const n11 = hash2D(x1, y1, seed);
+  const nx0 = n00 + (n10 - n00) * sx;
+  const nx1 = n01 + (n11 - n01) * sx;
+  return nx0 + (nx1 - nx0) * sy;
+}
+
 function createCoatTextures(): {
   furNormal: THREE.DataTexture;
   furGrain: THREE.DataTexture;
   all: THREE.Texture[];
 } {
-  const size = 128;
+  const size = 256;
   const heights = new Float32Array(size * size);
+  const dappleField = new Float32Array(size * size);
+  const sheenField = new Float32Array(size * size);
 
   for (let y = 0; y < size; y++) {
+    const vNorm = y / size;
+    const v = vNorm * Math.PI * 2;
     for (let x = 0; x < size; x++) {
-      const u = (x / size) * Math.PI * 2;
-      const v = (y / size) * Math.PI * 2;
-      // Soft directional winter fur strands with natural micro-tufts
-      const strandA = Math.sin(u * 22 + Math.sin(v * 5) * 1.1) * 0.24;
-      const strandB = Math.cos(u * 13 - v * 3 + Math.sin(u * 7) * 0.6) * 0.16;
-      const tuft =
-        (hash2D(x >> 1, y >> 1, 409) - 0.5) * 0.24 +
-        (hash2D(x, y, 811) - 0.5) * 0.14;
-      heights[y * size + x] = THREE.MathUtils.clamp(
-        0.52 + strandA + strandB + tuft,
+      const uNorm = x / size;
+      const u = uNorm * Math.PI * 2;
+
+      // Multi-scale directional winter coat bristles flowing smoothly along V (pelt flow)
+      const waveWarp =
+        Math.sin(v * 4 + u * 2) * 0.85 + Math.cos(v * 7 - u * 3) * 0.42;
+      const bristleFine =
+        Math.sin(u * 48 + waveWarp * 1.4) * 0.17 +
+        Math.cos(u * 76 - v * 4 + waveWarp) * 0.11;
+      const bristleGuard =
+        Math.sin(u * 23 + Math.sin(v * 6) * 1.15) * 0.19 +
+        Math.cos(u * 14 - v * 3 + Math.sin(u * 6) * 0.55) * 0.12;
+      // Elongated soft hair clumps along coat lay direction
+      const clump =
+        (periodicValueNoise(uNorm, vNorm, 32, 10, 409) - 0.5) * 0.24 +
+        (periodicValueNoise(uNorm, vNorm, 64, 20, 811) - 0.5) * 0.16;
+      const micro = (hash2D(x, y, 1297) - 0.5) * 0.08;
+
+      const h = THREE.MathUtils.clamp(
+        0.52 + bristleFine + bristleGuard + clump + micro,
+        0,
+        1,
+      );
+      const idx = y * size + x;
+      heights[idx] = h;
+
+      // Subtle dappled winter caribou shoulder/flank coat mottling (periodic & seamless)
+      const dapple =
+        periodicValueNoise(uNorm, vNorm, 5, 5, 2027) * 0.58 +
+        periodicValueNoise(uNorm, vNorm, 11, 9, 3191) * 0.42;
+      dappleField[idx] = THREE.MathUtils.clamp(dapple, 0, 1);
+
+      // Silky guard-hair tip luster
+      sheenField[idx] = THREE.MathUtils.clamp(
+        0.35 + Math.max(0, bristleFine + bristleGuard) * 1.35 + clump * 0.5,
         0,
         1,
       );
@@ -437,7 +1169,7 @@ function createCoatTextures(): {
   const normalData = new Uint8Array(size * size * 4);
   const grainData = new Uint8Array(size * size * 4);
   const mask = size - 1;
-  const strength = 2.0;
+  const strength = 2.45;
 
   for (let y = 0; y < size; y++) {
     const ym = (y - 1) & mask;
@@ -460,16 +1192,17 @@ function createCoatTextures(): {
       const dz = 1.0;
       const invLen = 1.0 / Math.hypot(dx, dy, dz);
 
-      const off = (y * size + x) * 4;
+      const idx = y * size + x;
+      const off = idx * 4;
       normalData[off] = Math.round((-dx * invLen * 0.5 + 0.5) * 255);
       normalData[off + 1] = Math.round((-dy * invLen * 0.5 + 0.5) * 255);
       normalData[off + 2] = Math.round((dz * invLen * 0.5 + 0.5) * 255);
       normalData[off + 3] = 255;
 
-      const gv = Math.round(heights[y * size + x] * 255);
-      grainData[off] = gv;
-      grainData[off + 1] = gv;
-      grainData[off + 2] = gv;
+      // R = directional bristle depth, G = soft dappled pelt shading, B = guard-hair sheen
+      grainData[off] = Math.round(heights[idx] * 255);
+      grainData[off + 1] = Math.round(dappleField[idx] * 255);
+      grainData[off + 2] = Math.round(sheenField[idx] * 255);
       grainData[off + 3] = 255;
     }
   }
@@ -478,7 +1211,7 @@ function createCoatTextures(): {
   furNormal.colorSpace = THREE.NoColorSpace;
   furNormal.wrapS = THREE.RepeatWrapping;
   furNormal.wrapT = THREE.RepeatWrapping;
-  furNormal.repeat.set(4, 4);
+  furNormal.repeat.set(3, 3);
   furNormal.magFilter = THREE.LinearFilter;
   furNormal.minFilter = THREE.LinearMipmapLinearFilter;
   furNormal.generateMipmaps = true;
@@ -488,7 +1221,7 @@ function createCoatTextures(): {
   furGrain.colorSpace = THREE.NoColorSpace;
   furGrain.wrapS = THREE.RepeatWrapping;
   furGrain.wrapT = THREE.RepeatWrapping;
-  furGrain.repeat.set(4, 4);
+  furGrain.repeat.set(3, 3);
   furGrain.magFilter = THREE.LinearFilter;
   furGrain.minFilter = THREE.LinearMipmapLinearFilter;
   furGrain.generateMipmaps = true;
@@ -523,6 +1256,7 @@ interface ReindeerActor {
   bodyPivot: THREE.Group;
   torsoMesh: THREE.Mesh;
   neckPivot: THREE.Group;
+  collarPivot: THREE.Group;
   headPivot: THREE.Group;
   eyelidPivot: THREE.Group;
   earL: THREE.Group;
@@ -530,8 +1264,10 @@ interface ReindeerActor {
   tailPivot: THREE.Group;
   frontLegL: THREE.Group;
   frontShinL: THREE.Group;
+  frontFetlockL: THREE.Group;
   frontLegR: THREE.Group;
   frontShinR: THREE.Group;
+  frontFetlockR: THREE.Group;
   hindLegL: THREE.Group;
   hindLegR: THREE.Group;
   rudolphLight: THREE.PointLight | null;
@@ -558,7 +1294,12 @@ interface ReindeerActor {
   pawTimer: number;
   pawCooldown: number;
   pawUseLeft: boolean;
-  pawPoofEmitted: boolean;
+  pawPoofCount: number;
+  headShakeTimer: number;
+  headShakeCooldown: number;
+  headShakeFleckStage: number;
+  collarRoll: number;
+  collarRollVel: number;
   breathTimer: number;
   petTimer: number;
   treatIndex: number;
@@ -575,7 +1316,9 @@ interface RobinActor {
   position: THREE.Vector3;
   baseYaw: number;
   phase: number;
-  // Dynamic animation states
+  perchHopRadius: number;
+  perchCurvature: number;
+  // Dynamic animation states (mutated in-place, zero allocations)
   headYaw: number;
   headPitch: number;
   headRoll: number;
@@ -583,11 +1326,27 @@ interface RobinActor {
   targetHeadPitch: number;
   targetHeadRoll: number;
   headHoldTimer: number;
+  doubleTiltStage: number;
+  doubleTiltDir: number;
+  perchOffsetX: number;
+  perchOffsetZ: number;
   hopTimer: number;
+  hopDuration: number;
   hopCooldown: number;
-  hopYawOffset: number;
+  hopStartX: number;
+  hopStartZ: number;
+  hopTargetX: number;
+  hopTargetZ: number;
+  hopStartYaw: number;
+  hopTargetYaw: number;
+  hopArcBow: number;
+  hopHeight: number;
   currentYawOffset: number;
+  landingSquash: number;
+  tailPumpTimer: number;
   wingTimer: number;
+  wingDuration: number;
+  wingMode: 0 | 1;
   wingCooldown: number;
   tailBobAmp: number;
 }
@@ -740,6 +1499,7 @@ export class WinterFaunaSystem {
     deer.treatIndex = (deer.treatIndex + 1) % REINDEER_TREATS.length;
     deer.petTimer = PET_DURATION;
     deer.pawTimer = 0; // cancel idle paw so joyful prance takes over seamlessly
+    deer.headShakeTimer = 0; // cancel idle shake cleanly on affectionate pet
 
     // Burst golden holiday sparkles around brass-bell collar & branching antlers
     const cx = deer.position.x + Math.sin(deer.baseYaw) * 0.36;
@@ -820,26 +1580,34 @@ export class WinterFaunaSystem {
   ): THREE.MeshStandardNodeMaterial {
     const mat = new THREE.MeshStandardNodeMaterial();
     mat.name = 'WinterFaunaFurVertex';
-    mat.roughness = 0.84;
+    mat.roughness = 0.82;
     mat.metalness = 0.01;
     mat.side = THREE.FrontSide;
     mat.normalMap = furNormal;
-    mat.normalScale = new THREE.Vector2(0.28, 0.28);
+    mat.normalScale = new THREE.Vector2(0.36, 0.36);
 
-    const grain = texture(furGrain, uv().mul(vec2(4.0, 4.0))).r.mul(0.18).add(0.91);
+    // Rich directional winter coat bristle micro-relief + subtle dappled shoulder/flank coat shading
+    const furTex = texture(furGrain, uv().mul(vec2(3.2, 3.2)));
+    const dappleTex = texture(furGrain, uv().mul(vec2(1.15, 1.15)));
+    const bristle = furTex.r.mul(0.22).add(0.89);
+    const dapple = dappleTex.g.mul(0.14).add(0.93);
+    const coatMod = bristle.mul(dapple);
+
     const snowDust = smoothstep(0.78, 0.98, normalWorld.y)
       .mul(this.shaders.uniforms.snowCoverage)
       .mul(0.16);
-    mat.colorNode = mix(vertexColor().rgb.mul(grain), vec3(0.93, 0.96, 1.0), snowDust);
+    mat.colorNode = mix(vertexColor().rgb.mul(coatMod), vec3(0.93, 0.96, 1.0), snowDust);
 
     const viewDir = normalize(cameraPosition.sub(positionWorld));
     const ndotv = max(dot(normalWorld, viewDir), 0.0);
     const oneMinus = float(1.0).sub(ndotv);
     const rim = oneMinus.mul(oneMinus).mul(oneMinus);
-    const warmCoatScatter = vertexColor().rgb.mul(vec3(0.065, 0.042, 0.025)).mul(ndotv);
+    const guardSheen = furTex.b.mul(oneMinus.mul(oneMinus)).mul(0.065);
+    const warmCoatScatter = vertexColor().rgb.mul(vec3(0.072, 0.046, 0.028)).mul(ndotv);
     mat.emissiveNode = this.shaders.uniforms.ambientTint.rgb
       .mul(rim)
-      .mul(0.09)
+      .mul(0.10)
+      .add(vertexColor().rgb.mul(guardSheen))
       .add(warmCoatScatter);
 
     return mat;
@@ -1272,7 +2040,7 @@ export class WinterFaunaSystem {
     root.rotation.y = baseYaw;
     this.group.add(root);
 
-    // --- 1. Sculpted Torso / Barrel / Chest Ruff / Festive Saddle Blanket ---
+    // --- 1. Continuous Sculpted Torso (Barrel Chest, Withers, Sloped Haunches, Draped Saddle) ---
     const bodyPivot = new THREE.Group();
     bodyPivot.name = `Reindeer_${name}_BodyPivot`;
     bodyPivot.position.set(0, 0.96, 0);
@@ -1282,39 +2050,204 @@ export class WinterFaunaSystem {
     const torsoBrassB = new SculptBucket();
     const torsoLeatherB = new SculptBucket();
 
-    // Deep muscular chest & brisket
-    torsoFurB.add(this.prims.sphere12, 0, -0.01, 0.27, 0.178, 0.215, 0.23, 0, 0, 0, pal.coatPrimary);
-    // Subtle reindeer withers shoulder arch
-    torsoFurB.add(this.prims.sphere8, 0, 0.13, 0.23, 0.132, 0.118, 0.185, 0, 0, 0, pal.coatDark);
-    // Main ribcage barrel (warm tawny flank tone + darker spine ridge)
-    torsoFurB.add(this.prims.sphere12, 0, 0.01, -0.02, 0.172, 0.198, 0.295, 0, 0, 0, pal.coatWarm);
-    torsoFurB.add(this.prims.capsule8, 0, 0.145, -0.02, 0.155, 0.42, 0.115, Math.PI * 0.5, 0, 0, pal.coatDark);
-    // Sleek athletic flank transition into rounded hindquarters
-    torsoFurB.add(this.prims.sphere8, 0, -0.03, -0.20, 0.152, 0.165, 0.19, 0, 0, 0, pal.coatPrimary);
-    torsoFurB.add(this.prims.sphere12, 0, 0.035, -0.34, 0.170, 0.196, 0.215, 0, 0, 0, pal.coatPrimary);
-    // Classic caribou creamy-snowy rump patch
-    torsoFurB.add(this.prims.sphere8, 0, 0.015, -0.495, 0.118, 0.125, 0.085, 0, 0, 0, pal.ruffCream);
-    // Soft creamy snowy underbelly & lush tufted brisket ruff
-    torsoFurB.add(this.prims.sphere8, 0, -0.165, 0.02, 0.125, 0.068, 0.34, 0, 0, 0, pal.ruffCream);
-    torsoFurB.add(this.prims.sphere12, 0, -0.04, 0.40, 0.145, 0.165, 0.125, 0, 0, 0, pal.ruffCream);
-    torsoFurB.add(this.prims.sphere8, 0, -0.135, 0.36, 0.105, 0.095, 0.11, 0, 0, 0, pal.ruffCream);
-    torsoFurB.add(this.prims.sphere8, 0.075, -0.03, 0.39, 0.078, 0.11, 0.088, 0, 0, -0.2, pal.ruffCream);
-    torsoFurB.add(this.prims.sphere8, -0.075, -0.03, 0.39, 0.078, 0.11, 0.088, 0, 0, 0.2, pal.ruffCream);
+    // Seamless 22-station anatomical caribou body loft: sloped rump -> athletic waist -> deep barrel -> withers -> proud chest prow
+    const torsoLoft = buildAnatomicalLoft(
+      [
+        {
+          y: 0.022,
+          z: -0.535,
+          rx: 0.042,
+          ryTop: 0.048,
+          ryBot: 0.044,
+          colTop: pal.ruffCream,
+          colSide: pal.ruffCream,
+          colBot: pal.ruffCream,
+        },
+        {
+          y: 0.028,
+          z: -0.468,
+          rx: 0.122,
+          ryTop: 0.122,
+          ryBot: 0.114,
+          colTop: pal.coatPrimary,
+          colSide: pal.ruffCream,
+          colBot: pal.ruffCream,
+        },
+        {
+          y: 0.036,
+          z: -0.345,
+          rx: 0.172,
+          ryTop: 0.170,
+          ryBot: 0.162,
+          colTop: pal.coatDark,
+          colSide: pal.coatPrimary,
+          colBot: pal.ruffCream,
+          crest: 0.06,
+          flankFull: 0.04,
+          dapple: 0.72,
+        },
+        {
+          y: 0.010,
+          z: -0.205,
+          rx: 0.150,
+          ryTop: 0.164,
+          ryBot: 0.138,
+          colTop: pal.coatDark,
+          colSide: pal.coatWarm,
+          colBot: pal.ruffCream,
+          crest: 0.05,
+          dapple: 0.85,
+        },
+        {
+          y: 0.002,
+          z: -0.015,
+          rx: 0.174,
+          ryTop: 0.180,
+          ryBot: 0.176,
+          colTop: pal.coatDark,
+          colSide: pal.coatWarm,
+          colBot: pal.ruffCream,
+          crest: 0.09,
+          flankFull: 0.04,
+          dapple: 0.95,
+        },
+        {
+          y: 0.022,
+          z: 0.188,
+          rx: 0.180,
+          ryTop: 0.206,
+          ryBot: 0.186,
+          colTop: pal.coatDark,
+          colSide: pal.coatPrimary,
+          colBot: pal.ruffCream,
+          crest: 0.18,
+          keel: 0.12,
+          flankFull: 0.05,
+          dapple: 0.88,
+        },
+        {
+          y: -0.008,
+          z: 0.348,
+          rx: 0.152,
+          ryTop: 0.156,
+          ryBot: 0.168,
+          colTop: pal.coatPrimary,
+          colSide: pal.coatWarm,
+          colBot: pal.ruffCream,
+          keel: 0.20,
+          dapple: 0.45,
+        },
+        {
+          y: -0.036,
+          z: 0.442,
+          rx: 0.072,
+          ryTop: 0.066,
+          ryBot: 0.078,
+          colTop: pal.ruffCream,
+          colSide: pal.ruffCream,
+          colBot: pal.ruffCream,
+          keel: 0.16,
+        },
+      ],
+      22,
+      20,
+      true,
+      true,
+      1.6,
+      1.9,
+      isRudolph ? 1.3 : 4.1,
+    );
+    torsoFurB.add(torsoLoft, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
 
-    // Festive embroidered holiday saddle blanket draped neatly across mid-back
-    torsoFurB.add(this.prims.cyl10, 0, 0.055, -0.04, 0.184, 0.38, 0.178, Math.PI * 0.5, 0, 0, pal.saddleColor);
-    torsoFurB.add(this.prims.box, 0.178, -0.02, -0.04, 0.018, 0.17, 0.38, 0, 0, 0.14, pal.saddleColor);
-    torsoFurB.add(this.prims.box, -0.178, -0.02, -0.04, 0.018, 0.17, 0.38, 0, 0, -0.14, pal.saddleColor);
-    // Golden festive blanket trim piping
-    torsoFurB.add(this.prims.box, 0.185, -0.105, -0.04, 0.016, 0.024, 0.39, 0, 0, 0.14, pal.saddleTrim);
-    torsoFurB.add(this.prims.box, -0.185, -0.105, -0.04, 0.016, 0.024, 0.39, 0, 0, -0.14, pal.saddleTrim);
+    // Fuller layered creamy winter chest mane — sculpted curved feathery cascades (ZERO spheres!)
+    const chestManeSpecs: Array<{
+      x: number;
+      topY: number;
+      topZ: number;
+      midY: number;
+      midZ: number;
+      tipY: number;
+      tipZ: number;
+      w: number;
+      d: number;
+    }> = [
+      { x: 0.0, topY: 0.075, topZ: 0.375, midY: -0.055, midZ: 0.458, tipY: -0.215, tipZ: 0.372, w: 0.094, d: 0.044 },
+      { x: 0.064, topY: 0.058, topZ: 0.360, midY: -0.050, midZ: 0.432, tipY: -0.182, tipZ: 0.352, w: 0.066, d: 0.036 },
+      { x: -0.064, topY: 0.058, topZ: 0.360, midY: -0.050, midZ: 0.432, tipY: -0.182, tipZ: 0.352, w: 0.066, d: 0.036 },
+      { x: 0.112, topY: 0.032, topZ: 0.330, midY: -0.045, midZ: 0.388, tipY: -0.145, tipZ: 0.328, w: 0.048, d: 0.030 },
+      { x: -0.112, topY: 0.032, topZ: 0.330, midY: -0.045, midZ: 0.388, tipY: -0.145, tipZ: 0.328, w: 0.048, d: 0.030 },
+    ];
+    for (let mi = 0; mi < chestManeSpecs.length; mi++) {
+      const m = chestManeSpecs[mi];
+      const maneGeo = buildAnatomicalLoft(
+        [
+          {
+            x: m.x,
+            y: m.topY,
+            z: m.topZ,
+            rx: m.w * 0.85,
+            ryTop: m.d * 0.78,
+            ryBot: m.d * 0.65,
+            colTop: pal.ruffCream,
+            colSide: pal.ruffCream,
+            colBot: 0xe6dac4,
+          },
+          {
+            x: m.x * 0.96,
+            y: m.midY,
+            z: m.midZ,
+            rx: m.w,
+            ryTop: m.d,
+            ryBot: m.d * 0.72,
+            colTop: 0xf7f2e8,
+            colSide: pal.ruffCream,
+            colBot: 0xe5d7bf,
+            crest: 0.16,
+          },
+          {
+            x: m.x * 0.85,
+            y: (m.midY + m.tipY) * 0.5,
+            z: (m.midZ + m.tipZ) * 0.5 + 0.015,
+            rx: m.w * 0.64,
+            ryTop: m.d * 0.66,
+            ryBot: m.d * 0.50,
+            colTop: 0xf8f4ec,
+            colSide: pal.ruffCream,
+            colBot: pal.ruffCream,
+          },
+          {
+            x: m.x * 0.74,
+            y: m.tipY,
+            z: m.tipZ,
+            rx: 0.012,
+            ryTop: 0.010,
+            ryBot: 0.008,
+            colTop: 0xf9f6ef,
+            colSide: 0xf6f0e4,
+            colBot: pal.ruffCream,
+          },
+        ],
+        7,
+        10,
+        true,
+        true,
+        1.0,
+        1.6,
+        mi * 1.9,
+      );
+      torsoFurB.add(maneGeo, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
+    }
+
+    // Contoured festive embroidered holiday saddle blanket draped tightly over torso curvature
+    const saddleGeo = buildDrapedSaddleBlanket(pal.saddleColor, pal.saddleTrim);
+    torsoFurB.add(saddleGeo, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
 
     // Burgundy leather belly girth & breeching harness straps wrapping cleanly around barrel
-    torsoLeatherB.add(this.prims.torusThin, 0, 0.0, -0.04, 0.188, 0.205, 0.14, 0, 0, 0);
-    torsoLeatherB.add(this.prims.torusThin, 0, 0.02, -0.34, 0.176, 0.196, 0.12, 0.18, 0, 0);
-    // Tiny brass saddle-pad rosette studs on both flanks
-    torsoBrassB.add(this.prims.sphere8, 0.192, 0.0, -0.04, 0.020, 0.020, 0.012);
-    torsoBrassB.add(this.prims.sphere8, -0.192, 0.0, -0.04, 0.020, 0.020, 0.012);
+    torsoLeatherB.add(this.prims.torusThin, 0, 0.004, -0.04, 0.194, 0.206, 0.14, 0, 0, 0);
+    torsoLeatherB.add(this.prims.torusThin, 0, 0.025, -0.34, 0.178, 0.192, 0.12, 0.18, 0, 0);
+    // Brass saddle-pad rosette buckles on both flanks
+    torsoBrassB.add(this.prims.torusThick, 0.196, 0.004, -0.04, 0.021, 0.021, 0.012, 0, Math.PI * 0.5, 0);
+    torsoBrassB.add(this.prims.torusThick, -0.196, 0.004, -0.04, 0.021, 0.021, 0.012, 0, Math.PI * 0.5, 0);
 
     const torsoMesh = this.createTrackedMesh(
       torsoFurB,
@@ -1345,16 +2278,28 @@ export class WinterFaunaSystem {
     if (torsoLeatherMesh) bodyPivot.add(torsoLeatherMesh);
     if (torsoBrassMesh) bodyPivot.add(torsoBrassMesh);
 
-    // --- 2. Articulated Fluffy White-Tipped Tail ---
+    // --- 2. Articulated Sculpted Fluffy White-Tipped Caribou Tail ---
     const tailPivot = new THREE.Group();
     tailPivot.name = `Reindeer_${name}_TailPivot`;
-    tailPivot.position.set(0, 0.10, -0.50);
+    tailPivot.position.set(0, 0.10, -0.505);
     bodyPivot.add(tailPivot);
     {
       const tailB = new SculptBucket();
-      tailB.add(this.prims.sphere8, 0, 0.02, -0.05, 0.044, 0.042, 0.068, 0.35, 0, 0, pal.coatPrimary);
-      tailB.add(this.prims.sphere8, 0, 0.03, -0.105, 0.048, 0.046, 0.062, 0.42, 0, 0, pal.ruffCream);
-      tailB.add(this.prims.cone8, 0, 0.045, -0.155, 0.036, 0.068, 0.036, -1.15, 0, 0, pal.ruffCream);
+      const tailLoft = buildAnatomicalLoft(
+        [
+          { y: 0.046, z: -0.172, rx: 0.011, ryTop: 0.010, ryBot: 0.010, colTop: 0xf9f6ef, colSide: 0xf8f4ec, colBot: 0xf8f4ec },
+          { y: 0.038, z: -0.115, rx: 0.044, ryTop: 0.036, ryBot: 0.042, colTop: pal.ruffCream, colSide: 0xf7f2e8, colBot: 0xf8f4ec },
+          { y: 0.024, z: -0.048, rx: 0.048, ryTop: 0.042, ryBot: 0.046, colTop: pal.coatPrimary, colSide: pal.ruffCream, colBot: 0xf7f2e8 },
+          { y: 0.00, z: 0.012, rx: 0.036, ryTop: 0.034, ryBot: 0.032, colTop: pal.coatDark, colSide: pal.coatPrimary, colBot: pal.ruffCream },
+        ],
+        8,
+        10,
+        true,
+        true,
+        1.0,
+        1.4,
+      );
+      tailB.add(tailLoft, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
       const tailMesh = this.createTrackedMesh(
         tailB,
         this.furVertexMat,
@@ -1366,63 +2311,165 @@ export class WinterFaunaSystem {
       if (tailMesh) tailPivot.add(tailMesh);
     }
 
-    // --- 3. Four Articulated Legs (Root-mounted so planted hooves never slide/float) ---
-    const frontLeft = this.buildFrontLeg(name, 'L', 0.114, 0.80, 0.285, pal);
-    const frontRight = this.buildFrontLeg(name, 'R', -0.114, 0.80, 0.285, pal);
+    // --- 3. Four Anatomical Articulated Legs (3-Joint Front Legs + Contoured Hind Legs) ---
+    const frontLeft = this.buildFrontLeg(name, 'L', 0.114, 0.82, 0.285, pal);
+    const frontRight = this.buildFrontLeg(name, 'R', -0.114, 0.82, 0.285, pal);
     root.add(frontLeft.upper);
     root.add(frontRight.upper);
 
-    const hindLegL = this.buildHindLeg(name, 'L', 0.118, 0.82, -0.32, pal);
-    const hindLegR = this.buildHindLeg(name, 'R', -0.118, 0.82, -0.32, pal);
+    const hindLegL = this.buildHindLeg(name, 'L', 0.118, 0.84, -0.315, pal);
+    const hindLegR = this.buildHindLeg(name, 'R', -0.118, 0.84, -0.315, pal);
     root.add(hindLegL);
     root.add(hindLegR);
 
-    // --- 4. Articulated Arched Neck + Crimson Velvet Collar + 5 Brass Jingle Bells ---
+    // --- 4. Seamless Gracefully Arched Neck + Articulated Velvet Collar & Turned Brass Bells ---
     const neckPivot = new THREE.Group();
     neckPivot.name = `Reindeer_${name}_NeckPivot`;
-    neckPivot.position.set(0, 0.10, 0.32);
+    neckPivot.position.set(0, 0.09, 0.31);
     bodyPivot.add(neckPivot);
+
+    const collarPivot = new THREE.Group();
+    collarPivot.name = `Reindeer_${name}_CollarPivot`;
+    collarPivot.position.set(0, 0.075, 0.050);
+    neckPivot.add(collarPivot);
     {
       const neckFurB = new SculptBucket();
       const collarVelvetB = new SculptBucket();
       const collarBrassB = new SculptBucket();
       const collarLeatherB = new SculptBucket();
 
-      // Gracefully arched muscular reindeer neck rising forward-up
-      const neckTube = buildTaperedSplineTube(
+      // Single continuous 18-station arched neck loft flowing seamlessly from withers/chest into jaw (ZERO rings!)
+      const neckLoft = buildAnatomicalLoft(
         [
-          new THREE.Vector3(0, -0.05, -0.04),
-          new THREE.Vector3(0, 0.11, 0.05),
-          new THREE.Vector3(0, 0.27, 0.13),
-          new THREE.Vector3(0, 0.42, 0.20),
+          {
+            y: -0.135,
+            z: -0.095,
+            rx: 0.140,
+            ryTop: 0.156,
+            ryBot: 0.146,
+            colTop: pal.coatDark,
+            colSide: pal.coatPrimary,
+            colBot: pal.ruffCream,
+            crest: 0.08,
+            dapple: 0.70,
+          },
+          {
+            y: -0.015,
+            z: 0.012,
+            rx: 0.122,
+            ryTop: 0.134,
+            ryBot: 0.132,
+            colTop: pal.coatDark,
+            colSide: pal.coatPrimary,
+            colBot: pal.ruffCream,
+            crest: 0.12,
+            keel: 0.14,
+            dapple: 0.65,
+          },
+          {
+            y: 0.120,
+            z: 0.088,
+            rx: 0.102,
+            ryTop: 0.112,
+            ryBot: 0.112,
+            colTop: pal.coatDark,
+            colSide: pal.coatWarm,
+            colBot: pal.ruffCream,
+            crest: 0.10,
+            keel: 0.18,
+            dapple: 0.55,
+          },
+          {
+            y: 0.258,
+            z: 0.148,
+            rx: 0.083,
+            ryTop: 0.092,
+            ryBot: 0.088,
+            colTop: pal.coatPrimary,
+            colSide: pal.coatWarm,
+            colBot: pal.ruffCream,
+            crest: 0.08,
+            keel: 0.14,
+            dapple: 0.35,
+          },
+          {
+            y: 0.376,
+            z: 0.188,
+            rx: 0.070,
+            ryTop: 0.078,
+            ryBot: 0.068,
+            colTop: pal.coatPrimary,
+            colSide: pal.coatWarm,
+            colBot: pal.ruffCream,
+          },
+          {
+            y: 0.442,
+            z: 0.205,
+            rx: 0.058,
+            ryTop: 0.064,
+            ryBot: 0.052,
+            colTop: pal.coatPrimary,
+            colSide: pal.coatWarm,
+            colBot: pal.muzzlePale,
+          },
         ],
-        0.118,
-        0.072,
-        10,
-        10,
-        0.95,
-        pal.coatPrimary,
-        pal.coatWarm,
+        18,
+        18,
+        true,
+        true,
+        1.2,
+        1.8,
+        isRudolph ? 2.7 : 5.5,
       );
-      neckFurB.add(neckTube, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
+      neckFurB.add(neckLoft, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
 
-      // Lush cascading snowy-cream winter throat mane / ruff tufts
-      neckFurB.add(this.prims.sphere12, 0, 0.06, 0.115, 0.115, 0.13, 0.095, 0.32, 0, 0, pal.ruffCream);
-      neckFurB.add(this.prims.sphere8, 0, 0.175, 0.155, 0.088, 0.105, 0.078, 0.35, 0, 0, pal.ruffCream);
-      neckFurB.add(this.prims.sphere8, 0, 0.285, 0.195, 0.066, 0.082, 0.062, 0.35, 0, 0, pal.ruffCream);
+      // Continuous flowing feathery winter throat mane along front edge of neck (NO stacked marshmallow spheres!)
+      const throatManeMain = buildAnatomicalLoft(
+        [
+          { y: 0.355, z: 0.228, rx: 0.032, ryTop: 0.022, ryBot: 0.018, colTop: 0xf7f2e8, colSide: pal.ruffCream, colBot: pal.ruffCream },
+          { y: 0.240, z: 0.214, rx: 0.060, ryTop: 0.044, ryBot: 0.030, colTop: 0xf8f4ec, colSide: 0xf6efe2, colBot: pal.ruffCream, crest: 0.22 },
+          { y: 0.115, z: 0.178, rx: 0.084, ryTop: 0.056, ryBot: 0.038, colTop: 0xf8f4ec, colSide: 0xf6efe2, colBot: pal.ruffCream, crest: 0.24 },
+          { y: -0.018, z: 0.128, rx: 0.096, ryTop: 0.052, ryBot: 0.040, colTop: 0xf6efe2, colSide: pal.ruffCream, colBot: pal.ruffCream, crest: 0.20 },
+          { y: -0.105, z: 0.092, rx: 0.042, ryTop: 0.022, ryBot: 0.020, colTop: pal.ruffCream, colSide: pal.ruffCream, colBot: pal.ruffCream },
+        ],
+        12,
+        12,
+        true,
+        true,
+        1.0,
+        1.8,
+      );
+      neckFurB.add(throatManeMain, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
 
-      // Festive crimson velvet harness collar encircling the lower neck cleanly
-      const collarY = 0.085;
-      const collarZ = 0.042;
+      // Subtle flanking winter ruff tufts tapering cleanly along lower collar sides
+      for (const side of [-1, 1]) {
+        const sideRuff = buildAnatomicalLoft(
+          [
+            { x: side * 0.058, y: 0.235, z: 0.184, rx: 0.024, ryTop: 0.018, ryBot: 0.022, colTop: pal.ruffCream, colSide: pal.ruffCream, colBot: 0xf7f2e8 },
+            { x: side * 0.078, y: 0.115, z: 0.148, rx: 0.042, ryTop: 0.030, ryBot: 0.036, colTop: pal.ruffCream, colSide: 0xf6efe2, colBot: 0xf8f4ec },
+            { x: side * 0.072, y: -0.025, z: 0.108, rx: 0.038, ryTop: 0.026, ryBot: 0.028, colTop: pal.ruffCream, colSide: pal.ruffCream, colBot: pal.ruffCream },
+            { x: side * 0.048, y: -0.105, z: 0.072, rx: 0.014, ryTop: 0.012, ryBot: 0.012, colTop: pal.ruffCream, colSide: pal.ruffCream, colBot: pal.ruffCream },
+          ],
+          8,
+          10,
+          true,
+          true,
+          1.0,
+          1.5,
+        );
+        neckFurB.add(sideRuff, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
+      }
+
+      // Festive crimson velvet harness collar encircling lower neck (mounted on collarPivot for ripple animation!)
       const collarTiltX = 0.56;
       collarVelvetB.add(
         this.prims.torusThick,
         0,
-        collarY,
-        collarZ,
-        0.138,
-        0.152,
-        0.14,
+        0.010,
+        -0.008,
+        0.136,
+        0.150,
+        0.136,
         collarTiltX + Math.PI * 0.5,
         0,
         0,
@@ -1431,42 +2478,32 @@ export class WinterFaunaSystem {
       collarLeatherB.add(
         this.prims.torusThin,
         0,
-        collarY + 0.008,
-        collarZ - 0.004,
-        0.156,
-        0.168,
-        0.14,
+        0.018,
+        -0.012,
+        0.154,
+        0.166,
+        0.138,
         collarTiltX + Math.PI * 0.5,
         0,
         0,
       );
-      // 5 gleaming shimmering brass jingle bells spaced cleanly along front & lower flanks of collar
+
+      // 5 gleaming turned LatheGeometry brass sleigh bells spaced cleanly around collar front & lower flanks
+      const bellGeo = buildBrassSleighBellGeometry();
       const bellAngles = [-1.18, -0.58, 0.0, 0.58, 1.18];
       for (let bi = 0; bi < bellAngles.length; bi++) {
         const ang = bellAngles[bi];
-        const bx = Math.sin(ang) * 0.158;
+        const bx = Math.sin(ang) * 0.156;
         const fwdCos = Math.cos(ang);
-        const by = collarY - 0.042 - fwdCos * 0.068;
-        const bz = collarZ + 0.04 + fwdCos * 0.128;
-        const bellR = bi === 2 ? 0.029 : 0.024; // slightly larger hero center bell
-        collarBrassB.add(this.prims.sphere8, bx, by, bz, bellR, bellR * 1.04, bellR);
-        collarBrassB.add(
-          this.prims.torusThin,
-          bx,
-          by,
-          bz,
-          bellR * 1.04,
-          bellR * 1.04,
-          bellR * 0.85,
-          Math.PI * 0.5,
-          0,
-          0,
-        );
+        const by = -0.032 - fwdCos * 0.068;
+        const bz = 0.032 + fwdCos * 0.128;
+        const bellR = bi === 2 ? 0.030 : 0.0245; // hero center jingle bell
+        collarBrassB.add(bellGeo, bx, by, bz, bellR, bellR * 1.04, bellR, 0.12, ang, 0);
         // Tiny mounting loop connecting bell to velvet collar
         collarBrassB.add(
           this.prims.torusThin,
           bx,
-          by + bellR * 1.15,
+          by + bellR * 1.16,
           bz - 0.008,
           0.010,
           0.010,
@@ -1476,6 +2513,7 @@ export class WinterFaunaSystem {
           0,
         );
       }
+      bellGeo.dispose();
 
       const neckMesh = this.createTrackedMesh(
         neckFurB,
@@ -1510,15 +2548,15 @@ export class WinterFaunaSystem {
         true,
       );
       if (neckMesh) neckPivot.add(neckMesh);
-      if (collarMesh) neckPivot.add(collarMesh);
-      if (collarStrapMesh) neckPivot.add(collarStrapMesh);
-      if (bellsMesh) neckPivot.add(bellsMesh);
+      if (collarMesh) collarPivot.add(collarMesh);
+      if (collarStrapMesh) collarPivot.add(collarStrapMesh);
+      if (bellsMesh) collarPivot.add(bellsMesh);
     }
 
-    // --- 5. Articulated Head + Glossy Eyes + Twitching Ears + Branching Antlers + Rudolph Nose ---
+    // --- 5. Refined Sculpted Head (Continuous Loft, Brow Ridges, Nostrils, Concave Ears, Antlers) ---
     const headPivot = new THREE.Group();
     headPivot.name = `Reindeer_${name}_HeadPivot`;
-    headPivot.position.set(0, 0.41, 0.195);
+    headPivot.position.set(0, 0.415, 0.200);
     neckPivot.add(headPivot);
 
     const headFurB = new SculptBucket();
@@ -1527,43 +2565,156 @@ export class WinterFaunaSystem {
     const headLeatherB = new SculptBucket();
     const headBrassB = new SculptBucket();
 
-    // Sculpted cranium, warm cheekbones & brow
-    headFurB.add(this.prims.sphere12, 0, 0.045, 0.032, 0.092, 0.094, 0.112, 0, 0, 0, pal.coatPrimary);
-    headFurB.add(this.prims.sphere8, 0, 0.072, 0.068, 0.072, 0.056, 0.082, 0.2, 0, 0, pal.coatWarm);
-    headFurB.add(this.prims.sphere8, 0.052, 0.012, 0.088, 0.052, 0.054, 0.074, 0, 0, 0, pal.coatWarm);
-    headFurB.add(this.prims.sphere8, -0.052, 0.012, 0.088, 0.052, 0.054, 0.074, 0, 0, 0, pal.coatWarm);
+    // Seamless 16-station cranium-to-snout anatomical loft (poll -> broad forehead -> slender nasal bridge -> soft caribou muzzle)
+    const headLoft = buildAnatomicalLoft(
+      [
+        {
+          y: 0.048,
+          z: -0.064,
+          rx: 0.062,
+          ryTop: 0.064,
+          ryBot: 0.056,
+          colTop: pal.coatDark,
+          colSide: pal.coatPrimary,
+          colBot: pal.coatPrimary,
+        },
+        {
+          y: 0.052,
+          z: 0.026,
+          rx: 0.092,
+          ryTop: 0.088,
+          ryBot: 0.080,
+          colTop: pal.coatPrimary,
+          colSide: pal.coatPrimary,
+          colBot: pal.coatWarm,
+          flankFull: 0.06,
+        },
+        {
+          y: 0.038,
+          z: 0.095,
+          rx: 0.082,
+          ryTop: 0.068,
+          ryBot: 0.070,
+          colTop: pal.coatWarm,
+          colSide: pal.coatWarm,
+          colBot: pal.muzzlePale,
+          flankFull: 0.08,
+        },
+        {
+          y: 0.015,
+          z: 0.168,
+          rx: 0.055,
+          ryTop: 0.044,
+          ryBot: 0.046,
+          colTop: pal.coatWarm,
+          colSide: pal.coatWarm,
+          colBot: pal.muzzlePale,
+        },
+        {
+          y: -0.004,
+          z: 0.236,
+          rx: 0.049,
+          ryTop: 0.038,
+          ryBot: 0.038,
+          colTop: pal.muzzlePale,
+          colSide: pal.muzzlePale,
+          colBot: pal.ruffCream,
+        },
+        {
+          y: -0.011,
+          z: 0.282,
+          rx: 0.037,
+          ryTop: 0.029,
+          ryBot: 0.026,
+          colTop: pal.muzzlePale,
+          colSide: pal.muzzlePale,
+          colBot: pal.ruffCream,
+        },
+      ],
+      16,
+      18,
+      true,
+      true,
+      1.0,
+      1.6,
+    );
+    headFurB.add(headLoft, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
 
-    // Graceful tapered deer snout / muzzle sloping gently downward-forward
-    headFurB.add(this.prims.taperCyl8, 0, 0.008, 0.168, 0.066, 0.185, 0.058, 1.72, 0, 0, pal.coatWarm);
-    headFurB.add(this.prims.sphere8, 0, -0.015, 0.245, 0.048, 0.044, 0.058, 0, 0, 0, pal.muzzlePale);
-    // Soft pale lower jaw & creamy chin
-    headFurB.add(this.prims.sphere8, 0, -0.038, 0.165, 0.046, 0.034, 0.095, 0.12, 0, 0, pal.muzzlePale);
-    headFurB.add(this.prims.sphere8, 0, -0.034, 0.242, 0.034, 0.024, 0.042, 0, 0, 0, pal.ruffCream);
+    // Sculpted soft pale lower jaw & creamy chin tapering seamlessly under muzzle
+    const jawLoft = buildAnatomicalLoft(
+      [
+        { y: -0.026, z: 0.065, rx: 0.052, ryTop: 0.024, ryBot: 0.028, colTop: pal.coatWarm, colSide: pal.muzzlePale, colBot: pal.ruffCream },
+        { y: -0.038, z: 0.165, rx: 0.042, ryTop: 0.020, ryBot: 0.024, colTop: pal.muzzlePale, colSide: pal.muzzlePale, colBot: pal.ruffCream },
+        { y: -0.036, z: 0.244, rx: 0.030, ryTop: 0.016, ryBot: 0.018, colTop: pal.muzzlePale, colSide: pal.ruffCream, colBot: 0xf7f2e8 },
+        { y: -0.032, z: 0.270, rx: 0.014, ryTop: 0.010, ryBot: 0.010, colTop: pal.ruffCream, colSide: 0xf7f2e8, colBot: 0xf7f2e8 },
+      ],
+      8,
+      10,
+      true,
+      true,
+      1.0,
+      1.2,
+    );
+    headFurB.add(jawLoft, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
 
-    // Subtle soft pale cream eye-ring highlights
-    headFurB.add(this.prims.sphere8, 0.064, 0.046, 0.092, 0.025, 0.026, 0.020, 0, 0.3, 0, pal.muzzlePale);
-    headFurB.add(this.prims.sphere8, -0.064, 0.046, 0.092, 0.025, 0.026, 0.020, 0, -0.3, 0, pal.muzzlePale);
+    // Gentle sculpted orbital brow ridges & pale warm eye-ring contours
+    for (const side of [-1, 1]) {
+      const browArch = buildTaperedSplineTube(
+        [
+          new THREE.Vector3(side * 0.044, 0.066, 0.066),
+          new THREE.Vector3(side * 0.068, 0.072, 0.095),
+          new THREE.Vector3(side * 0.060, 0.056, 0.125),
+        ],
+        0.0135,
+        0.0095,
+        7,
+        6,
+        0.9,
+        pal.coatPrimary,
+        pal.coatWarm,
+      );
+      headFurB.add(browArch, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
+      // Soft pale cream lower eye-ring highlight framing expressive eyes
+      headFurB.add(this.prims.sphere8, side * 0.064, 0.044, 0.094, 0.024, 0.025, 0.021, 0, side * 0.28, 0, pal.muzzlePale);
+      // Delicate raised pale nostril wing rim framing recessed dark nostril
+      headFurB.add(this.prims.torusThin, side * 0.026, -0.019, 0.266, 0.0115, 0.0085, 0.009, 0.22, side * 0.65, 0, pal.muzzlePale);
+    }
 
     // Expressive large glossy dark deer eyes with warm lantern catchlights
-    headEyeB.add(this.prims.sphere8, 0.069, 0.046, 0.098, 0.0205, 0.0215, 0.0185);
-    headEyeB.add(this.prims.sphere8, -0.069, 0.046, 0.098, 0.0205, 0.0215, 0.0185);
+    headEyeB.add(this.prims.sphere12, 0.069, 0.046, 0.098, 0.0205, 0.0215, 0.0185);
+    headEyeB.add(this.prims.sphere12, -0.069, 0.046, 0.098, 0.0205, 0.0215, 0.0185);
 
-    // Subtle dark nostrils on snout sides (exact origin of cold-air breath wisps!)
-    headSmoothB.add(this.prims.sphere8, 0.024, -0.022, 0.272, 0.010, 0.008, 0.009, 0, 0, 0, pal.hoofDark);
-    headSmoothB.add(this.prims.sphere8, -0.024, -0.022, 0.272, 0.010, 0.008, 0.009, 0, 0, 0, pal.hoofDark);
+    // Recessed expressive dark nostrils (exact origin of cold-air breath wisps!) + subtle gentle smile crease
+    headSmoothB.add(this.prims.sphere8, 0.025, -0.020, 0.270, 0.0095, 0.0068, 0.0085, 0.2, 0.45, -0.2, pal.hoofDark);
+    headSmoothB.add(this.prims.sphere8, -0.025, -0.020, 0.270, 0.0095, 0.0068, 0.0085, 0.2, -0.45, 0.2, pal.hoofDark);
+    const smileCurve = buildTaperedSplineTube(
+      [
+        new THREE.Vector3(-0.028, -0.029, 0.244),
+        new THREE.Vector3(0, -0.032, 0.269),
+        new THREE.Vector3(0.028, -0.029, 0.244),
+      ],
+      0.0032,
+      0.0032,
+      6,
+      5,
+      1.0,
+      0x3a261e,
+      0x3a261e,
+    );
+    headSmoothB.add(smileCurve, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
 
     // Elegant burgundy leather holiday halter headstall + tiny cheek brass rings
-    headLeatherB.add(this.prims.torusThin, 0, -0.008, 0.195, 0.056, 0.054, 0.08, 0.18, 0, 0);
-    headLeatherB.add(this.prims.torusThin, 0, 0.058, 0.042, 0.094, 0.096, 0.08, 1.15, 0, 0);
-    headBrassB.add(this.prims.torusThin, 0.058, -0.006, 0.186, 0.014, 0.014, 0.014, 0, Math.PI * 0.5, 0);
-    headBrassB.add(this.prims.torusThin, -0.058, -0.006, 0.186, 0.014, 0.014, 0.014, 0, Math.PI * 0.5, 0);
+    headLeatherB.add(this.prims.torusThin, 0, -0.006, 0.194, 0.056, 0.052, 0.08, 0.18, 0, 0);
+    headLeatherB.add(this.prims.torusThin, 0, 0.056, 0.042, 0.095, 0.094, 0.08, 1.15, 0, 0);
+    headBrassB.add(this.prims.torusThin, 0.057, -0.005, 0.185, 0.014, 0.014, 0.014, 0, Math.PI * 0.5, 0);
+    headBrassB.add(this.prims.torusThin, -0.057, -0.005, 0.185, 0.014, 0.014, 0.014, 0, Math.PI * 0.5, 0);
 
     // Sculpted Branching Ivory-Wood Antlers (main beam + 3 tines per side!)
     this.addBranchingAntlers(headSmoothB, pal, isRudolph ? 1.0 : 0.94);
 
     // Dasher's velvety dark deer nose (Rudolph gets his iconic glowing ruby nose mesh below!)
     if (!isRudolph) {
-      headSmoothB.add(this.prims.sphere8, 0, -0.011, 0.283, 0.029, 0.024, 0.024, 0, 0, 0, 0x2a1c17);
+      headSmoothB.add(this.prims.sphere12, 0, -0.010, 0.285, 0.028, 0.023, 0.023, 0, 0, 0, 0x2a1c17);
     }
 
     const headParts: Array<THREE.Mesh | null> = [
@@ -1582,7 +2733,7 @@ export class WinterFaunaSystem {
     let rudolphLight: THREE.PointLight | null = null;
     if (isRudolph) {
       const noseB = new SculptBucket();
-      noseB.add(this.prims.sphere12, 0, -0.009, 0.288, 0.036, 0.033, 0.034);
+      noseB.add(this.prims.sphere12, 0, -0.008, 0.289, 0.036, 0.033, 0.034);
       const noseMesh = this.createTrackedMesh(
         noseB,
         this.rudolphNoseMat,
@@ -1621,7 +2772,7 @@ export class WinterFaunaSystem {
       if (lidMesh) eyelidPivot.add(lidMesh);
     }
 
-    // Articulated Twitching Left & Right Ears
+    // Articulated Twitching Left & Right Concave Ears
     const earL = this.buildReindeerEar(name, 'L', 1, pal);
     const earR = this.buildReindeerEar(name, 'R', -1, pal);
     headPivot.add(earL);
@@ -1636,6 +2787,7 @@ export class WinterFaunaSystem {
       bodyPivot,
       torsoMesh,
       neckPivot,
+      collarPivot,
       headPivot,
       eyelidPivot,
       earL,
@@ -1643,8 +2795,10 @@ export class WinterFaunaSystem {
       tailPivot,
       frontLegL: frontLeft.upper,
       frontShinL: frontLeft.lower,
+      frontFetlockL: frontLeft.fetlock,
       frontLegR: frontRight.upper,
       frontShinR: frontRight.lower,
+      frontFetlockR: frontRight.fetlock,
       hindLegL,
       hindLegR,
       rudolphLight,
@@ -1670,7 +2824,12 @@ export class WinterFaunaSystem {
       pawTimer: 0,
       pawCooldown: isRudolph ? 4.2 : 7.8,
       pawUseLeft: pawLeftOnly || !isRudolph,
-      pawPoofEmitted: false,
+      pawPoofCount: 0,
+      headShakeTimer: 0,
+      headShakeCooldown: isRudolph ? 6.8 + this.rng() * 3.5 : 10.2 + this.rng() * 4.2,
+      headShakeFleckStage: 0,
+      collarRoll: 0,
+      collarRollVel: 0,
       breathTimer: isRudolph ? 1.1 : 2.5,
       petTimer: 0,
       treatIndex: isRudolph ? 0 : 1,
@@ -1685,15 +2844,27 @@ export class WinterFaunaSystem {
   ): THREE.Group {
     const ear = new THREE.Group();
     ear.name = `Reindeer_${name}_Ear${sideLabel}`;
-    ear.position.set(sideSign * 0.072, 0.095, -0.012);
+    ear.position.set(sideSign * 0.072, 0.094, -0.012);
     ear.rotation.set(-0.18, sideSign * 0.25, -sideSign * 0.68);
 
     const earB = new SculptBucket();
-    // Outer chestnut cupped leaf ear
-    earB.add(this.prims.sphere8, 0, 0.068, -0.004, 0.032, 0.076, 0.018, 0, 0, 0, pal.coatPrimary);
-    earB.add(this.prims.cone8, 0, 0.138, -0.004, 0.022, 0.044, 0.013, 0, 0, 0, pal.coatDark);
-    // Warm pale inner-ear fur lining
-    earB.add(this.prims.sphere8, 0, 0.064, 0.008, 0.021, 0.056, 0.010, 0, 0, 0, 0xe2cab8);
+    // True 3D cupped leaf ear with soft warm pinkish-cream inner-ear concavity & outer chestnut shell
+    const earShell = buildCuppedEarGeometry(pal);
+    earB.add(earShell, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
+
+    // Delicate pale inner-ear winter fur tuft nestled inside the concave ear base
+    const tuftGeo = buildAnatomicalLoft(
+      [
+        { y: 0.014, z: 0.002, rx: 0.013, ryTop: 0.005, ryBot: 0.004, colTop: pal.ruffCream, colSide: pal.ruffCream, colBot: pal.ruffCream },
+        { y: 0.048, z: 0.004, rx: 0.010, ryTop: 0.004, ryBot: 0.003, colTop: 0xf6ede2, colSide: pal.ruffCream, colBot: pal.ruffCream },
+        { y: 0.078, z: 0.000, rx: 0.003, ryTop: 0.002, ryBot: 0.002, colTop: 0xf7f0e6, colSide: 0xf7f0e6, colBot: 0xf7f0e6 },
+      ],
+      4,
+      6,
+      true,
+      true,
+    );
+    earB.add(tuftGeo, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
 
     const mesh = this.createTrackedMesh(
       earB,
@@ -1810,15 +2981,32 @@ export class WinterFaunaSystem {
     y: number,
     z: number,
     pal: ReindeerCoatPalette,
-  ): { upper: THREE.Group; lower: THREE.Group } {
+  ): { upper: THREE.Group; lower: THREE.Group; fetlock: THREE.Group } {
     const upper = new THREE.Group();
     upper.name = `Reindeer_${name}_FrontLeg${sideLabel}`;
     upper.position.set(x, y, z);
 
-    // Upper shoulder + forearm extending y = 0 down to carpal knee at y = -0.38
+    // Joint 1: Muscular shoulder + contoured forearm tapering gracefully to carpal knee at y = -0.37
+    // (Note: downward loft T=(0,-1,0) => U=(0,0,+1) front of leg, -U=(0,0,-1) rear elbow/tendon)
     const upperB = new SculptBucket();
-    upperB.add(this.prims.sphere8, 0, 0.0, 0, 0.068, 0.088, 0.072, 0, 0, 0, pal.coatPrimary);
-    upperB.add(this.prims.taperCyl8, 0, -0.19, 0.004, 0.056, 0.38, 0.060, Math.PI, 0, 0, pal.coatPrimary);
+    const upperLoft = buildAnatomicalLoft(
+      [
+        { y: 0.088, z: -0.006, rx: 0.052, ryTop: 0.068, ryBot: 0.064, colTop: pal.coatPrimary, colSide: pal.coatPrimary, colBot: pal.coatPrimary },
+        { y: 0.015, z: -0.002, rx: 0.066, ryTop: 0.080, ryBot: 0.084, colTop: pal.coatPrimary, colSide: pal.coatPrimary, colBot: pal.coatWarm, dapple: 0.55 },
+        { y: -0.095, z: -0.014, rx: 0.052, ryTop: 0.058, ryBot: 0.068, colTop: pal.coatPrimary, colSide: pal.coatPrimary, colBot: pal.coatDark, dapple: 0.40 },
+        { y: -0.235, z: 0.000, rx: 0.036, ryTop: 0.040, ryBot: 0.042, colTop: pal.coatPrimary, colSide: pal.coatDark, colBot: pal.coatDark },
+        { y: -0.335, z: 0.004, rx: 0.031, ryTop: 0.034, ryBot: 0.035, colTop: pal.coatDark, colSide: pal.coatDark, colBot: pal.coatDark },
+        { y: -0.372, z: 0.005, rx: 0.035, ryTop: 0.039, ryBot: 0.037, colTop: pal.coatDark, colSide: pal.coatDark, colBot: pal.coatDark },
+        { y: -0.392, z: 0.004, rx: 0.022, ryTop: 0.024, ryBot: 0.024, colTop: pal.coatDark, colSide: pal.coatDark, colBot: pal.coatDark },
+      ],
+      12,
+      14,
+      true,
+      true,
+      0.9,
+      2.0,
+    );
+    upperB.add(upperLoft, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
     const upperMesh = this.createTrackedMesh(
       upperB,
       this.furVertexMat,
@@ -1829,26 +3017,93 @@ export class WinterFaunaSystem {
     );
     if (upperMesh) upper.add(upperMesh);
 
-    // Articulated lower front leg (carpal knee -> cannon bone -> pale fetlock -> cloven hoof at y=-0.42)
+    // Joint 2: Articulated carpal knee -> slender anatomical cannon bone -> contoured fetlock at y = -0.33
     const lower = new THREE.Group();
     lower.name = `Reindeer_${name}_FrontShin${sideLabel}`;
-    lower.position.set(0, -0.38, 0.004);
+    lower.position.set(0, -0.37, 0.004);
     upper.add(lower);
 
     const lowerFurB = new SculptBucket();
-    const hoofB = new SculptBucket();
-    lowerFurB.add(this.prims.sphere8, 0, 0, 0, 0.036, 0.038, 0.038, 0, 0, 0, pal.coatDark);
-    lowerFurB.add(this.prims.taperCyl8, 0, -0.175, -0.002, 0.031, 0.34, 0.033, Math.PI, 0, 0, pal.coatDark);
-    // Cozy pale snowy winter fetlock tuft above hoof
-    lowerFurB.add(this.prims.sphere8, 0, -0.345, 0.006, 0.031, 0.030, 0.034, 0, 0, 0, pal.ruffCream);
-    // Split cloven dark espresso-charcoal hooves resting flat at y = -0.42 (world y = 0.0)
-    hoofB.add(this.prims.taperCyl8, -0.015, -0.392, 0.016, 0.018, 0.056, 0.029, 0.14, 0, 0, pal.hoofDark);
-    hoofB.add(this.prims.taperCyl8, 0.015, -0.392, 0.016, 0.018, 0.056, 0.029, 0.14, 0, 0, pal.hoofDark);
+    const lowerLoft = buildAnatomicalLoft(
+      [
+        { y: 0.024, z: 0.000, rx: 0.026, ryTop: 0.028, ryBot: 0.026, colTop: pal.coatDark, colSide: pal.coatDark, colBot: pal.coatDark },
+        { y: 0.000, z: 0.002, rx: 0.035, ryTop: 0.038, ryBot: 0.036, colTop: pal.coatDark, colSide: pal.coatDark, colBot: pal.coatDark },
+        { y: -0.055, z: -0.001, rx: 0.026, ryTop: 0.029, ryBot: 0.030, colTop: pal.coatDark, colSide: pal.coatDark, colBot: pal.coatDark },
+        { y: -0.175, z: -0.002, rx: 0.023, ryTop: 0.025, ryBot: 0.029, colTop: pal.coatDark, colSide: pal.coatDark, colBot: pal.coatDark },
+        { y: -0.285, z: -0.001, rx: 0.024, ryTop: 0.026, ryBot: 0.028, colTop: pal.coatDark, colSide: pal.coatDark, colBot: pal.ruffCream },
+        { y: -0.330, z: 0.002, rx: 0.029, ryTop: 0.031, ryBot: 0.035, colTop: pal.ruffCream, colSide: pal.ruffCream, colBot: 0xf6f0e4 },
+        { y: -0.346, z: 0.004, rx: 0.021, ryTop: 0.022, ryBot: 0.023, colTop: pal.ruffCream, colSide: pal.ruffCream, colBot: pal.ruffCream },
+      ],
+      10,
+      12,
+      true,
+      true,
+      0.8,
+      2.2,
+    );
+    lowerFurB.add(lowerLoft, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
+
+    // Feathery rear fetlock winter fur tuft
+    const fetlockTuft = buildAnatomicalLoft(
+      [
+        { y: -0.295, z: -0.022, rx: 0.017, ryTop: 0.012, ryBot: 0.016, colTop: pal.ruffCream, colSide: pal.ruffCream, colBot: 0xf7f2e8 },
+        { y: -0.338, z: -0.034, rx: 0.020, ryTop: 0.014, ryBot: 0.016, colTop: 0xf7f2e8, colSide: pal.ruffCream, colBot: pal.ruffCream },
+        { y: -0.364, z: -0.038, rx: 0.007, ryTop: 0.006, ryBot: 0.006, colTop: 0xf8f4ec, colSide: 0xf8f4ec, colBot: 0xf8f4ec },
+      ],
+      5,
+      8,
+      true,
+      true,
+    );
+    lowerFurB.add(fetlockTuft, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
 
     const lowerFurMesh = this.createTrackedMesh(
       lowerFurB,
       this.furVertexMat,
       `Reindeer_${name}_FrontLower${sideLabel}`,
+      true,
+      false,
+      true,
+    );
+    if (lowerFurMesh) lower.add(lowerFurMesh);
+
+    // Joint 3: Articulated Fetlock / Sloped Pastern / Coronet / Split Cloven Hooves (sole flat at y = -0.12 => world y = 0.0)
+    const fetlock = new THREE.Group();
+    fetlock.name = `Reindeer_${name}_FrontFetlock${sideLabel}`;
+    fetlock.position.set(0, -0.33, 0.002);
+    lower.add(fetlock);
+
+    const pasternFurB = new SculptBucket();
+    const hoofB = new SculptBucket();
+
+    const pasternLoft = buildAnatomicalLoft(
+      [
+        { y: 0.018, z: 0.000, rx: 0.024, ryTop: 0.026, ryBot: 0.028, colTop: pal.ruffCream, colSide: pal.ruffCream, colBot: pal.ruffCream },
+        { y: -0.012, z: 0.006, rx: 0.025, ryTop: 0.026, ryBot: 0.028, colTop: pal.ruffCream, colSide: 0xf6efe2, colBot: 0xf6efe2 },
+        { y: -0.048, z: 0.016, rx: 0.024, ryTop: 0.025, ryBot: 0.026, colTop: 0xf6efe2, colSide: pal.ruffCream, colBot: pal.ruffCream },
+        { y: -0.074, z: 0.022, rx: 0.028, ryTop: 0.029, ryBot: 0.030, colTop: pal.ruffCream, colSide: pal.ruffCream, colBot: pal.coatDark },
+      ],
+      6,
+      10,
+      true,
+      true,
+      0.8,
+      1.6,
+    );
+    pasternFurB.add(pasternLoft, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
+
+    // Sculpted split cloven caribou hooves (LatheGeometry halves with crisp central cleft, flat sole at y = -0.120)
+    const hoofHalfGeo = buildClovenHoofHalfGeometry(pal.hoofDark);
+    hoofB.add(hoofHalfGeo, -0.0155, -0.120, 0.016, 1, 1, 1, 0, -0.08, 0, 0xffffff, false);
+    hoofB.add(hoofHalfGeo, 0.0155, -0.120, 0.016, 1, 1, 1, 0, 0.08, 0, 0xffffff, true);
+    // Tiny rear caribou dewclaws above pastern heel
+    hoofB.add(this.prims.cone8, -0.013, -0.032, -0.024, 0.007, 0.022, 0.008, -2.55, 0, 0, pal.hoofDark);
+    hoofB.add(this.prims.cone8, 0.013, -0.032, -0.024, 0.007, 0.022, 0.008, -2.55, 0, 0, pal.hoofDark);
+
+    const pasternMesh = this.createTrackedMesh(
+      pasternFurB,
+      this.furVertexMat,
+      `Reindeer_${name}_FrontPastern${sideLabel}`,
       true,
       false,
       true,
@@ -1861,10 +3116,10 @@ export class WinterFaunaSystem {
       false,
       true,
     );
-    if (lowerFurMesh) lower.add(lowerFurMesh);
-    if (hoofMesh) lower.add(hoofMesh);
+    if (pasternMesh) fetlock.add(pasternMesh);
+    if (hoofMesh) fetlock.add(hoofMesh);
 
-    return { upper, lower };
+    return { upper, lower, fetlock };
   }
 
   private buildHindLeg(
@@ -1882,17 +3137,49 @@ export class WinterFaunaSystem {
     const furB = new SculptBucket();
     const hoofB = new SculptBucket();
 
-    // Sculpted deer hindquarters: muscular thigh -> backward-angled hock -> vertical cannon bone -> cloven hoof at y=-0.82
-    furB.add(this.prims.sphere8, 0, 0.02, 0.01, 0.076, 0.115, 0.095, 0.18, 0, 0, pal.coatPrimary);
-    furB.add(this.prims.taperCyl8, 0, -0.185, -0.039, 0.068, 0.378, 0.076, Math.PI + 0.208, 0, 0, pal.coatPrimary);
-    // Iconic angular deer hock joint at (0, -0.37, -0.078)
-    furB.add(this.prims.sphere8, 0, -0.37, -0.078, 0.038, 0.044, 0.046, 0, 0, 0, pal.coatDark);
-    furB.add(this.prims.taperCyl8, 0, -0.558, -0.046, 0.032, 0.382, 0.034, Math.PI - 0.169, 0, 0, pal.coatDark);
-    // Pale cream fetlock tuft
-    furB.add(this.prims.sphere8, 0, -0.745, -0.014, 0.032, 0.030, 0.035, 0, 0, 0, pal.ruffCream);
-    // Split cloven dark hooves flat at y = -0.82 (world y = 0.0)
-    hoofB.add(this.prims.taperCyl8, -0.015, -0.792, 0.002, 0.018, 0.056, 0.029, 0.14, 0, 0, pal.hoofDark);
-    hoofB.add(this.prims.taperCyl8, 0.015, -0.792, 0.002, 0.018, 0.056, 0.029, 0.14, 0, 0, pal.hoofDark);
+    // Continuous 18-station anatomical hind leg: muscular haunch -> stifle -> gaskin -> angular deer hock -> cannon -> fetlock -> sloped pastern
+    const hindLoft = buildAnatomicalLoft(
+      [
+        { y: 0.095, z: 0.010, rx: 0.062, ryTop: 0.088, ryBot: 0.086, colTop: pal.coatPrimary, colSide: pal.coatPrimary, colBot: pal.coatPrimary },
+        { y: 0.015, z: 0.018, rx: 0.076, ryTop: 0.106, ryBot: 0.102, colTop: pal.coatPrimary, colSide: pal.coatPrimary, colBot: pal.coatWarm, dapple: 0.65 },
+        { y: -0.095, z: 0.028, rx: 0.062, ryTop: 0.078, ryBot: 0.074, colTop: pal.coatPrimary, colSide: pal.coatPrimary, colBot: pal.coatDark, dapple: 0.50 },
+        { y: -0.235, z: -0.032, rx: 0.042, ryTop: 0.048, ryBot: 0.056, colTop: pal.coatPrimary, colSide: pal.coatDark, colBot: pal.coatDark },
+        { y: -0.372, z: -0.094, rx: 0.031, ryTop: 0.038, ryBot: 0.052, colTop: pal.coatDark, colSide: pal.coatDark, colBot: pal.coatDark, keel: 0.16 },
+        { y: -0.455, z: -0.080, rx: 0.025, ryTop: 0.028, ryBot: 0.033, colTop: pal.coatDark, colSide: pal.coatDark, colBot: pal.coatDark },
+        { y: -0.585, z: -0.050, rx: 0.023, ryTop: 0.025, ryBot: 0.028, colTop: pal.coatDark, colSide: pal.coatDark, colBot: pal.coatDark },
+        { y: -0.715, z: -0.018, rx: 0.029, ryTop: 0.031, ryBot: 0.035, colTop: pal.ruffCream, colSide: pal.ruffCream, colBot: 0xf6efe2 },
+        { y: -0.768, z: -0.002, rx: 0.025, ryTop: 0.026, ryBot: 0.027, colTop: 0xf6efe2, colSide: pal.ruffCream, colBot: pal.ruffCream },
+        { y: -0.794, z: 0.006, rx: 0.028, ryTop: 0.029, ryBot: 0.030, colTop: pal.ruffCream, colSide: pal.ruffCream, colBot: pal.coatDark },
+      ],
+      18,
+      14,
+      true,
+      true,
+      0.9,
+      2.0,
+    );
+    furB.add(hindLoft, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
+
+    // Feathery rear hind fetlock winter fur tuft
+    const hindFetlockTuft = buildAnatomicalLoft(
+      [
+        { y: -0.680, z: -0.042, rx: 0.017, ryTop: 0.012, ryBot: 0.016, colTop: pal.ruffCream, colSide: pal.ruffCream, colBot: 0xf7f2e8 },
+        { y: -0.722, z: -0.052, rx: 0.020, ryTop: 0.014, ryBot: 0.016, colTop: 0xf7f2e8, colSide: pal.ruffCream, colBot: pal.ruffCream },
+        { y: -0.748, z: -0.054, rx: 0.007, ryTop: 0.006, ryBot: 0.006, colTop: 0xf8f4ec, colSide: 0xf8f4ec, colBot: 0xf8f4ec },
+      ],
+      5,
+      8,
+      true,
+      true,
+    );
+    furB.add(hindFetlockTuft, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
+
+    // Sculpted split cloven dark hooves flat at y = -0.840 (world y = 0.000m) + tiny dewclaws
+    const hoofHalfGeo = buildClovenHoofHalfGeometry(pal.hoofDark);
+    hoofB.add(hoofHalfGeo, -0.0155, -0.840, 0.002, 1, 1, 1, 0, -0.08, 0, 0xffffff, false);
+    hoofB.add(hoofHalfGeo, 0.0155, -0.840, 0.002, 1, 1, 1, 0, 0.08, 0, 0xffffff, true);
+    hoofB.add(this.prims.cone8, -0.013, -0.752, -0.040, 0.007, 0.022, 0.008, -2.55, 0, 0, pal.hoofDark);
+    hoofB.add(this.prims.cone8, 0.013, -0.752, -0.040, 0.007, 0.022, 0.008, -2.55, 0, 0, pal.hoofDark);
 
     const furMesh = this.createTrackedMesh(
       furB,
@@ -1931,7 +3218,7 @@ export class WinterFaunaSystem {
       : this.world.groundSampler(r1x, r1z).height + 2.94;
 
     this.robins.push(
-      this.buildSingleRobin('Pippin', r1x, r1y, r1z, 0.72, 0.6),
+      this.buildSingleRobin('Pippin', r1x, r1y, r1z, 0.72, 0.6, 0.050, 0.45),
     );
 
     // Robin 2 ("Bramble"): Perched near Stall 3 Toymaker on a handcrafted snow-blanketed
@@ -1942,7 +3229,7 @@ export class WinterFaunaSystem {
     const perchTopY = this.buildRobinPerchPost(r2x, r2GroundY, r2z);
 
     this.robins.push(
-      this.buildSingleRobin('Bramble', r2x, perchTopY, r2z, -0.58, 3.1),
+      this.buildSingleRobin('Bramble', r2x, perchTopY, r2z, -0.58, 3.1, 0.068, 1.85),
     );
   }
 
@@ -2007,6 +3294,8 @@ export class WinterFaunaSystem {
     z: number,
     baseYaw: number,
     phase: number,
+    perchHopRadius: number,
+    perchCurvature: number,
   ): RobinActor {
     const root = new THREE.Group();
     root.name = `WinterRobin_${name}`;
@@ -2028,19 +3317,27 @@ export class WinterFaunaSystem {
     const wingBarBuff = 0xa6835c;
     const beakCharcoal = 0x201a17;
 
-    // 1. Plump fluffed winter body + vibrant robin-red chest + dainty perching legs
+    // 1. Plump sculpted teardrop winter robin torso + vibrant robin-red chest + dainty perching legs
     const bodyB = new SculptBucket();
     const legB = new SculptBucket();
 
-    // Round puffed warm olive-brown back & rump
-    bodyB.add(this.prims.sphere12, 0, 0.095, -0.008, 0.060, 0.056, 0.072, -0.25, 0, 0, backBrown);
-    // Prominent bright festive robin-red breast puff
-    bodyB.add(this.prims.sphere12, 0, 0.098, 0.022, 0.054, 0.052, 0.054, 0, 0, 0, breastRed);
-    bodyB.add(this.prims.sphere8, 0, 0.088, 0.044, 0.038, 0.036, 0.032, 0, 0, 0, breastGlow);
-    // Soft pale grey plumage border along flanks + creamy snowy lower belly
-    bodyB.add(this.prims.sphere8, 0, 0.062, -0.005, 0.045, 0.032, 0.056, 0, 0, 0, bellyCream);
-    bodyB.add(this.prims.sphere8, 0.044, 0.104, 0.012, 0.018, 0.030, 0.032, 0, 0, 0, napeGrey);
-    bodyB.add(this.prims.sphere8, -0.044, 0.104, 0.012, 0.018, 0.030, 0.032, 0, 0, 0, napeGrey);
+    const robinTorsoLoft = buildAnatomicalLoft(
+      [
+        { y: 0.088, z: -0.072, rx: 0.018, ryTop: 0.016, ryBot: 0.014, colTop: backDark, colSide: backBrown, colBot: bellyCream },
+        { y: 0.086, z: -0.044, rx: 0.048, ryTop: 0.042, ryBot: 0.036, colTop: backBrown, colSide: backBrown, colBot: bellyCream },
+        { y: 0.094, z: -0.006, rx: 0.060, ryTop: 0.056, ryBot: 0.050, colTop: backBrown, colSide: napeGrey, colBot: bellyCream },
+        { y: 0.104, z: 0.032, rx: 0.054, ryTop: 0.050, ryBot: 0.052, colTop: napeGrey, colSide: breastRed, colBot: breastGlow, keel: 0.14 },
+        { y: 0.100, z: 0.064, rx: 0.032, ryTop: 0.028, ryBot: 0.030, colTop: breastRed, colSide: breastGlow, colBot: breastGlow },
+        { y: 0.094, z: 0.076, rx: 0.012, ryTop: 0.011, ryBot: 0.011, colTop: breastGlow, colSide: breastGlow, colBot: breastGlow },
+      ],
+      12,
+      14,
+      true,
+      true,
+      1.0,
+      1.2,
+    );
+    bodyB.add(robinTorsoLoft, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
 
     // Dainty dark perching legs & 3-toe claws seated cleanly on y = 0.0
     for (const side of [-1, 1]) {
@@ -2071,7 +3368,7 @@ export class WinterFaunaSystem {
     if (bodyMesh) bodyPivot.add(bodyMesh);
     if (legMesh) bodyPivot.add(legMesh);
 
-    // 2. Perky Upturned Tail Pivot
+    // 2. Perky Upturned Fanned Tail Pivot
     const tailPivot = new THREE.Group();
     tailPivot.name = `WinterRobin_${name}_TailPivot`;
     tailPivot.position.set(0, 0.088, -0.068);
@@ -2079,9 +3376,9 @@ export class WinterFaunaSystem {
     bodyPivot.add(tailPivot);
     {
       const tailB = new SculptBucket();
-      tailB.add(this.prims.box, 0, 0.004, -0.044, 0.032, 0.009, 0.088, 0, 0, 0, backDark);
-      tailB.add(this.prims.box, 0.012, 0.003, -0.042, 0.014, 0.008, 0.082, 0, -0.14, 0, backBrown);
-      tailB.add(this.prims.box, -0.012, 0.003, -0.042, 0.014, 0.008, 0.082, 0, 0.14, 0, backBrown);
+      tailB.add(this.prims.box, 0, 0.004, -0.046, 0.028, 0.008, 0.092, 0, 0, 0, backDark);
+      tailB.add(this.prims.box, 0.013, 0.003, -0.043, 0.014, 0.007, 0.084, 0, -0.16, 0, backBrown);
+      tailB.add(this.prims.box, -0.013, 0.003, -0.043, 0.014, 0.007, 0.084, 0, 0.16, 0, backBrown);
       const tailMesh = this.createTrackedMesh(
         tailB,
         this.furVertexMat,
@@ -2093,7 +3390,7 @@ export class WinterFaunaSystem {
       if (tailMesh) tailPivot.add(tailMesh);
     }
 
-    // 3. Articulated Left & Right Wings (for occasional crisp flutter!)
+    // 3. Articulated Left & Right Wings (for crisp wing-tucks & flutter arcs!)
     const wingL = this.buildRobinWing(name, 'L', 1, backDark, wingBarBuff);
     const wingR = this.buildRobinWing(name, 'R', -1, backDark, wingBarBuff);
     bodyPivot.add(wingL);
@@ -2102,7 +3399,7 @@ export class WinterFaunaSystem {
     // 4. Playful Tilting Head Pivot (crisp glossy eyes, red face bib, tiny pointed beak!)
     const headPivot = new THREE.Group();
     headPivot.name = `WinterRobin_${name}_HeadPivot`;
-    headPivot.position.set(0, 0.148, 0.024);
+    headPivot.position.set(0, 0.146, 0.024);
     bodyPivot.add(headPivot);
     {
       const hFurB = new SculptBucket();
@@ -2140,6 +3437,8 @@ export class WinterFaunaSystem {
       position: new THREE.Vector3(x, y, z),
       baseYaw,
       phase,
+      perchHopRadius,
+      perchCurvature,
       headYaw: 0,
       headPitch: 0,
       headRoll: 0,
@@ -2147,12 +3446,28 @@ export class WinterFaunaSystem {
       targetHeadPitch: 0.05,
       targetHeadRoll: 0.14,
       headHoldTimer: 0.9 + this.rng() * 1.4,
+      doubleTiltStage: 0,
+      doubleTiltDir: 1,
+      perchOffsetX: 0,
+      perchOffsetZ: 0,
       hopTimer: 0,
-      hopCooldown: 2.6 + this.rng() * 3.4,
-      hopYawOffset: 0,
+      hopDuration: 0.30,
+      hopCooldown: 2.2 + this.rng() * 2.8,
+      hopStartX: 0,
+      hopStartZ: 0,
+      hopTargetX: 0,
+      hopTargetZ: 0,
+      hopStartYaw: 0,
+      hopTargetYaw: 0,
+      hopArcBow: 0,
+      hopHeight: 0.056,
       currentYawOffset: 0,
+      landingSquash: 0,
+      tailPumpTimer: 0,
       wingTimer: 0,
-      wingCooldown: 4.0 + this.rng() * 4.5,
+      wingDuration: 0.40,
+      wingMode: 0,
+      wingCooldown: 3.4 + this.rng() * 4.0,
       tailBobAmp: 0,
     };
   }
@@ -2169,9 +3484,10 @@ export class WinterFaunaSystem {
     wing.position.set(sideSign * 0.052, 0.104, 0.002);
 
     const wB = new SculptBucket();
-    // Contoured folded wing teardrop + subtle warm buff wing-bar stripe
-    wB.add(this.prims.sphere8, sideSign * 0.006, -0.006, -0.022, 0.015, 0.032, 0.056, -0.22, sideSign * 0.12, 0, wingDark);
-    wB.add(this.prims.box, sideSign * 0.012, 0.002, -0.014, 0.006, 0.007, 0.032, -0.20, sideSign * 0.12, 0, wingBar);
+    // Contoured folded wing teardrop + tapered primary flight feather tip + warm buff wing-bar stripe
+    wB.add(this.prims.sphere8, sideSign * 0.006, -0.005, -0.020, 0.014, 0.031, 0.054, -0.22, sideSign * 0.12, 0, wingDark);
+    wB.add(this.prims.cone8, sideSign * 0.004, -0.018, -0.068, 0.011, 0.044, 0.018, -1.78, sideSign * 0.08, 0, 0x3f2d1e);
+    wB.add(this.prims.box, sideSign * 0.012, 0.003, -0.012, 0.0055, 0.0065, 0.032, -0.20, sideSign * 0.12, 0, wingBar);
 
     const mesh = this.createTrackedMesh(
       wB,
@@ -2429,6 +3745,46 @@ export class WinterFaunaSystem {
     }
   }
 
+  private emitAntlerSnowFlecks(deer: ReindeerActor): void {
+    // Update ancestor chain with zero allocations and shed delicate snow flecks off shaking antlers
+    deer.headPivot.updateWorldMatrix(true, false);
+    for (let i = 0; i < 6; i++) {
+      const side = i % 2 === 0 ? 1 : -1;
+      const crownTier = i < 2 ? 0.28 : i < 4 ? 0.42 : 0.52;
+      this.tmpVecA.set(
+        side * (0.14 + this.rng() * 0.14),
+        crownTier + (this.rng() - 0.5) * 0.08,
+        (this.rng() - 0.35) * 0.14,
+      );
+      deer.headPivot.localToWorld(this.tmpVecA);
+
+      const p = this.allocParticle();
+      const ang = this.rng() * Math.PI * 2;
+      const radialSpd = 0.32 + this.rng() * 0.48;
+      p.active = true;
+      p.kind = 1;
+      p.age = 0;
+      p.maxAge = 0.65 + this.rng() * 0.45;
+      p.x = this.tmpVecA.x;
+      p.y = this.tmpVecA.y;
+      p.z = this.tmpVecA.z;
+      p.vx = Math.cos(ang) * radialSpd;
+      p.vy = 0.14 + this.rng() * 0.26;
+      p.vz = Math.sin(ang) * radialSpd;
+      p.startSize = 0.018 + this.rng() * 0.015;
+      p.endSize = 0.012 + this.rng() * 0.014;
+      p.rotation = this.rng() * Math.PI * 2;
+      p.rotSpeed = (this.rng() - 0.5) * 3.2;
+      p.r = 0.94;
+      p.g = 0.97;
+      p.b = 1.0;
+      p.baseAlpha = 0.58 + this.rng() * 0.18;
+      p.boost = 1.12;
+      p.gravity = -1.18;
+      p.drag = 1.45;
+    }
+  }
+
   // -------------------------------------------------------------------------
   // Zero-Alloc Per-Frame Update Loops
   // -------------------------------------------------------------------------
@@ -2467,7 +3823,59 @@ export class WinterFaunaSystem {
         }
       }
 
-      // 3. Player proximity head tracking (within 8.5m) vs warm friendly idle glances
+      // 3. Periodic Playful Antler Head-Shake & Snow-Fleck Shedding (every ~9-15s)
+      let shakeHeadRoll = 0;
+      let shakeHeadYaw = 0;
+      let shakeNeckRoll = 0;
+      let shakeNeckPitch = 0;
+      let shakeEarFlop = 0;
+      let collarExcite = 0;
+
+      if (petEnv > 0) {
+        r.headShakeTimer = 0;
+      } else if (r.headShakeTimer > 0) {
+        r.headShakeTimer = Math.max(0, r.headShakeTimer - dt);
+        const spTotal = 1 - r.headShakeTimer / 0.96;
+        if (spTotal < 0.16) {
+          // Organic anticipation dip & slight head cock before shaking snow off antlers
+          const pre = spTotal / 0.16;
+          const preEase = pre * pre * (3 - 2 * pre);
+          shakeNeckPitch = 0.10 * preEase;
+          shakeHeadRoll = 0.14 * preEase;
+        } else {
+          const sp = Math.min(1, (spTotal - 0.16) / 0.84);
+          const env = Math.sin(sp * Math.PI) * (1 - 0.22 * sp);
+          const osc = sp * Math.PI * 7.2;
+          shakeHeadRoll = Math.sin(osc) * 0.44 * env;
+          shakeHeadYaw = Math.sin(osc - 0.35) * 0.20 * env;
+          shakeNeckRoll = Math.sin(osc - 0.65) * 0.16 * env;
+          shakeNeckPitch = 0.11 * env;
+          // Loose delayed ear-flop during antler head-shake
+          shakeEarFlop = Math.sin(osc - 1.15) * 0.56 * env;
+          collarExcite = Math.cos(osc - 0.5) * 14.5 * env;
+
+          // Shed 3 staggered bursts of tiny crisp snow flecks from the branching antlers!
+          if (r.headShakeFleckStage === 0 && sp > 0.16) {
+            r.headShakeFleckStage = 1;
+            this.emitAntlerSnowFlecks(r);
+          } else if (r.headShakeFleckStage === 1 && sp > 0.44) {
+            r.headShakeFleckStage = 2;
+            this.emitAntlerSnowFlecks(r);
+          } else if (r.headShakeFleckStage === 2 && sp > 0.70) {
+            r.headShakeFleckStage = 3;
+            this.emitAntlerSnowFlecks(r);
+          }
+        }
+      } else if (r.pawTimer <= 0) {
+        r.headShakeCooldown -= dt;
+        if (r.headShakeCooldown <= 0) {
+          r.headShakeTimer = 0.96;
+          r.headShakeCooldown = 9.0 + this.rng() * 6.0;
+          r.headShakeFleckStage = 0;
+        }
+      }
+
+      // 4. Player proximity head tracking (within 8.5m) vs warm friendly idle glances
       const dx = px - r.position.x;
       const dz = pz - r.position.z;
       const distSq = dx * dx + dz * dz;
@@ -2515,25 +3923,153 @@ export class WinterFaunaSystem {
       r.headYaw += (targetHeadYaw - r.headYaw) * smoothAlpha;
       r.headPitch += (targetHeadPitch - r.headPitch) * smoothAlpha;
 
-      // Joyful antler nod & affectionate nuzzle tilt during pet reaction
+      // 5. Articulated 3-Joint Front-Hoof Snow Pawing & Joyful Petting Prance + Body Weight Shift
+      let frontLX = 0;
+      let shinLX = 0;
+      let fetlockLX = 0;
+      let frontRX = 0;
+      let shinRX = 0;
+      let fetlockRX = 0;
+      let hindLX = 0;
+      let hindRX = 0;
+      let bodyBounceY = 0;
+      let bodyShiftX = 0;
+      let bodyShiftZ = 0;
+      let bodyPitchX = 0;
+      let bodyRollZ = 0;
+      let pawNeckDip = 0;
+
+      if (petEnv > 0) {
+        // Cheerful alternating front-hoof prance with 3-joint fetlock curl & playful weight shift!
+        const pranceWave = Math.sin(petP * Math.PI * 5.0);
+        const liftL = Math.max(0, pranceWave) * petEnv;
+        const liftR = Math.max(0, -pranceWave) * petEnv;
+        frontLX = -0.46 * liftL;
+        shinLX = 0.88 * liftL;
+        fetlockLX = 0.78 * liftL;
+        frontRX = -0.46 * liftR;
+        shinRX = 0.88 * liftR;
+        fetlockRX = 0.78 * liftR;
+        bodyBounceY = Math.abs(pranceWave) * 0.026 * petEnv;
+        bodyShiftZ = -0.026 * petEnv; // shift weight gently onto hindquarters
+        bodyShiftX = -pranceWave * 0.014 * petEnv;
+        bodyPitchX = -0.034 * Math.abs(pranceWave) * petEnv;
+        bodyRollZ = pranceWave * 0.032 * petEnv;
+        hindLX = -0.042 * petEnv;
+        hindRX = -0.042 * petEnv;
+        collarExcite += pranceWave * 8.5 * petEnv;
+      } else {
+        // Periodic 3-joint articulated snow pawing with smooth backward/lateral weight transfer
+        if (r.pawTimer > 0) {
+          r.pawTimer = Math.max(0, r.pawTimer - dt);
+          const pawP = 1 - r.pawTimer / 1.90;
+          const weightEnv = Math.sin(pawP * Math.PI);
+          const pawActive = THREE.MathUtils.clamp((pawP - 0.08) / 0.84, 0, 1);
+          const scrapeEnv = Math.sin(pawActive * Math.PI);
+          // Two smooth forward-reach & snow-combing cycles
+          const reach = Math.sin(pawActive * Math.PI * 4.0);
+          const upperAngle = (-0.34 - Math.max(0, reach) * 0.29) * scrapeEnv;
+          const kneeBend =
+            (0.46 + Math.max(0, -reach) * 0.48 + Math.max(0, reach) * 0.10) *
+            scrapeEnv;
+          // Fetlock curls hoof backward during lift/drawback and uncurls forward on snow-scrape reach!
+          const fetlockCurl =
+            (0.30 + Math.max(0, -reach) * 0.62 - Math.max(0, reach) * 0.36) *
+            scrapeEnv;
+
+          if (r.pawUseLeft) {
+            frontLX = upperAngle;
+            shinLX = kneeBend;
+            fetlockLX = fetlockCurl;
+            frontRX = 0.032 * weightEnv; // supporting front leg braces gently
+            bodyShiftX = -0.017 * weightEnv;
+            bodyRollZ = 0.036 * weightEnv;
+          } else {
+            frontRX = upperAngle;
+            shinRX = kneeBend;
+            fetlockRX = fetlockCurl;
+            frontLX = 0.032 * weightEnv;
+            bodyShiftX = 0.017 * weightEnv;
+            bodyRollZ = -0.036 * weightEnv;
+          }
+
+          // Smooth weight shift backward onto hindquarters & supporting legs
+          bodyShiftZ = -0.032 * weightEnv;
+          bodyBounceY = -0.008 * weightEnv;
+          bodyPitchX = -0.022 * weightEnv + Math.max(0, reach) * 0.018 * scrapeEnv;
+          hindLX = -0.046 * weightEnv;
+          hindRX = -0.046 * weightEnv;
+          pawNeckDip = 0.085 * weightEnv;
+
+          // Emit crisp puffs of snow powder on both the 1st and 2nd scrape sweeps!
+          if (
+            (r.pawPoofCount === 0 && pawP > 0.30) ||
+            (r.pawPoofCount === 1 && pawP > 0.70)
+          ) {
+            r.pawPoofCount++;
+            const sideX = r.pawUseLeft ? 0.114 : -0.114;
+            const cosY = Math.cos(r.baseYaw);
+            const sinY = Math.sin(r.baseYaw);
+            const hx = r.position.x + sinY * 0.46 + cosY * sideX;
+            const hz = r.position.z + cosY * 0.46 - sinY * sideX;
+            this.spawnHoofSnowPuff(hx, r.position.y, hz);
+          }
+        } else if (r.headShakeTimer <= 0) {
+          r.pawCooldown -= dt;
+          if (r.pawCooldown <= 0) {
+            r.pawTimer = 1.90;
+            r.pawCooldown = 6.4 + this.rng() * 5.2;
+            r.pawPoofCount = 0;
+            r.pawUseLeft = r.pawLeftOnly ? true : this.rng() > 0.45;
+          }
+        }
+      }
+
+      // Joyful antler nod & affectionate nuzzle tilt during pet reaction + head-shake composition
       const nodWave = petEnv > 0 ? Math.sin(petP * Math.PI * 6.0) * 0.21 * petEnv : 0;
       const nuzzleRoll = petEnv > 0 ? Math.sin(petP * Math.PI * 4.0) * 0.16 * petEnv : 0;
       const nuzzleDip = petEnv * 0.15;
 
       r.neckPivot.rotation.y = r.neckYaw;
-      r.neckPivot.rotation.x = r.neckPitch + breath * 0.018 + nuzzleDip + nodWave * 0.42;
-      r.headPivot.rotation.y = r.headYaw + Math.sin(petP * Math.PI * 4.0) * 0.12 * petEnv;
-      r.headPivot.rotation.x = r.headPitch + nodWave * 0.72 - breath * 0.012;
-      r.headPivot.rotation.z = nuzzleRoll;
+      r.neckPivot.rotation.x =
+        r.neckPitch + breath * 0.018 + nuzzleDip + nodWave * 0.42 + shakeNeckPitch + pawNeckDip;
+      r.neckPivot.rotation.z = shakeNeckRoll - bodyRollZ * 0.45;
 
-      // 4. Natural eye blinking
+      r.headPivot.rotation.y =
+        r.headYaw + Math.sin(petP * Math.PI * 4.0) * 0.12 * petEnv + shakeHeadYaw;
+      r.headPivot.rotation.x = r.headPitch + nodWave * 0.72 - breath * 0.012;
+      r.headPivot.rotation.z = nuzzleRoll + shakeHeadRoll;
+
+      // Secondary damped spring ripple on velvet brass-bell collar (sub-stepped for 100% framerate stability)
+      const collarStiff = 240.0; // wn ≈ 15.5 rad/s
+      const collarDamp = 8.6; // crisp festive jingle shimmer settling smoothly
+      const cSteps = dt > 0.03 ? 2 : 1;
+      const cH = dt / cSteps;
+      for (let cs = 0; cs < cSteps; cs++) {
+        const collarAccel =
+          collarExcite - collarStiff * r.collarRoll - collarDamp * r.collarRollVel;
+        r.collarRollVel = THREE.MathUtils.clamp(
+          r.collarRollVel + collarAccel * cH,
+          -6.0,
+          6.0,
+        );
+        r.collarRoll = THREE.MathUtils.clamp(
+          r.collarRoll + r.collarRollVel * cH,
+          -0.26,
+          0.26,
+        );
+      }
+      r.collarPivot.rotation.z = r.collarRoll;
+      r.collarPivot.rotation.y = r.collarRoll * 0.42;
+
+      // 6. Natural eye blinking
       r.blinkTimer -= dt;
       if (r.blinkTimer <= 0) {
         r.blinkTimer = 2.6 + this.rng() * 3.4;
       }
       r.eyelidPivot.visible = r.blinkTimer < 0.13;
 
-      // 5. Independent twitching left & right ears
+      // 7. Independent twitching left & right concave ears + head-shake ear-flop
       if (r.earTwitchL > 0) {
         r.earTwitchL = Math.max(0, r.earTwitchL - dt);
       } else {
@@ -2556,12 +4092,12 @@ export class WinterFaunaSystem {
       const flickR = r.earTwitchR > 0 ? Math.sin((r.earTwitchR / 0.28) * Math.PI) : 0;
       const petEarPerk = petEnv * (0.22 + Math.sin(petP * Math.PI * 10.0) * 0.10);
 
-      r.earL.rotation.z = -0.68 - flickL * 0.34 + petEarPerk;
-      r.earL.rotation.x = -0.18 + flickL * 0.22 + petEarPerk * 0.5;
-      r.earR.rotation.z = 0.68 + flickR * 0.34 - petEarPerk;
-      r.earR.rotation.x = -0.18 + flickR * 0.22 + petEarPerk * 0.5;
+      r.earL.rotation.z = -0.68 - flickL * 0.34 + petEarPerk - shakeEarFlop;
+      r.earL.rotation.x = -0.18 + flickL * 0.22 + petEarPerk * 0.5 + Math.abs(shakeEarFlop) * 0.24;
+      r.earR.rotation.z = 0.68 + flickR * 0.34 - petEarPerk - shakeEarFlop;
+      r.earR.rotation.x = -0.18 + flickR * 0.22 + petEarPerk * 0.5 + Math.abs(shakeEarFlop) * 0.24;
 
-      // 6. Wagging white-tipped tail (calm flicks + energetic joyful pet wag)
+      // 8. Wagging white-tipped tail (calm flicks + energetic joyful pet wag)
       if (r.tailFlickTimer > 0) {
         r.tailFlickTimer = Math.max(0, r.tailFlickTimer - dt);
       } else {
@@ -2579,83 +4115,31 @@ export class WinterFaunaSystem {
       r.tailPivot.rotation.y = idleTailWag + petTailWag;
       r.tailPivot.rotation.x = 0.08 + petEnv * 0.28;
 
-      // 7. Articulated Front-Hoof Snow Pawing & Playful Pet Prance
-      let frontLX = 0;
-      let shinLX = 0;
-      let frontRX = 0;
-      let shinRX = 0;
-      let bodyBounceY = 0;
-      let bodyPitchX = 0;
-
-      if (petEnv > 0) {
-        // Cheerful alternating front-hoof prance!
-        const pranceWave = Math.sin(petP * Math.PI * 5.0);
-        const liftL = Math.max(0, pranceWave) * petEnv;
-        const liftR = Math.max(0, -pranceWave) * petEnv;
-        frontLX = -0.44 * liftL;
-        shinLX = 0.86 * liftL;
-        frontRX = -0.44 * liftR;
-        shinRX = 0.86 * liftR;
-        bodyBounceY = Math.abs(pranceWave) * 0.028 * petEnv;
-        bodyPitchX = -0.028 * Math.abs(pranceWave) * petEnv;
-      } else {
-        // Periodic calm single-hoof snow pawing
-        if (r.pawTimer > 0) {
-          r.pawTimer = Math.max(0, r.pawTimer - dt);
-          const pawP = 1 - r.pawTimer / 1.75;
-          const pawEnv = Math.sin(pawP * Math.PI);
-          // Two gentle forward-sweep snow scrapes before setting hoof down cleanly
-          const scrape = Math.sin(pawP * Math.PI * 3.0);
-          const upperAngle = (-0.36 - Math.max(0, scrape) * 0.24) * pawEnv;
-          const kneeBend = (0.56 + Math.max(0, -scrape) * 0.34) * pawEnv;
-
-          if (r.pawUseLeft) {
-            frontLX = upperAngle;
-            shinLX = kneeBend;
-          } else {
-            frontRX = upperAngle;
-            shinRX = kneeBend;
-          }
-          bodyPitchX = 0.018 * pawEnv;
-
-          // Emit a crisp tiny puff of snow powder as hoof brushes the ground mid-paw!
-          if (!r.pawPoofEmitted && pawP > 0.42) {
-            r.pawPoofEmitted = true;
-            const sideX = r.pawUseLeft ? 0.114 : -0.114;
-            const cosY = Math.cos(r.baseYaw);
-            const sinY = Math.sin(r.baseYaw);
-            const hx = r.position.x + sinY * 0.46 + cosY * sideX;
-            const hz = r.position.z + cosY * 0.46 - sinY * sideX;
-            this.spawnHoofSnowPuff(hx, r.position.y, hz);
-          }
-        } else {
-          r.pawCooldown -= dt;
-          if (r.pawCooldown <= 0) {
-            r.pawTimer = 1.75;
-            r.pawCooldown = 6.2 + this.rng() * 5.2;
-            r.pawPoofEmitted = false;
-            r.pawUseLeft = r.pawLeftOnly ? true : this.rng() > 0.45;
-          }
-        }
-      }
-
+      // Apply 3-joint front leg, hind leg, and torso weight-shift poses
       r.frontLegL.rotation.x = frontLX;
       r.frontShinL.rotation.x = shinLX;
+      r.frontFetlockL.rotation.x = fetlockLX;
       r.frontLegR.rotation.x = frontRX;
       r.frontShinR.rotation.x = shinRX;
-      r.hindLegL.rotation.x = -bodyPitchX * 0.35;
-      r.hindLegR.rotation.x = -bodyPitchX * 0.35;
+      r.frontFetlockR.rotation.x = fetlockRX;
+      r.hindLegL.rotation.x = hindLX;
+      r.hindLegR.rotation.x = hindRX;
 
-      r.bodyPivot.position.y = 0.96 + breath * 0.008 + bodyBounceY;
+      r.bodyPivot.position.set(
+        bodyShiftX,
+        0.96 + breath * 0.008 + bodyBounceY,
+        bodyShiftZ,
+      );
       r.bodyPivot.rotation.x = bodyPitchX;
+      r.bodyPivot.rotation.z = bodyRollZ;
 
-      // 8. Rudolph's nose warm rosy PointLight synchronized with TSL pulse
+      // 9. Rudolph's nose warm rosy PointLight synchronized with TSL pulse
       if (r.rudolphLight) {
         const pulse = 0.86 + 0.14 * Math.sin(elapsed * 2.35);
         r.rudolphLight.intensity = (0.40 + rudolphBoostTarget * 0.28) * pulse;
       }
 
-      // 9. Periodic cold-air nostril breath wisps when player is nearby
+      // 10. Periodic cold-air nostril breath wisps when player is nearby
       if (distSq < BREATH_VISIBLE_DIST_SQ) {
         r.breathTimer -= dt;
         if (r.breathTimer <= 0) {
@@ -2680,36 +4164,56 @@ export class WinterFaunaSystem {
     const py = playerPos.y;
     const pz = playerPos.z;
     // Snappy, realistic avian head saccade responsiveness
-    const headAlpha = 1 - Math.exp(-16.0 * dt);
+    const headAlpha = 1 - Math.exp(-18.0 * dt);
 
     for (let i = 0; i < this.robins.length; i++) {
       const b = this.robins[i];
 
-      // 1. Playful avian head-tilts & curious glances toward nearby guests
-      const dx = px - b.position.x;
-      const dz = pz - b.position.z;
+      // 1. Curious double head-tilts toward nearby guests & crisp avian glances
+      const dx = px - (b.position.x + b.perchOffsetX);
+      const dz = pz - (b.position.z + b.perchOffsetZ);
       const distSq = dx * dx + dz * dz;
+      const guestNearby = distSq < ROBIN_TRACK_RADIUS_SQ;
 
       b.headHoldTimer -= dt;
       if (b.headHoldTimer <= 0) {
-        b.headHoldTimer = 0.75 + this.rng() * 1.45;
-        if (distSq < ROBIN_TRACK_RADIUS_SQ && this.rng() < 0.72) {
+        if (guestNearby && b.doubleTiltStage === 1) {
+          // Second inquisitive counter-tilt toward the visitor!
+          b.doubleTiltStage = 2;
+          b.headHoldTimer = 0.58 + this.rng() * 0.45;
           const relYaw = wrapAnglePi(
             Math.atan2(dx, dz) - (b.baseYaw + b.currentYawOffset),
           );
-          b.targetHeadYaw = THREE.MathUtils.clamp(relYaw, -1.05, 1.05);
+          b.targetHeadYaw = THREE.MathUtils.clamp(relYaw, -1.08, 1.08);
+          const dy = py - (b.position.y + 0.16);
+          b.targetHeadPitch = THREE.MathUtils.clamp(
+            -Math.atan2(dy, Math.max(0.8, Math.sqrt(distSq))) + 0.06,
+            -0.35,
+            0.35,
+          );
+          b.targetHeadRoll = -b.doubleTiltDir * (0.28 + this.rng() * 0.14);
+        } else if (guestNearby && this.rng() < 0.78) {
+          // Initiate charming double head-tilt sequence (first sharp curious cock!)
+          b.doubleTiltStage = 1;
+          b.doubleTiltDir = this.rng() > 0.5 ? 1 : -1;
+          b.headHoldTimer = 0.34 + this.rng() * 0.18;
+          const relYaw = wrapAnglePi(
+            Math.atan2(dx, dz) - (b.baseYaw + b.currentYawOffset),
+          );
+          b.targetHeadYaw = THREE.MathUtils.clamp(relYaw, -1.08, 1.08);
           const dy = py - (b.position.y + 0.16);
           b.targetHeadPitch = THREE.MathUtils.clamp(
             -Math.atan2(dy, Math.max(0.8, Math.sqrt(distSq))),
             -0.35,
             0.35,
           );
-          // Charming curious robin head-tilt!
-          b.targetHeadRoll = (this.rng() > 0.5 ? 1 : -1) * (0.16 + this.rng() * 0.18);
+          b.targetHeadRoll = b.doubleTiltDir * (0.26 + this.rng() * 0.14);
         } else {
-          b.targetHeadYaw = (this.rng() - 0.5) * 1.35;
+          b.doubleTiltStage = 0;
+          b.headHoldTimer = 0.72 + this.rng() * 1.35;
+          b.targetHeadYaw = (this.rng() - 0.5) * 1.38;
           b.targetHeadPitch = (this.rng() - 0.45) * 0.34;
-          b.targetHeadRoll = (this.rng() - 0.5) * 0.42;
+          b.targetHeadRoll = (this.rng() - 0.5) * 0.44;
         }
       }
 
@@ -2718,59 +4222,159 @@ export class WinterFaunaSystem {
       b.headRoll += (b.targetHeadRoll - b.headRoll) * headAlpha;
       b.headPivot.rotation.set(b.headPitch, b.headYaw, b.headRoll, 'YXZ');
 
-      // 2. Cute tiny hopping bob on perch
+      // 2. Curved parabolic little hops across perch with anticipation crouch & landing cushion
       let hopY = 0;
-      let hopTilt = 0;
+      let hopPitch = 0;
+      let hopRoll = 0;
+      let hopWingFlare = 0;
+
       if (b.hopTimer > 0) {
         b.hopTimer = Math.max(0, b.hopTimer - dt);
-        const p = 1 - b.hopTimer / 0.28;
-        const arc = Math.sin(p * Math.PI);
-        hopY = arc * 0.044;
-        hopTilt = Math.sin(p * Math.PI * 2.0) * 0.14;
-        b.currentYawOffset +=
-          (b.hopYawOffset - b.currentYawOffset) * Math.min(1, dt * 11);
+        const rawP = 1 - b.hopTimer / b.hopDuration;
+
+        if (rawP < 0.16) {
+          // Brief springy takeoff crouch anticipation
+          const cp = rawP / 0.16;
+          const crouch = Math.sin(cp * Math.PI * 0.5);
+          hopY = -0.009 * crouch;
+          hopPitch = 0.16 * crouch;
+        } else {
+          // True curved parabolic jump arc across perch top!
+          const u = Math.min(1, (rawP - 0.16) / 0.84);
+          const uSmooth = u * u * (3 - 2 * u);
+          const parabola = 4.0 * u * (1.0 - u);
+          hopY = parabola * b.hopHeight;
+
+          // Linear path + subtle curved lateral bow perpendicular to hop vector
+          const dHx = b.hopTargetX - b.hopStartX;
+          const dHz = b.hopTargetZ - b.hopStartZ;
+          const bow = parabola * b.hopArcBow;
+          b.perchOffsetX = b.hopStartX + dHx * uSmooth - dHz * bow;
+          b.perchOffsetZ = b.hopStartZ + dHz * uSmooth + dHx * bow;
+
+          b.currentYawOffset =
+            b.hopStartYaw + (b.hopTargetYaw - b.hopStartYaw) * uSmooth;
+
+          // Pitch upward on takeoff, level at apex, lean forward cleanly into landing
+          hopPitch = (0.5 - u) * -0.26;
+          hopRoll = b.hopArcBow * parabola * 0.28;
+          // Delicate balancing wing-flick mid-hop
+          hopWingFlare = parabola * 0.36;
+        }
+
         if (b.hopTimer === 0) {
-          b.tailBobAmp = 0.28; // signature robin tail-flick upon landing!
+          b.perchOffsetX = b.hopTargetX;
+          b.perchOffsetZ = b.hopTargetZ;
+          b.currentYawOffset = b.hopTargetYaw;
+          b.landingSquash = 1.0;
+          b.tailPumpTimer = 0.58; // brisk signature robin double/triple tail-pump on landing!
+          b.tailBobAmp = 0.34;
         }
       } else {
         b.hopCooldown -= dt;
         if (b.hopCooldown <= 0) {
-          b.hopTimer = 0.28;
-          b.hopCooldown = 2.8 + this.rng() * 3.8;
-          b.hopYawOffset = (this.rng() - 0.5) * 0.85;
+          b.hopDuration = 0.30 + this.rng() * 0.08;
+          b.hopTimer = b.hopDuration;
+          b.hopCooldown = 2.4 + this.rng() * 3.4;
+          b.hopStartX = b.perchOffsetX;
+          b.hopStartZ = b.perchOffsetZ;
+          b.hopStartYaw = b.currentYawOffset;
+
+          // Pick a fresh nearby perch spot well within safe snow-cap radius
+          const spotAngle = this.rng() * Math.PI * 2;
+          const spotDist = b.perchHopRadius * (0.35 + this.rng() * 0.65);
+          b.hopTargetX = Math.cos(spotAngle) * spotDist;
+          b.hopTargetZ = Math.sin(spotAngle) * spotDist;
+          b.hopHeight = 0.048 + this.rng() * 0.022;
+          b.hopArcBow = (this.rng() > 0.5 ? 1 : -1) * (0.20 + this.rng() * 0.22);
+
+          // Turn slightly toward hop direction or toward nearby visitor!
+          if (guestNearby && this.rng() < 0.6) {
+            const toGuest = wrapAnglePi(Math.atan2(dx, dz) - b.baseYaw);
+            b.hopTargetYaw = THREE.MathUtils.clamp(
+              toGuest + (this.rng() - 0.5) * 0.45,
+              -1.15,
+              1.15,
+            );
+          } else {
+            b.hopTargetYaw = (this.rng() - 0.5) * 1.15;
+          }
         }
       }
 
-      const breathBob = Math.sin(elapsed * 4.2 + b.phase) * 0.003;
-      b.bodyPivot.position.y = hopY + breathBob;
-      b.bodyPivot.rotation.x = hopTilt + Math.sin(elapsed * 2.4 + b.phase) * 0.03;
-      b.root.rotation.y = b.baseYaw + b.currentYawOffset;
+      // Soft landing cushion squash decay
+      b.landingSquash *= Math.exp(-13.0 * dt);
+      const squashDip = -b.landingSquash * 0.008;
 
-      // 3. Occasional quick playful double wing flutter
-      let wingSpread = 0;
+      // Keep robin feet flush with slightly domed snow cap curvature across hopped spot
+      const rSqPerch =
+        b.perchOffsetX * b.perchOffsetX + b.perchOffsetZ * b.perchOffsetZ;
+      const surfaceDropY = -b.perchCurvature * rSqPerch;
+
+      const breathBob = Math.sin(elapsed * 4.2 + b.phase) * 0.003;
+      b.root.position.set(
+        b.position.x + b.perchOffsetX,
+        b.position.y + surfaceDropY,
+        b.position.z + b.perchOffsetZ,
+      );
+      b.root.rotation.y = b.baseYaw + b.currentYawOffset;
+      b.bodyPivot.position.y = hopY + squashDip + breathBob;
+      b.bodyPivot.rotation.x =
+        hopPitch + b.landingSquash * 0.14 + Math.sin(elapsed * 2.4 + b.phase) * 0.03;
+      b.bodyPivot.rotation.z = hopRoll;
+
+      // 3. Smooth wing-tuck & crisp double flutter arcs
+      let wingSpread = hopWingFlare;
+      let wingSweepY = -hopWingFlare * 0.30;
+      let wingPitchX = hopWingFlare * 0.22;
+
       if (b.wingTimer > 0) {
         b.wingTimer = Math.max(0, b.wingTimer - dt);
-        const wp = 1 - b.wingTimer / 0.38;
-        const env = Math.sin(wp * Math.PI);
-        wingSpread = Math.abs(Math.sin(wp * Math.PI * 4.0)) * 0.82 * env;
+        const wp = 1 - b.wingTimer / b.wingDuration;
+        if (b.wingMode === 0) {
+          // Crisp energetic double flutter arc (lift-sweep-tuck)
+          const env = Math.sin(wp * Math.PI);
+          const beat = Math.abs(Math.sin(wp * Math.PI * 4.0));
+          const spread = beat * 0.86 * env;
+          wingSpread = Math.max(wingSpread, spread);
+          wingSweepY = -spread * 0.34;
+          wingPitchX = Math.sin(wp * Math.PI * 4.0) * 0.26 * env;
+        } else {
+          // Dainty robin wing-tuck & feather-settle arc (quick lift, crisp snug fold)
+          const lift = Math.sin(wp * Math.PI);
+          const tuck = Math.pow(lift, 0.75) * 0.38;
+          wingSpread = Math.max(wingSpread, tuck);
+          wingSweepY = -tuck * 0.42;
+          wingPitchX = -lift * 0.22;
+        }
       } else {
         b.wingCooldown -= dt;
         if (b.wingCooldown <= 0) {
-          b.wingTimer = 0.38;
-          b.wingCooldown = 4.2 + this.rng() * 5.2;
+          b.wingMode = this.rng() < 0.52 ? 1 : 0;
+          b.wingDuration = b.wingMode === 0 ? 0.42 : 0.26;
+          b.wingTimer = b.wingDuration;
+          b.wingCooldown = 3.2 + this.rng() * 4.4;
         }
       }
 
       const windRuffle = Math.sin(elapsed * 7.0 + b.phase) * 0.025 * windStrength;
-      b.wingL.rotation.z = wingSpread + windRuffle;
-      b.wingL.rotation.y = -wingSpread * 0.28;
-      b.wingR.rotation.z = -wingSpread - windRuffle;
-      b.wingR.rotation.y = wingSpread * 0.28;
+      b.wingL.rotation.set(wingPitchX, wingSweepY, wingSpread + windRuffle);
+      b.wingR.rotation.set(wingPitchX, -wingSweepY, -wingSpread - windRuffle);
 
-      // 4. Perky tail-bob settling cleanly after hops & wind gusts
-      b.tailBobAmp *= Math.exp(-5.5 * dt);
+      // 4. Brisk signature European robin tail-pumps on landing + subtle idle tail poise
+      let landingTailPump = 0;
+      if (b.tailPumpTimer > 0) {
+        b.tailPumpTimer = Math.max(0, b.tailPumpTimer - dt);
+        const tp = 1 - b.tailPumpTimer / 0.58;
+        const pumpEnv = (1 - tp) * (1 - tp * 0.4);
+        // Three crisp snappy upward flicks characteristic of a landed robin
+        const pumpWave = Math.sin(tp * Math.PI * 5.0);
+        landingTailPump = (pumpWave * 0.26 + Math.max(0, pumpWave) * 0.14) * pumpEnv;
+      }
+      b.tailBobAmp *= Math.exp(-5.2 * dt);
       const tailOsc =
-        Math.sin(elapsed * 14.0 + b.phase) * b.tailBobAmp +
+        landingTailPump +
+        Math.sin(elapsed * 14.0 + b.phase) * b.tailBobAmp * 0.35 +
         Math.sin(elapsed * 2.6 + b.phase) * 0.055;
       b.tailPivot.rotation.x = 0.36 + tailOsc;
     }

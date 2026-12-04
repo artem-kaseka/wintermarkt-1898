@@ -197,7 +197,7 @@ function buildSnowEffectNodes(
   const moonDir = uniforms.moonDirection;
   const halfMoon = normalize(moonDir.add(viewDir));
 
-  const moonAlign1 = max(dot(facetN1, halfMoon).sub(0.922).mul(12.82), 0.0);
+  const moonAlign1 = max(dot(facetN1, halfMoon).sub(0.93).mul(14.28), 0.0);
   const moonSq1 = moonAlign1.mul(moonAlign1);
   let moonSpecTotal: FloatNode = moonSq1
     .mul(moonSq1)
@@ -205,15 +205,15 @@ function buildSnowEffectNodes(
     .mul(twoScaleSparkle ? nearDistFade : farDistFade);
 
   if (twoScaleSparkle && facetN2 && grain2) {
-    const moonAlign2 = max(dot(facetN2, halfMoon).sub(0.928).mul(13.89), 0.0);
+    const moonAlign2 = max(dot(facetN2, halfMoon).sub(0.936).mul(15.62), 0.0);
     const moonSq2 = moonAlign2.mul(moonAlign2);
     moonSpecTotal = moonSpecTotal.add(
-      moonSq2.mul(moonSq2).mul(grain2).mul(farDistFade).mul(0.62),
+      moonSq2.mul(moonSq2).mul(grain2).mul(farDistFade).mul(0.58),
     );
   }
 
-  const crystalTint = mix(vec3(0.8, 0.92, 1.0), vec3(1.0, 0.96, 0.88), rand1.z.mul(0.45));
-  const moonSparkle = crystalTint.mul(moonSpecTotal).mul(3.25).mul(moonMoodWeight);
+  const crystalTint = mix(vec3(0.78, 0.92, 1.0), vec3(1.0, 0.96, 0.88), rand1.z.mul(0.45));
+  const moonSparkle = crystalTint.mul(moonSpecTotal).mul(3.45).mul(moonMoodWeight);
 
   // Moving steam locomotive headlamp cone & golden crystal glints (headlampDir is unit-normalized)
   const toLamp = uniforms.headlampPos.sub(worldPos);
@@ -227,16 +227,16 @@ function buildSnowEffectNodes(
   const headlampBeam = spotCone.mul(lampAtten);
 
   const halfLamp = normalize(lampDir.add(viewDir));
-  const lampAlign1 = max(dot(facetN1, halfLamp).sub(0.9).mul(10.0), 0.0);
+  const lampAlign1 = max(dot(facetN1, halfLamp).sub(0.908).mul(10.87), 0.0);
   const lampSq1 = lampAlign1.mul(lampAlign1);
   let lampSpec: FloatNode = lampSq1
     .mul(lampSq1)
     .mul(grain1)
     .mul(twoScaleSparkle ? nearDistFade : farDistFade);
   if (twoScaleSparkle && facetN2 && grain2) {
-    const lampAlign2 = max(dot(facetN2, halfLamp).sub(0.908).mul(10.87), 0.0);
+    const lampAlign2 = max(dot(facetN2, halfLamp).sub(0.916).mul(11.9), 0.0);
     const lampSq2 = lampAlign2.mul(lampAlign2);
-    lampSpec = lampSpec.add(lampSq2.mul(lampSq2).mul(grain2).mul(farDistFade).mul(0.55));
+    lampSpec = lampSpec.add(lampSq2.mul(lampSq2).mul(grain2).mul(farDistFade).mul(0.52));
   }
   const lampSparkle = vec3(1.0, 0.87, 0.6).mul(lampSpec).mul(headlampBeam).mul(6.8);
 
@@ -244,51 +244,54 @@ function buildSnowEffectNodes(
   const plazaDistSq = worldPos.x.mul(worldPos.x).add(worldPos.z.mul(worldPos.z));
   const plazaProx = float(1.0).sub(smoothstep(16.0, 1024.0, plazaDistSq));
   const halfPlaza = normalize(vec3(0.079, 0.99, 0.119).add(viewDir));
-  const plazaAlign1 = max(dot(facetN1, halfPlaza).sub(0.918).mul(12.2), 0.0);
+  const plazaAlign1 = max(dot(facetN1, halfPlaza).sub(0.926).mul(13.51), 0.0);
   const plazaSq1 = plazaAlign1.mul(plazaAlign1);
   let plazaGlintRaw: FloatNode = plazaSq1
     .mul(plazaSq1)
     .mul(grain1)
     .mul(twoScaleSparkle ? nearDistFade : farDistFade);
   if (twoScaleSparkle && facetN2 && grain2) {
-    const plazaAlign2 = max(dot(facetN2, halfPlaza).sub(0.924).mul(13.16), 0.0);
+    const plazaAlign2 = max(dot(facetN2, halfPlaza).sub(0.932).mul(14.71), 0.0);
     const plazaSq2 = plazaAlign2.mul(plazaAlign2);
     plazaGlintRaw = plazaGlintRaw.add(
-      plazaSq2.mul(plazaSq2).mul(grain2).mul(farDistFade).mul(0.58),
+      plazaSq2.mul(plazaSq2).mul(grain2).mul(farDistFade).mul(0.54),
     );
   }
 
   const plazaSparkle = plazaBounce
-    ? plazaBounce.add(vec3(0.16, 0.12, 0.06).mul(plazaProx)).mul(plazaGlintRaw).mul(2.85)
-    : vec3(1.0, 0.85, 0.62).mul(plazaGlintRaw).mul(plazaProx).mul(1.75);
+    ? plazaBounce.add(vec3(0.18, 0.13, 0.07).mul(plazaProx)).mul(plazaGlintRaw).mul(3.05)
+    : vec3(1.0, 0.86, 0.62).mul(plazaGlintRaw).mul(plazaProx).mul(1.85);
 
   const totalSparkle = moonSparkle
     .add(lampSparkle)
     .add(plazaSparkle)
     .mul(uniforms.snowSparkle);
 
-  // Deeper Alpine twilight cerulean shadow tint (#86a8d6) + grazing rim Fresnel (pow-free)
+  // Crisp Alpine twilight cerulean shadow tint (#749cd2) + grazing rim Fresnel (pow-free)
   const moonNdotL = dot(worldNormal, moonDir);
-  const coldShadowFactor = smoothstep(0.38, -0.32, moonNdotL);
+  const coldShadowFactor = smoothstep(0.4, -0.3, moonNdotL);
   const oneMinusNdotV = float(1.0).sub(max(dot(worldNormal, viewDir), 0.0));
   const fresnel = oneMinusNdotV.mul(oneMinusNdotV).mul(oneMinusNdotV);
   const aoAmbient = contactAO ? mix(float(0.45), float(1.0), contactAO) : float(1.0);
 
-  const blizzardLift = uniforms.moodMix.z.mul(0.05);
-  const coldRimAndShadow = color('#86a8d6')
+  const blizzardLift = uniforms.moodMix.z.mul(0.045);
+  const coldRimAndShadow = color('#749cd2')
     .rgb.mul(uniforms.ambientTint.rgb)
-    .mul(coldShadowFactor.mul(0.125).add(fresnel.mul(0.175)).add(blizzardLift))
+    .mul(coldShadowFactor.mul(0.145).add(fresnel.mul(0.16)).add(blizzardLift))
     .mul(aoAmbient);
 
-  // Warm peach-amber Snow Subsurface Scattering (#ffb974) driven by plazaBounce + locomotive headlampCone
+  // Warm peach-amber Snow Subsurface Scattering (#ffb366) with soft highlight shoulder to prevent white blowout
   const wrapLamp = clamp(dot(worldNormal, lampDir).add(0.58).mul(0.6329), 0.0, 1.0);
-  const sssTint = color('#ffb974').rgb;
-  const lampSSS = sssTint.mul(wrapLamp.mul(headlampBeam).mul(0.62));
+  const sssTint = color('#ffb366').rgb;
+  const lampSSS = sssTint.mul(wrapLamp.mul(headlampBeam).mul(0.58));
   const plazaSSS = plazaBounce
-    ? mix(plazaBounce, plazaBounce.mul(sssTint).mul(1.22), 0.52)
-        .mul(float(0.24).add(fresnel.mul(0.16)))
-        .mul(mix(float(0.52), float(1.0), aoAmbient))
-    : sssTint.mul(plazaProx.mul(0.095).mul(float(0.6).add(fresnel.mul(0.4))));
+    ? (() => {
+        const softBounce = plazaBounce.div(plazaBounce.mul(0.48).add(1.0));
+        return mix(softBounce, softBounce.mul(sssTint).mul(1.26), 0.58)
+          .mul(float(0.2).add(fresnel.mul(0.15)))
+          .mul(mix(float(0.52), float(1.0), aoAmbient));
+      })()
+    : sssTint.mul(plazaProx.mul(0.088).mul(float(0.6).add(fresnel.mul(0.4))));
 
   return {
     sparkleAndSubsurface: totalSparkle.add(lampSSS).add(plazaSSS).add(coldRimAndShadow),
@@ -304,7 +307,8 @@ function buildSnowEffectNodes(
 
 /**
  * Helper for architectural and natural surfaces with procedural top-facing snow/frost accumulation
- * via smoothstep(0.45, 0.85, normalWorld.y), crisp cold twilight rim sheen & optional warm plaza bounce.
+ * via smoothstep(0.45, 0.85, normalWorld.y), world-space macro tonal breakup, crisp cold twilight rim sheen
+ * & optional warm plaza bounce.
  */
 function buildSnowDustedSurfaceMaterial(
   texSet: PBRTextureSet,
@@ -324,6 +328,9 @@ function buildSnowDustedSurfaceMaterial(
     rimStrength?: number;
     plazaWarmCatch?: number;
     microContrast?: number;
+    worldBreakup?: number;
+    eaveWarmth?: number;
+    sparkleScale?: number;
   },
 ): THREE.MeshStandardNodeMaterial {
   const mat = new THREE.MeshStandardNodeMaterial();
@@ -343,10 +350,36 @@ function buildSnowDustedSurfaceMaterial(
     contrast !== 1.0
       ? clamp(albedoTex.sub(0.5).mul(contrast).add(0.5), 0.0, 1.0)
       : albedoTex;
-  const tintedAlbedo = options.tint
+  let surfaceAlbedo: Vec3Node = options.tint
     ? contrastedAlbedo.mul(color(options.tint).rgb)
     : contrastedAlbedo;
-  const roughSample = texture(texSet.roughness, baseUV).g.mul(options.roughnessScale ?? 1.0);
+  let roughSample: FloatNode = texture(texSet.roughness, baseUV).g.mul(options.roughnessScale ?? 1.0);
+
+  // Optional world-space low-frequency tonal & patina variation so wide facades/walls never look tiled
+  const worldBreakup = options.worldBreakup ?? 0;
+  if (worldBreakup > 0) {
+    const macroVar = fastOrganicDrift(positionWorld.mul(0.24).add(vec3(2.1, 0.7, -3.4)));
+    const macroLuma = float(1.0).add(macroVar.mul(worldBreakup));
+    const macroHue = mix(
+      vec3(0.96, 0.98, 1.03),
+      vec3(1.05, 1.0, 0.94),
+      macroVar.mul(0.5).add(0.5),
+    );
+    surfaceAlbedo = clamp(surfaceAlbedo.mul(macroLuma).mul(macroHue), 0.0, 1.0);
+    roughSample = clamp(roughSample.add(macroVar.mul(-0.05)), 0.14, 0.96);
+  }
+
+  // Optional aged honey/ochre warmth near eaves & inhabited upper window stories
+  const eaveWarmth = options.eaveWarmth ?? 0;
+  if (eaveWarmth > 0) {
+    const storyBand = smoothWave(positionWorld.y.mul(0.28).add(0.18)).mul(0.5).add(0.5);
+    const eavePatina = smoothstep(1.2, 5.2, positionWorld.y).mul(storyBand).mul(eaveWarmth);
+    surfaceAlbedo = mix(
+      surfaceAlbedo,
+      surfaceAlbedo.mul(vec3(1.08, 0.99, 0.88)),
+      clamp(eavePatina, 0.0, 0.38),
+    );
+  }
 
   mat.normalNode = normalMap(
     texture(texSet.normal, baseUV).rgb,
@@ -356,22 +389,23 @@ function buildSnowDustedSurfaceMaterial(
   // Top-facing snow & frost accumulation mask with fast trig-free world-space organic edge breakup
   const noiseScale = options.snowNoiseScale ?? 1.65;
   const breakup = fastOrganicDrift(positionWorld.mul(noiseScale)).mul(0.28);
-  const topSlope = smoothstep(0.44, 0.84, normalWorld.y.add(breakup));
+  const topSlope = smoothstep(0.45, 0.85, normalWorld.y.add(breakup));
   const snowMask = clamp(topSlope.mul(uniforms.snowCoverage).mul(options.snowWeight), 0.0, 1.0);
   // Subtle crystalline frost rime in upward-facing crevices just below the full snow line
   const creviceFrost = clamp(
-    smoothstep(0.26, 0.62, normalWorld.y.add(breakup.mul(0.8)))
+    smoothstep(0.28, 0.64, normalWorld.y.add(breakup.mul(0.8)))
       .mul(roughSample)
       .mul(uniforms.snowCoverage)
-      .mul(0.24),
+      .mul(0.22),
     0.0,
-    0.45,
+    0.42,
   );
 
-  const snowAlbedo = color('#f0f5fd').rgb;
-  const frostedBase = mix(tintedAlbedo, color('#d8e6f8').rgb, creviceFrost);
+  // Slightly cool-shaded snow cap albedo with subtle drift variation to avoid flat-white clipping
+  const snowAlbedo = color('#e4edf9').rgb.mul(float(0.96).add(breakup.mul(0.14)));
+  const frostedBase = mix(surfaceAlbedo, color('#cfe0f5').rgb, creviceFrost);
   mat.colorNode = mix(frostedBase, snowAlbedo, snowMask);
-  mat.roughnessNode = clamp(mix(roughSample, float(0.64), snowMask), 0.14, 0.96);
+  mat.roughnessNode = clamp(mix(roughSample, float(0.66), snowMask), 0.14, 0.96);
 
   // Subtle frost rim & single-pass crystal sparkle on snow-dusted ledges + crisp cold twilight silhouette rim sheen
   const snowFx = buildSnowEffectNodes(positionWorld, normalWorld, uniforms, undefined, undefined, false);
@@ -382,9 +416,9 @@ function buildSnowDustedSurfaceMaterial(
     .mul(rimStrength)
     .mul(float(0.45).add(max(normalWorld.y, 0.0).mul(0.55)));
 
+  const sparkleMask = smoothstep(0.28, 0.76, snowMask).mul(options.sparkleScale ?? 0.65);
   let surfaceEmissive: Vec3Node = snowFx.sparkleAndSubsurface
-    .mul(snowMask)
-    .mul(0.75)
+    .mul(sparkleMask)
     .add(coldRim);
 
   // Optional warm plaza uplight bounce catch on chalet timber, fachwerk facades, fir boughs & ballast
@@ -392,9 +426,10 @@ function buildSnowDustedSurfaceMaterial(
   if (warmCatch > 0) {
     const plaza = samplePlazaLightAO(positionWorld, textures, uniforms);
     const heightAtten = float(1.0).sub(smoothstep(1.8, 9.5, positionWorld.y)).mul(0.82).add(0.18);
-    // Warm bounce catches both undersides/walls and snow-dusted lower boughs organically
-    const warmBounce = plaza.plazaBounce
-      .mul(mix(tintedAlbedo, snowAlbedo, snowMask))
+    // Soft shoulder compression keeps illuminated timber & snow-dusted boughs rich without clipping
+    const softPlazaBounce = plaza.plazaBounce.div(plaza.plazaBounce.mul(0.4).add(1.0));
+    const warmBounce = softPlazaBounce
+      .mul(mix(surfaceAlbedo, snowAlbedo, snowMask))
       .mul(heightAtten)
       .mul(warmCatch);
     surfaceEmissive = surfaceEmissive.add(warmBounce);
@@ -425,9 +460,9 @@ function buildSnowDustedSurfaceMaterial(
 }
 
 /**
- * 1. Sparkling Snow & Ice material (MeshStandardNodeMaterial — zero clearcoat/sheen BRDF overhead).
- * Wired with baked plazaLightAO (contact AO + warm tungsten/fire bounce GI + peach-amber SSS),
- * crisp Alpine twilight cerulean shadow contrast (#86a8d6), and multi-scale diamond crystal glints.
+ * 1. Sculpted Sparkling Snow & Ice material (MeshStandardNodeMaterial — zero clearcoat/sheen BRDF overhead).
+ * Wired with baked plazaLightAO (contact AO + soft-compressed warm tungsten/fire bounce GI + peach-amber SSS),
+ * sculpted wind-swept sastrugi trough shading in crisp cerulean twilight (#749cd2), and diamond crystal glints.
  */
 function buildSnowMaterial(
   textures: ProceduralTextureLibrary,
@@ -436,13 +471,15 @@ function buildSnowMaterial(
   const mat = new THREE.MeshStandardNodeMaterial();
   mat.name = 'WintermarktSnow';
   mat.metalness = 0.0;
-  mat.envMapIntensity = 1.25;
+  mat.envMapIntensity = 1.15;
 
   const snowUV = uv().mul(2.0);
-  const macroDrift = fastOrganicDrift(positionWorld.mul(0.32)).mul(0.075);
+  const macroDrift = fastOrganicDrift(positionWorld.mul(0.32)).mul(0.048).sub(0.015);
   const baseSnow = texture(textures.snow.albedo, snowUV).rgb;
+  const snowHeightTex = textures.snow.height ?? textures.snow.roughness;
+  const snowH = texture(snowHeightTex, snowUV).r;
 
-  mat.normalNode = normalMap(texture(textures.snow.normal, snowUV).rgb, vec2(0.9, 0.9));
+  mat.normalNode = normalMap(texture(textures.snow.normal, snowUV).rgb, vec2(1.26, 1.26));
 
   // Sample baked 512x512 Plaza Warm Bounce GI & Contact AO (height-faded so roof snow stays clean)
   const plaza = samplePlazaLightAO(positionWorld, textures, uniforms);
@@ -462,37 +499,44 @@ function buildSnowMaterial(
     effContactAO,
   );
 
-  // Deeper crisp Alpine twilight cerulean shadow tint (#86a8d6) against clean white-cream lit snow
-  const coldShadowCol = color('#86a8d6').rgb;
-  const litSnow = baseSnow.mul(vec3(1.02, 1.01, 0.99));
-  const snowColor = mix(
-    litSnow,
-    baseSnow.mul(coldShadowCol).mul(1.12),
-    snowFx.coldShadowFactor.mul(0.38),
+  // Sculpted sastrugi troughs hold crisp cerulean twilight shadow (#749cd2) even under warm market lights,
+  // preserving delicate surface texture instead of blowing bright snow drifts flat white
+  const troughDepth = float(1.0).sub(smoothstep(0.18, 0.84, snowH));
+  const coldShadowCol = color('#749cd2').rgb;
+  const litSnow = baseSnow.mul(vec3(0.96, 0.97, 0.99));
+  const shadowMix = clamp(
+    snowFx.coldShadowFactor.mul(0.42).add(troughDepth.mul(0.24)),
+    0.0,
+    0.64,
   );
-  mat.colorNode = clamp(snowColor.add(macroDrift), 0.0, 1.0).mul(effContactAO);
+  const snowColor = mix(litSnow, baseSnow.mul(coldShadowCol).mul(1.06), shadowMix);
+  mat.colorNode = clamp(snowColor.add(macroDrift), 0.0, 0.98).mul(effContactAO);
 
   const baseRough = texture(textures.snow.roughness, snowUV).g;
-  mat.roughnessNode = clamp(baseRough.mul(0.84), 0.24, 0.88);
+  mat.roughnessNode = clamp(baseRough.mul(0.88), 0.2, 0.9);
 
-  // Warm tungsten/fire bounce diffuse wash across ground snowbanks
+  // Soft-compressed warm tungsten/fire bounce diffuse wash accented subtly on raised wind crests
+  const effBounceSoft = effBounce.div(effBounce.mul(0.55).add(1.0));
+  const crestCatch = float(0.74).add(snowH.mul(0.34));
   const plazaWarmDiffuse = snowColor
-    .mul(effBounce)
-    .mul(0.32)
+    .mul(effBounceSoft)
+    .mul(0.23)
+    .mul(crestCatch)
     .mul(mix(float(0.55), float(1.0), effContactAO));
 
-  // Analytical velvety ice sheen (#c8dff7) + crisp moonlit snow-crust specular replacing clearcoat/sheen BRDF
-  const iceSheen = color('#c4ddf8')
+  // Analytical velvety ice sheen (#bcd8f6) + crisp moonlit sastrugi-crest specular (pow-free)
+  const iceSheen = color('#bcd8f6')
     .rgb.mul(uniforms.ambientTint.rgb)
     .mul(snowFx.fresnel)
-    .mul(0.25)
+    .mul(0.19)
     .mul(mix(float(0.45), float(1.0), effContactAO));
   const moonCrustDot = max(dot(normalWorld, snowFx.halfMoon), 0.0);
   const moonCrust2 = moonCrustDot.mul(moonCrustDot);
   const moonCrust4 = moonCrust2.mul(moonCrust2);
-  const moonCrustSpec = color('#cfe3fc')
+  const moonCrustSpec = color('#cde3fc')
     .rgb.mul(moonCrust4.mul(moonCrust4))
     .mul(float(1.0).sub(snowFx.coldShadowFactor).mul(0.15))
+    .mul(float(0.62).add(snowH.mul(0.46)))
     .mul(effContactAO);
 
   mat.emissiveNode = snowFx.sparkleAndSubsurface
@@ -504,9 +548,10 @@ function buildSnowMaterial(
 }
 
 /**
- * 2. Wet Cobblestone & Snow Splat Ground material (vertexColor R=snow, G=wet slush/puddles, B=cobbles).
- * Uses fast MeshStandardNodeMaterial (ZERO clearcoat BRDF overhead) wired with baked plazaLightAO
- * warm GI + contact AO, warm snow SSS, and pow-free Schlick Fresnel wet cobblestone & puddle reflections.
+ * 2. Wet Bavarian Cobblestone & Snow Splat Ground material (vertexColor R=snow, G=wet slush/puddles, B=cobbles).
+ * Uses fast MeshStandardNodeMaterial (ZERO clearcoat BRDF overhead) wired with world-space macro tonal &
+ * moisture breakup, icy mortar-trough glaze sheen, faceted wet stone crown amber lantern reflections,
+ * baked plazaLightAO warm GI + contact AO, and sculpted snow twilight shadow contrast.
  */
 function buildGroundSplatMaterial(
   textures: ProceduralTextureLibrary,
@@ -514,12 +559,17 @@ function buildGroundSplatMaterial(
 ): THREE.MeshStandardNodeMaterial {
   const mat = new THREE.MeshStandardNodeMaterial();
   mat.name = 'WintermarktGroundSplat';
-  mat.metalness = 0.02;
+  mat.metalness = 0.03;
   mat.envMapIntensity = 1.25;
 
   // World-space seamless UVs so ground tiles cleanly without UV stretching across the plaza
   const cobbleUV = vec2(positionWorld.x, positionWorld.z).mul(0.52);
   const snowUV = vec2(positionWorld.x, positionWorld.z).mul(0.22);
+
+  // Low-frequency world-space macro tonal & damp-vs-dry breakup so wide shots never look tiled
+  const macroWarmth = fastOrganicDrift(positionWorld.mul(0.14).add(vec3(3.7, 0.0, 1.9)));
+  const macroDampField = fastOrganicDrift(positionWorld.mul(0.29).add(vec3(9.1, 0.0, -5.3)));
+  const macroDamp = smoothstep(-0.42, 0.62, macroDampField);
 
   // Sample baked 512x512 Plaza Warm Bounce GI & Contact AO (1 linear data fetch)
   const plaza = samplePlazaLightAO(positionWorld, textures, uniforms);
@@ -540,15 +590,17 @@ function buildGroundSplatMaterial(
   const cobbleH = texture(cobbleHeightTex, cobbleUV).r;
   const snowH = texture(snowHeightTex, snowUV).r;
 
+  // Keep central cobblestone promenade free of white mortar grout; snow creeps into crevices only near outer drifts
+  const snowPresence = smoothstep(0.22, 0.46, wSnow);
   const snowFill = smoothstep(
-    cobbleH.mul(0.82).sub(0.08),
-    cobbleH.mul(0.82).add(0.18),
-    wSnow.mul(1.14).add(snowH.mul(0.14)),
-  );
+    cobbleH.mul(0.75).add(0.08),
+    cobbleH.mul(0.75).add(0.32),
+    wSnow.mul(1.06).add(snowH.mul(0.14)).add(macroWarmth.mul(0.04)),
+  ).mul(snowPresence);
 
   // Wet slush/puddle pooling strongest in G channel and low stone hollows, suppressed under deep snow
   const puddleMask = clamp(
-    wSlush.mul(1.38).sub(cobbleH.mul(0.28)),
+    wSlush.mul(1.38).sub(cobbleH.mul(0.28)).add(macroDamp.mul(0.12).mul(wSlush)),
     0.0,
     1.0,
   ).mul(float(1.0).sub(snowFill.mul(0.86)));
@@ -574,14 +626,30 @@ function buildGroundSplatMaterial(
   const snowNormalTS = texture(textures.snow.normal, snowUV).rgb;
   const groundNormalTS = mix(cobbleNormalTS, snowNormalTS, snowFill);
   const finalNormalTS = mix(groundNormalTS, puddleNormalTS, puddleMask.mul(0.88));
-  mat.normalNode = normalMap(finalNormalTS, vec2(1.22, 1.22));
+  mat.normalNode = normalMap(finalNormalTS, vec2(1.28, 1.28));
 
-  // Albedo: wet darkened basalt/granite cobbles -> mirror-darkened slush puddles -> crisp snow
-  const cobbleAlbedo = texture(textures.cobblestone.albedo, cobbleUV).rgb;
-  const snowAlbedo = texture(textures.snow.albedo, snowUV).rgb;
+  // Albedo: macro-varied Bavarian porphyry/granite cobbles -> damp stone & dark slush puddles -> sculpted snow
+  const cobbleAlbedoRaw = texture(textures.cobblestone.albedo, cobbleUV).rgb;
+  const macroLuma = float(1.0).add(macroWarmth.mul(0.13)).add(macroDampField.mul(0.06));
+  const macroHueShift = mix(
+    vec3(0.94, 0.98, 1.05),
+    vec3(1.07, 1.0, 0.93),
+    macroWarmth.mul(0.5).add(0.5),
+  );
+  const cobbleAlbedo = cobbleAlbedoRaw
+    .mul(macroLuma)
+    .mul(macroHueShift)
+    .mul(mix(float(1.0), float(0.76), macroDamp));
+
+  const snowAlbedoRaw = texture(textures.snow.albedo, snowUV).rgb;
+  const snowAlbedo = clamp(
+    snowAlbedoRaw.mul(vec3(0.96, 0.97, 0.99)).add(macroWarmth.mul(0.032)),
+    0.0,
+    0.98,
+  );
   const dampCobble = mix(
     cobbleAlbedo,
-    cobbleAlbedo.mul(0.54).add(vec3(0.015, 0.025, 0.045)),
+    cobbleAlbedo.mul(0.5).add(vec3(0.012, 0.022, 0.04)),
     puddleMask,
   );
   const blendedAlbedo = mix(dampCobble, snowAlbedo, snowFill);
@@ -594,74 +662,103 @@ function buildGroundSplatMaterial(
     plaza.contactAO,
   );
 
-  // Deeper Alpine twilight cerulean snow shadows (#86a8d6) + grounded Contact AO from plazaLightAO.a
+  // Crisp Alpine twilight cerulean snow shadows in moon-shadow & sastrugi troughs + Contact AO from plazaLightAO.a
+  const snowTrough = float(1.0).sub(smoothstep(0.18, 0.84, snowH));
+  const snowShadowAmt = clamp(
+    snowFx.coldShadowFactor.mul(0.4).add(snowTrough.mul(0.2)),
+    0.0,
+    0.6,
+  );
   const shadedGround = mix(
     blendedAlbedo,
-    blendedAlbedo.mul(color('#86a8d6').rgb).mul(1.12),
-    snowFill.mul(snowFx.coldShadowFactor).mul(0.36),
+    blendedAlbedo.mul(color('#749cd2').rgb).mul(1.06),
+    snowFill.mul(snowShadowAmt),
   );
   mat.colorNode = shadedGround.mul(plaza.contactAO);
 
-  // Roughness: wet cobble crowns 0.18..0.52, snow 0.56..0.82, mirror slush puddles 0.04..0.13
-  const cobbleRough = texture(textures.cobblestone.roughness, cobbleUV).g;
+  // Exposed cobblestone masks: icy glazed mortar troughs vs traffic-polished damp stone crowns
+  const exposedCobble = float(1.0).sub(snowFill).mul(float(1.0).sub(puddleMask));
+  const mortarTrough = smoothstep(0.32, 0.06, cobbleH).mul(exposedCobble);
+  const troughGlaze = mortarTrough.mul(mix(float(0.4), float(0.84), macroDamp));
+
+  // Roughness: macro damp/dry granite crowns 0.12..0.64, icy mortar glaze 0.10..0.24, snow 0.42..0.86, mirror puddles 0.04..0.13
+  const cobbleRoughRaw = texture(textures.cobblestone.roughness, cobbleUV).g;
+  const cobbleRoughMod = clamp(
+    cobbleRoughRaw.add(mix(float(0.11), float(-0.1), macroDamp)),
+    0.08,
+    0.82,
+  );
+  const cobbleRough = mix(cobbleRoughMod, float(0.11), troughGlaze);
   const snowRough = texture(textures.snow.roughness, snowUV).g;
   const baseRough = mix(cobbleRough, snowRough, snowFill);
   const puddleRough = mix(float(0.13), float(0.04), puddleMask);
   mat.roughnessNode = clamp(mix(baseRough, puddleRough, puddleMask), 0.04, 0.94);
 
-  // Warm tungsten & fire-pit bounce diffuse GI across all 6 stalls, 12 streetlamps, Hero Tree & 4 fire baskets
+  // Soft-compressed warm tungsten & fire-pit bounce diffuse GI (keeps wet cobbles & snow richly textured, zero washout)
   const aoBounceMod = mix(float(0.52), float(1.0), plaza.contactAO);
+  const plazaBounceSoft = plaza.plazaBounce.div(plaza.plazaBounce.mul(0.52).add(1.0));
   const plazaDiffuseGI = blendedAlbedo
-    .mul(plaza.plazaBounce)
-    .mul(mix(float(0.62), float(0.36), snowFill))
+    .mul(plazaBounceSoft)
+    .mul(mix(float(0.44), float(0.25).mul(float(0.76).add(snowH.mul(0.32))), snowFill))
     .mul(aoBounceMod);
 
-  // True Grazing Schlick Fresnel (pow-free f1^4) on wet cobblestones (B) and slush puddles (G)
+  // Micro-faceted cobble bevel normals + wind-rippled puddles for Grazing Schlick Fresnel (pow-free f1^4)
+  const cobbleTiltX = cobbleNormalTS.r.sub(0.5).mul(0.75).mul(exposedCobble);
+  const cobbleTiltZ = cobbleNormalTS.g.sub(0.5).mul(0.75).mul(exposedCobble);
   const puddleN = normalize(vec3(ripX.mul(3.4), float(1.0), ripY.mul(3.4)));
-  const wetSurfaceN = mix(normalWorld, puddleN, clamp(puddleMask.add(0.35), 0.0, 1.0));
+  const facetedCobbleN = normalize(normalWorld.add(vec3(cobbleTiltX, float(0.0), cobbleTiltZ)));
+  const wetSurfaceN = normalize(mix(facetedCobbleN, puddleN, clamp(puddleMask.mul(1.15), 0.0, 1.0)));
   const f1 = float(1.0).sub(max(dot(wetSurfaceN, snowFx.viewDir), 0.0));
   const f2 = f1.mul(f1);
   const schlickFresnel = f2.mul(f2);
 
-  // Planar reflected light-pool lookup shifted along horizontal look ray (-viewDir.xz) + wind ripple distortion
-  // Gives physically-elongated shimmering golden lantern & fire streaks across wet stones & puddles!
+  // Planar reflected light-pool lookup shifted along horizontal look ray + micro-cobble/ripple distortion
+  // Breaks golden lantern & fire streaks naturally across curved damp stone crowns & icy mortar troughs
   const reflUV = plaza.plazaUV
-    .sub(vec2(snowFx.viewDir.x, snowFx.viewDir.z).mul(2.7 / 60.0))
-    .add(vec2(ripX, ripY).mul(0.06));
+    .sub(vec2(snowFx.viewDir.x, snowFx.viewDir.z).mul(2.85 / 60.0))
+    .add(vec2(ripX, ripY).mul(0.06))
+    .add(vec2(cobbleTiltX, cobbleTiltZ).mul(0.014));
   const reflBounceSample = texture(textures.plazaLightAO, reflUV).rgb.mul(plaza.lightScale);
-  const reflBounce = mix(plaza.plazaBounce, reflBounceSample, 0.65);
+  const reflBounce = mix(plaza.plazaBounce, reflBounceSample, 0.68);
 
-  // Wet reflection mask: full mirror reflection on slush puddles + glossy wet stone crowns on exposed cobbles
-  const exposedCobble = float(1.0).sub(snowFill).mul(float(1.0).sub(puddleMask));
-  const wetCrownGloss = smoothstep(0.26, 0.76, cobbleH).mul(
-    clamp(float(1.0).sub(cobbleRough.mul(1.18)), 0.14, 0.88),
+  // Wet reflection mask: mirror slush puddles + glossy damp stone crowns + icy glaze sheen in mortar troughs
+  const wetCrownGloss = smoothstep(0.3, 0.78, cobbleH)
+    .mul(clamp(float(1.0).sub(cobbleRoughMod.mul(1.12)), 0.14, 0.92))
+    .mul(mix(float(0.58), float(1.15), macroDamp));
+  const wetReflMask = clamp(
+    puddleMask.add(exposedCobble.mul(wetCrownGloss).mul(0.68)).add(troughGlaze.mul(0.64)),
+    0.0,
+    1.0,
   );
-  const wetReflMask = clamp(puddleMask.add(exposedCobble.mul(wetCrownGloss).mul(0.62)), 0.0, 1.0);
 
-  // Elongated warm golden lantern/fire streaks + cool steel-blue skylight (#5c84bd) at grazing angles
-  const rippleShimmer = float(0.8).add(abs(ripX.add(ripY)).mul(5.5));
+  // Rich warm amber lantern/fire streaks on damp crowns & icy troughs + cool steel-blue skylight at grazing angles
+  const rippleShimmer = float(0.82).add(abs(ripX.add(ripY)).mul(5.5));
+  const crownSpecLift = float(1.0).add(
+    smoothstep(0.52, 0.88, cobbleH).mul(exposedCobble).mul(0.28),
+  );
   const warmWetStreaks = reflBounce
-    .mul(float(0.14).add(schlickFresnel.mul(0.92)))
+    .mul(float(0.16).add(schlickFresnel.mul(0.98)))
     .mul(rippleShimmer)
+    .mul(crownSpecLift)
     .mul(aoBounceMod);
-  const skyWetReflection = color('#5c84bd')
+  const skyWetReflection = color('#5a84c0')
     .rgb.mul(uniforms.ambientTint.rgb)
     .mul(schlickFresnel)
-    .mul(0.46)
+    .mul(float(0.44).add(troughGlaze.mul(0.26)))
     .mul(mix(float(0.42), float(1.0), plaza.contactAO));
 
-  // Crisp analytical moonlight & moving locomotive headlamp specular highlights on wet puddles & stones
-  const puddleMoon = max(dot(puddleN, snowFx.halfMoon).sub(0.84).mul(6.25), 0.0);
+  // Crisp analytical moonlight & moving locomotive headlamp specular highlights on puddles, crowns & icy troughs
+  const puddleMoon = max(dot(wetSurfaceN, snowFx.halfMoon).sub(0.85).mul(6.67), 0.0);
   const puddleMoon2 = puddleMoon.mul(puddleMoon);
   const puddleMoonSpec = color('#c6defa')
     .rgb.mul(puddleMoon2.mul(puddleMoon2))
-    .mul(0.58)
+    .mul(0.62)
     .mul(plaza.contactAO);
 
-  const puddleLamp = max(dot(puddleN, snowFx.halfLamp).sub(0.8).mul(5.0), 0.0);
+  const puddleLamp = max(dot(wetSurfaceN, snowFx.halfLamp).sub(0.81).mul(5.26), 0.0);
   const puddleLamp2 = puddleLamp.mul(puddleLamp);
   const puddleLampSpec = vec3(1.0, 0.86, 0.6)
-    .mul(puddleLamp2.mul(puddleLamp2).mul(1.25).add(0.18))
+    .mul(puddleLamp2.mul(puddleLamp2).mul(1.28).add(0.16))
     .mul(snowFx.headlampBeam);
 
   const wetReflections = warmWetStreaks
@@ -838,23 +935,23 @@ function buildFrostedWindowMaterial(
     .mul(frostDensity)
     .mul(0.28);
 
-  // Cold Alpine moonlight reflection across outer frosted glass (pow-free Schlick Fresnel + moon glint)
+  // Cold Alpine moonlight & crisp outer-glass specular glint across leaded panes (pow-free)
   const glassOneMinus = float(1.0).sub(vDotN);
   const glassF2 = glassOneMinus.mul(glassOneMinus);
   const glassFresnel = glassF2.mul(glassF2);
   const halfMoonWin = normalize(uniforms.moonDirection.add(viewW));
-  const moonReflDot = max(abs(dot(N, halfMoonWin)).sub(0.84).mul(6.25), 0.0);
+  const moonReflDot = max(abs(dot(N, halfMoonWin)).sub(0.87).mul(7.69), 0.0);
   const moonReflSq = moonReflDot.mul(moonReflDot);
-  const moonGlassSpec = color('#c8e2ff')
+  const moonGlassSpec = color('#d2e8ff')
     .rgb.mul(moonReflSq.mul(moonReflSq))
-    .mul(0.45);
+    .mul(0.58);
   const glassMoonSheen = color('#9cc2ee')
     .rgb.mul(uniforms.ambientTint.rgb)
     .mul(glassFresnel)
-    .mul(0.44)
+    .mul(0.46)
     .add(moonGlassSpec)
     .mul(paneMask)
-    .mul(float(1.0).sub(frostDensity.mul(0.52)));
+    .mul(float(1.0).sub(frostDensity.mul(0.56)));
 
   // Darken glass albedo slightly in unlit/dim rooms so cold moonlight reflection reads authentically
   const roomGlassAlbedo = mix(winAlbedo.mul(0.42), winAlbedo, smoothstep(0.12, 0.35, roomOccupancy));
@@ -1042,7 +1139,9 @@ function buildEmbersMaterial(
 
 /**
  * Glossy blown-glass Christmas bauble factory (MeshPhysicalNodeMaterial, ior 1.52, clearcoat 1.0).
- * Reserved exclusively for hero blown-glass baubles.
+ * Crisp silvered mercury-glass Fresnel depth + dual pow-free pinpoint clearcoat specular catchlights
+ * (moonlight diamond glint + warm market lantern gleam), scaled cleanly by roughness so satin
+ * locomotive enamel finishes retain authentic Victorian lacquer sheen.
  */
 function buildBaubleMaterial(
   hexColor: number | string,
@@ -1051,29 +1150,55 @@ function buildBaubleMaterial(
 ): THREE.MeshStandardNodeMaterial {
   const mat = new THREE.MeshPhysicalNodeMaterial();
   mat.name = `WintermarktBauble_${String(hexColor)}`;
+  const clampedRough = clampValue(roughness, 0.02, 0.65);
+  const glassGloss = clampValue(1.0 - clampedRough * 2.4, 0.16, 1.0);
   mat.ior = 1.52;
   mat.clearcoat = 1.0;
-  mat.clearcoatRoughness = 0.035;
-  mat.metalness = 0.38;
-  mat.roughness = clampValue(roughness, 0.02, 0.65);
+  mat.clearcoatRoughness = clampedRough < 0.18 ? 0.022 : 0.05;
+  mat.metalness = clampedRough < 0.2 ? 0.5 : 0.36;
+  mat.roughness = clampedRough;
+  mat.envMapIntensity = clampedRough < 0.2 ? 1.65 : 1.3;
 
   const baseColor = new THREE.Color(hexColor);
   const viewDir = normalize(cameraPosition.sub(positionWorld));
-  const oneMinusNdotV = float(1.0).sub(max(dot(normalWorld, viewDir), 0.0));
-  const fresnel = oneMinusNdotV.mul(oneMinusNdotV).mul(oneMinusNdotV);
+  const nDotV = max(dot(normalWorld, viewDir), 0.0);
+  const oneMinusNdotV = float(1.0).sub(nDotV);
+  const f2 = oneMinusNdotV.mul(oneMinusNdotV);
+  const fresnel3 = f2.mul(oneMinusNdotV);
+  const fresnel4 = f2.mul(f2);
 
-  // Rich silvered-glass interior sheen with delicate festive rim reflection
+  // Hand-silvered Lauscha mercury-glass interior depth: rich saturated core -> luminous silvered rim
   const colNode = color(baseColor).rgb;
-  mat.colorNode = mix(colNode, colNode.mul(1.38).add(vec3(0.08, 0.06, 0.04)), fresnel.mul(0.45));
+  const silverRim = colNode.mul(1.44).add(vec3(0.11, 0.09, 0.06));
+  mat.colorNode = mix(colNode.mul(0.94), silverRim, fresnel3.mul(0.52));
 
-  // Soft reflective catch-light from warm market glow & cool twilight
-  const warmCatch = color('#ffd896')
-    .rgb.mul(fresnel)
-    .mul(0.14)
+  // Crisp pow-free pinpoint glass specular catchlights (d^8 via 3 squarings)
+  const halfMoon = normalize(uniforms.moonDirection.add(viewDir));
+  const moonDot = max(dot(normalWorld, halfMoon).sub(0.89).mul(9.09), 0.0);
+  const moon2 = moonDot.mul(moonDot);
+  const moon4 = moon2.mul(moon2);
+  const moonPinpoint = color('#e2f0ff')
+    .rgb.mul(moon4.mul(moon4))
+    .mul(0.95 * glassGloss);
+
+  const halfLantern = normalize(vec3(0.25, 0.9, 0.42).add(viewDir));
+  const lanternDot = max(dot(normalWorld, halfLantern).sub(0.87).mul(7.69), 0.0);
+  const lantern2 = lanternDot.mul(lanternDot);
+  const lantern4 = lantern2.mul(lantern2);
+  const lanternPinpoint = color('#ffe7b0')
+    .rgb.mul(lantern4.mul(lantern4))
+    .mul(0.62 * glassGloss)
     .mul(uniforms.fairyIntensity)
-    .mul(0.5);
-  const moonCatch = uniforms.ambientTint.rgb.mul(fresnel).mul(0.08);
-  mat.emissiveNode = warmCatch.add(moonCatch);
+    .mul(0.55);
+
+  // Soft reflective catch-light rim from warm market glow & cool twilight
+  const warmCatch = color('#ffd996')
+    .rgb.mul(fresnel4)
+    .mul(0.18)
+    .mul(uniforms.fairyIntensity)
+    .mul(0.52);
+  const moonCatch = uniforms.ambientTint.rgb.mul(fresnel4).mul(0.11);
+  mat.emissiveNode = warmCatch.add(moonCatch).add(moonPinpoint).add(lanternPinpoint);
 
   return mat;
 }
@@ -1206,67 +1331,77 @@ export function createTSLShaderBundle(): TSLShaderBundle {
   const fairyLight = buildFairyLightMaterial(uniforms);
   const embers = buildEmbersMaterial(textures, uniforms);
 
-  // Architectural & Alpine natural materials with top-facing snow/frost, crisp twilight rim & plaza bounce
+  // Architectural & Alpine natural materials with top-facing snow/frost, macro patina breakup & plaza bounce
   const spruceTimber = buildSnowDustedSurfaceMaterial(textures.spruceTimber, textures, uniforms, {
     name: 'WintermarktSpruceTimber',
     uvScale: [1, 1],
-    normalScale: 1.15,
-    snowWeight: 0.88,
+    normalScale: 1.1,
+    snowWeight: 0.78,
     snowNoiseScale: 1.4,
-    roughnessScale: 0.98,
-    rimStrength: 0.14,
-    plazaWarmCatch: 0.28,
-    microContrast: 1.08,
+    roughnessScale: 1.0,
+    rimStrength: 0.12,
+    plazaWarmCatch: 0.26,
+    microContrast: 1.05,
+    worldBreakup: 0.12,
+    eaveWarmth: 0.1,
+    sparkleScale: 0.42,
   });
 
   const shingleRoof = buildSnowDustedSurfaceMaterial(textures.shingleRoof, textures, uniforms, {
     name: 'WintermarktShingleRoof',
     uvScale: [2, 2],
     normalScale: 1.24,
-    snowWeight: 1.14,
+    snowWeight: 0.82,
     snowNoiseScale: 1.15,
-    roughnessScale: 0.96,
-    rimStrength: 0.16,
+    roughnessScale: 0.98,
+    rimStrength: 0.15,
     plazaWarmCatch: 0.16,
-    microContrast: 1.1,
+    microContrast: 1.08,
+    worldBreakup: 0.14,
+    sparkleScale: 0.22,
   });
 
   const fachwerkWall = buildSnowDustedSurfaceMaterial(textures.fachwerkWall, textures, uniforms, {
     name: 'WintermarktFachwerkWall',
     uvScale: [1, 1],
-    normalScale: 1.12,
-    snowWeight: 0.62,
+    normalScale: 1.24,
+    snowWeight: 0.54,
     snowNoiseScale: 1.6,
-    roughnessScale: 1.02,
+    roughnessScale: 1.0,
     rimStrength: 0.11,
     plazaWarmCatch: 0.24,
-    microContrast: 1.06,
+    microContrast: 1.1,
+    worldBreakup: 0.13,
+    eaveWarmth: 0.15,
+    sparkleScale: 0.4,
   });
 
   const firBark = buildSnowDustedSurfaceMaterial(textures.firBark, textures, uniforms, {
     name: 'WintermarktFirBark',
     uvScale: [1, 2],
     normalScale: 1.32,
-    snowWeight: 0.8,
+    snowWeight: 0.72,
     snowNoiseScale: 2.1,
     roughnessScale: 1.0,
     rimStrength: 0.14,
     plazaWarmCatch: 0.22,
     microContrast: 1.12,
+    sparkleScale: 0.42,
   });
 
   const firNeedles = buildSnowDustedSurfaceMaterial(textures.firNeedles, textures, uniforms, {
     name: 'WintermarktFirNeedles',
     uvScale: [2, 2],
     normalScale: 1.1,
-    snowWeight: 1.08,
-    snowNoiseScale: 1.85,
+    snowWeight: 0.34,
+    snowNoiseScale: 2.1,
     roughnessScale: 0.94,
     doubleSide: true,
     windSway: true,
-    rimStrength: 0.18,
-    plazaWarmCatch: 0.34,
+    rimStrength: 0.15,
+    plazaWarmCatch: 0.3,
     microContrast: 1.12,
+    sparkleScale: 0.36,
   });
 
   const gravelBallast = buildSnowDustedSurfaceMaterial(textures.gravelBallast, textures, uniforms, {
@@ -1279,62 +1414,100 @@ export function createTSLShaderBundle(): TSLShaderBundle {
     rimStrength: 0.1,
     plazaWarmCatch: 0.24,
     microContrast: 1.1,
+    sparkleScale: 0.48,
   });
 
-  // Metals & Locomotive materials (fast MeshStandardNodeMaterial with crisp frost rime & twilight rim)
+  // Metals & Locomotive materials (fast MeshStandardNodeMaterial with smooth forged iron, satin brass & tarnish patina)
   const castIron = new THREE.MeshStandardNodeMaterial();
   castIron.name = 'WintermarktCastIron';
   castIron.metalness = 0.86;
-  castIron.envMapIntensity = 1.2;
+  castIron.envMapIntensity = 1.15;
   {
     const ironUV = uv().mul(2.0);
     const ironAlbedo = texture(textures.castIron.albedo, ironUV).rgb;
     const ironRough = texture(textures.castIron.roughness, ironUV).g;
-    castIron.normalNode = normalMap(texture(textures.castIron.normal, ironUV).rgb, vec2(1.18, 1.18));
-    const frostBreakup = fastOrganicDrift(positionWorld.mul(2.4)).mul(0.18);
+    castIron.normalNode = normalMap(texture(textures.castIron.normal, ironUV).rgb, vec2(0.8, 0.8));
+    const forgeDrift = fastOrganicDrift(positionWorld.mul(1.9));
     const frostRime = clamp(
-      smoothstep(0.52, 0.9, normalWorld.y.add(frostBreakup)).mul(uniforms.snowCoverage).mul(0.32),
+      smoothstep(0.64, 0.94, normalWorld.y.add(forgeDrift.mul(0.14))).mul(uniforms.snowCoverage).mul(0.22),
       0.0,
-      0.42,
+      0.28,
     );
     const viewDir = normalize(cameraPosition.sub(positionWorld));
     const rim1 = float(1.0).sub(max(dot(normalWorld, viewDir), 0.0));
     const rim3 = rim1.mul(rim1).mul(rim1);
-    const contrastedIron = clamp(ironAlbedo.sub(0.5).mul(1.14).add(0.5), 0.0, 1.0);
-    castIron.colorNode = mix(contrastedIron, color('#dce7f5').rgb, frostRime);
-    castIron.roughnessNode = clamp(mix(ironRough.mul(0.94), float(0.6), frostRime), 0.16, 0.88);
-    castIron.emissiveNode = uniforms.ambientTint.rgb
-      .mul(color('#9bc0eb').rgb)
+    const burnishMask = clamp(float(1.0).sub(ironRough.mul(1.1)), 0.15, 0.85);
+    const contrastedIron = clamp(
+      ironAlbedo.sub(0.5).mul(1.06).add(0.5).mul(float(1.0).add(forgeDrift.mul(0.08))),
+      0.0,
+      1.0,
+    );
+    castIron.colorNode = mix(contrastedIron, color('#d4e0ef').rgb, frostRime);
+    castIron.roughnessNode = clamp(
+      mix(ironRough.add(forgeDrift.mul(-0.04)), float(0.64), frostRime),
+      0.28,
+      0.82,
+    );
+    const moonIronRim = uniforms.ambientTint.rgb
+      .mul(color('#94b8e4').rgb)
       .mul(rim3)
-      .mul(float(0.16).add(frostRime.mul(0.24)));
+      .mul(float(0.08).add(burnishMask.mul(0.06)).add(frostRime.mul(0.14)));
+    const warmForgeCatch = color('#ffb86b')
+      .rgb.mul(rim3)
+      .mul(burnishMask)
+      .mul(0.045)
+      .mul(uniforms.fairyIntensity)
+      .mul(0.5);
+    castIron.emissiveNode = moonIronRim.add(warmForgeCatch);
   }
 
   const brushedBrass = new THREE.MeshStandardNodeMaterial();
   brushedBrass.name = 'WintermarktBrushedBrass';
   brushedBrass.metalness = 0.95;
-  brushedBrass.envMapIntensity = 1.35;
+  brushedBrass.envMapIntensity = 1.4;
   {
     const brassUV = uv().mul(2.0);
     const brassAlbedo = texture(textures.brushedBrass.albedo, brassUV).rgb;
+    const brassNormalTS = texture(textures.brushedBrass.normal, brassUV).rgb;
     const brassRough = texture(textures.brushedBrass.roughness, brassUV).g;
-    const frostDust = smoothstep(0.72, 0.96, normalWorld.y).mul(uniforms.snowCoverage).mul(0.14);
+    // World-space antique patina breakup so brass trim, domes & bells carry warm aged variation
+    const patinaWave = fastOrganicDrift(positionWorld.mul(1.65).add(vec3(1.7, 2.3, -1.1)));
+    const worldTarnish = smoothstep(-0.35, 0.72, patinaWave).mul(0.28);
+    const frostDust = smoothstep(0.76, 0.96, normalWorld.y).mul(uniforms.snowCoverage).mul(0.11);
     const viewDir = normalize(cameraPosition.sub(positionWorld));
     const rim1 = float(1.0).sub(max(dot(normalWorld, viewDir), 0.0));
     const rim3 = rim1.mul(rim1).mul(rim1);
-    brushedBrass.colorNode = mix(
-      clamp(brassAlbedo.sub(0.5).mul(1.12).add(0.5), 0.0, 1.0),
-      color('#e6eef8').rgb,
-      frostDust,
+
+    const agedBrass = mix(
+      clamp(brassAlbedo.sub(0.5).mul(1.08).add(0.5), 0.0, 1.0),
+      color('#8f642a').rgb,
+      worldTarnish,
     );
-    brushedBrass.normalNode = normalMap(
-      texture(textures.brushedBrass.normal, brassUV).rgb,
-      vec2(0.85, 0.85),
+    brushedBrass.colorNode = mix(agedBrass, color('#e6eef8').rgb, frostDust);
+    brushedBrass.normalNode = normalMap(brassNormalTS, vec2(0.45, 0.45));
+    brushedBrass.roughnessNode = clamp(
+      mix(brassRough.mul(0.95).add(worldTarnish.mul(0.22)), float(0.56), frostDust),
+      0.14,
+      0.6,
     );
-    brushedBrass.roughnessNode = clamp(mix(brassRough.mul(0.92), float(0.56), frostDust), 0.12, 0.56);
+
+    // Subtle satin-buffed micro-anisotropy highlight & warm Victorian gold grazing glint (pow-free)
+    const brushTilt = brassNormalTS.r.sub(0.5).mul(0.15);
+    const anisoN = normalize(normalWorld.add(vec3(brushTilt, float(0.0), brushTilt.negate())));
+    const halfBrassWarm = normalize(vec3(0.28, 0.85, 0.5).add(viewDir));
+    const anisoDot = max(dot(anisoN, halfBrassWarm).sub(0.74).mul(3.85), 0.0);
+    const aniso2 = anisoDot.mul(anisoDot);
+    const polishedWeight = clamp(float(1.0).sub(brassRough.mul(1.3)), 0.2, 1.0);
+    const brushedSheen = color('#ffdf94')
+      .rgb.mul(aniso2.mul(aniso2))
+      .mul(0.18)
+      .mul(polishedWeight)
+      .mul(float(1.0).sub(worldTarnish));
     brushedBrass.emissiveNode = color('#ffd98c')
       .rgb.mul(rim3)
-      .mul(0.1)
-      .add(uniforms.ambientTint.rgb.mul(rim3).mul(0.06));
+      .mul(0.11)
+      .add(brushedSheen)
+      .add(uniforms.ambientTint.rgb.mul(rim3).mul(0.05));
   }
 
   const steelRail = new THREE.MeshStandardNodeMaterial();

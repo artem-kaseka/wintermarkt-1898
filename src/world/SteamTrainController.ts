@@ -30,8 +30,65 @@ const CARRIAGE_HALF_WHEELBASE = 1.1;
 // Safe lateral alight distance toward inward plaza side (meters)
 const ALIGHT_INWARD_OFFSET = 2.2;
 
+// Suspension natural frequencies (rad/s) & damping ratios for weighty heritage leaf-springs
+const LOCO_HEAVE_WN = 14.0;
+const LOCO_HEAVE_ZETA = 0.56;
+const LOCO_PITCH_WN = 9.2;
+const LOCO_PITCH_ZETA = 0.46;
+const LOCO_ROLL_WN = 7.8;
+const LOCO_ROLL_ZETA = 0.42;
+
+const TENDER_HEAVE_WN = 13.0;
+const TENDER_HEAVE_ZETA = 0.58;
+const TENDER_PITCH_WN = 8.8;
+const TENDER_PITCH_ZETA = 0.50;
+const TENDER_ROLL_WN = 7.4;
+const TENDER_ROLL_ZETA = 0.45;
+
+const CARRIAGE_HEAVE_WN = 11.5;
+const CARRIAGE_HEAVE_ZETA = 0.68;
+const CARRIAGE_PITCH_WN = 8.2;
+const CARRIAGE_PITCH_ZETA = 0.64;
+const CARRIAGE_ROLL_WN = 6.8;
+const CARRIAGE_ROLL_ZETA = 0.60;
+
+const SUSPENSION_SETTLE_EPS = 1e-4;
+
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 const MAX_DT = 0.1;
+
+interface CarSuspensionState {
+  heave: number;
+  heaveVel: number;
+  pitch: number;
+  pitchVel: number;
+  roll: number;
+  rollVel: number;
+  railAccum: number;
+  railSide: number;
+}
+
+interface AuxWheelBinding {
+  node: THREE.Object3D;
+  radiusRatio: number;
+}
+
+function createSuspensionState(initialRailAccum: number, initialSide: number): CarSuspensionState {
+  return {
+    heave: 0,
+    heaveVel: 0,
+    pitch: 0,
+    pitchVel: 0,
+    roll: 0,
+    rollVel: 0,
+    railAccum: ((initialRailAccum % RAIL_JOINT_SPACING) + RAIL_JOINT_SPACING) % RAIL_JOINT_SPACING,
+    railSide: initialSide,
+  };
+}
+
+function clampValue(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
 
 export interface SplineSample {
   position: THREE.Vector3;
@@ -67,8 +124,21 @@ export class SteamTrainController {
   private readonly carriageOffset: number;
   private readonly wheelRadius: number;
   private readonly crankRadius: number;
+  private readonly crankPinSignY: number;
+  private readonly connectingRodLength: number;
   private readonly rodLeftBasePos: THREE.Vector3;
   private readonly rodRightBasePos: THREE.Vector3;
+
+  // Optional mechanical sub-nodes (safely discovered if authored in GLB/procedural hierarchy)
+  private readonly pistonLeft: THREE.Object3D | null;
+  private readonly pistonRight: THREE.Object3D | null;
+  private readonly pistonLeftBaseZ: number;
+  private readonly pistonRightBaseZ: number;
+  private readonly mainRodLeft: THREE.Object3D | null;
+  private readonly mainRodRight: THREE.Object3D | null;
+  private readonly mainRodLeftBasePos = new THREE.Vector3();
+  private readonly mainRodRightBasePos = new THREE.Vector3();
+  private readonly auxWheels: AuxWheelBinding[] = [];
 
   // Kinematic & schedule state
   private state: TrainState = 'cruising';
@@ -79,6 +149,12 @@ export class SteamTrainController {
   private departureWhistleFired = false;
   private railClickAccum = 0;
   private stoppedPoseSettled = false;
+  private chuffSideSign = 1;
+
+  // Organic leaf-spring suspension state per train car (mutated in-place, zero allocations)
+  private readonly locoSusp: CarSuspensionState;
+  private readonly tenderSusp: CarSuspensionState;
+  private readonly carriageSusp: CarSuspensionState;
 
   // Braking state (cubic smoothstep velocity profile)
   private brakeStartDistance = 0;
@@ -134,6 +210,8 @@ export class SteamTrainController {
   private readonly tmpVecA = new THREE.Vector3();
   private readonly tmpVecB = new THREE.Vector3();
   private readonly tmpInward = new THREE.Vector3();
+  private readonly tmpSuspEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly tmpSuspQuat = new THREE.Quaternion();
 
   // Reusable frame event payload
   private readonly frameEvent: TrainFrameEvent;
@@ -146,8 +224,51 @@ export class SteamTrainController {
 
     this.wheelRadius = sockets.wheelRadius > 0.01 ? sockets.wheelRadius : 0.42;
     this.crankRadius = sockets.crankRadius > 0 ? sockets.crankRadius : 0.22;
+    this.crankPinSignY = this.detectCrankPinSignY(sockets.wheels.fl, sockets.wheels.rl);
+    this.connectingRodLength = Math.max(this.crankRadius * 4.2, 0.88);
     this.rodLeftBasePos = sockets.rods.left.position.clone();
     this.rodRightBasePos = sockets.rods.right.position.clone();
+
+    // Safely discover optional reciprocating piston/crosshead, main-rod, and unbatched car wheel nodes
+    this.pistonLeft = this.findOptionalNode(
+      sockets.locomotive,
+      ['Piston_L', 'PistonRod_L', 'Crosshead_L'],
+      sockets.rods.left,
+      sockets.rods.right,
+    );
+    this.pistonRight = this.findOptionalNode(
+      sockets.locomotive,
+      ['Piston_R', 'PistonRod_R', 'Crosshead_R'],
+      sockets.rods.left,
+      sockets.rods.right,
+    );
+    this.pistonLeftBaseZ = this.pistonLeft ? this.pistonLeft.position.z : 0;
+    this.pistonRightBaseZ = this.pistonRight ? this.pistonRight.position.z : 0;
+    if (this.pistonLeft) this.pistonLeft.matrixAutoUpdate = true;
+    if (this.pistonRight) this.pistonRight.matrixAutoUpdate = true;
+
+    this.mainRodLeft = this.findOptionalNode(
+      sockets.locomotive,
+      ['MainRod_L', 'DriveRod_L', 'ConnectingRod_L'],
+      sockets.rods.left,
+      sockets.rods.right,
+    );
+    this.mainRodRight = this.findOptionalNode(
+      sockets.locomotive,
+      ['MainRod_R', 'DriveRod_R', 'ConnectingRod_R'],
+      sockets.rods.left,
+      sockets.rods.right,
+    );
+    if (this.mainRodLeft) {
+      this.mainRodLeftBasePos.copy(this.mainRodLeft.position);
+      this.mainRodLeft.matrixAutoUpdate = true;
+    }
+    if (this.mainRodRight) {
+      this.mainRodRightBasePos.copy(this.mainRodRight.position);
+      this.mainRodRight.matrixAutoUpdate = true;
+    }
+    this.collectOptionalAuxWheels(sockets.tender, ['TenderWheel_FL', 'TenderWheel_FR', 'TenderWheel_RL', 'TenderWheel_RR'], 0.29);
+    this.collectOptionalAuxWheels(sockets.carriage, ['CarriageWheel_FL', 'CarriageWheel_FR', 'CarriageWheel_RL', 'CarriageWheel_RR'], 0.30);
 
     // 1. Build closed centripetal Catmull-Rom perimeter spline
     const controlPoints = this.buildControlPoints(trackData.points);
@@ -236,6 +357,11 @@ export class SteamTrainController {
       rawCarriageGap > this.tenderOffset + 2.0 && rawCarriageGap < 12.0
         ? rawCarriageGap
         : DEFAULT_CARRIAGE_OFFSET;
+
+    // Initialize rail-joint staggered suspension states offset by each car's coupler spacing
+    this.locoSusp = createSuspensionState(0, 1);
+    this.tenderSusp = createSuspensionState(-this.tenderOffset, -1);
+    this.carriageSusp = createSuspensionState(-this.carriageOffset, 1);
 
     // 3. Find exact platform arc distance from stationPosition (verified against stationT)
     this.platformArcDistance = this.resolvePlatformArcDistance();
@@ -397,6 +523,9 @@ export class SteamTrainController {
 
     let whistleEvent: 'arrival' | 'departure' | null = null;
     let deltaArc = 0;
+    let longAccel = 0;
+    let justStopped = false;
+    let takeoffEffort = 0;
 
     // 1. Advance station schedule state machine
     switch (this.state) {
@@ -432,13 +561,17 @@ export class SteamTrainController {
         const u3 = u2 * u;
         const u4 = u2 * u2;
 
-        // Exact integral of 2 * (1 - 3u^2 + 2u^3) over [0, u] is (2u - 2u^3 + u^4)
+        // Exact integral of 2 * (1 - 3u^2 + 2u^3) over [0, u] is (2u - 2u^3 + u4)
         const offset = this.brakeTotalDistance * (2 * u - 2 * u3 + u4);
         deltaArc = Math.max(0, offset - this.brakePrevOffset);
         this.brakePrevOffset = offset;
 
         this.distance = this.wrapDistance(this.brakeStartDistance + offset);
         this.speed = this.brakeEntrySpeed * (1 - 3 * u2 + 2 * u3);
+        // Exact analytical dv/dt of smoothstep deceleration curve
+        longAccel =
+          (this.brakeEntrySpeed / Math.max(this.brakeDuration, 0.1)) *
+          (-6 * u + 6 * u2);
         this.stationStopRemaining = 0;
 
         if (u >= 1) {
@@ -447,6 +580,7 @@ export class SteamTrainController {
           this.state = 'stopped';
           this.stationStopRemaining = STATION_HOLD_DURATION;
           this.departureWhistleFired = false;
+          justStopped = true;
         }
         break;
       }
@@ -481,6 +615,9 @@ export class SteamTrainController {
         // Smoothstep ramp from 0 to CRUISE_SPEED
         const smooth = u * u * (3 - 2 * u);
         this.speed = CRUISE_SPEED * smooth;
+        // Exact analytical dv/dt of smoothstep acceleration + initial boiler steam admission torque
+        longAccel = (CRUISE_SPEED / ACCEL_DURATION) * (6 * u - 6 * u * u);
+        takeoffEffort = Math.sin(u * Math.PI);
         deltaArc = this.speed * clampedDt;
         this.distance = this.wrapDistance(this.distance + deltaArc);
         this.stationStopRemaining = 0;
@@ -519,8 +656,21 @@ export class SteamTrainController {
       (this.state === 'accelerating' &&
         this.speed < TAKEOFF_STEAM_SPEED_THRESHOLD);
 
-    // 5. Update multi-car bogie alignment, wheels/rods, world matrices, and colliders
-    //    (skip full hierarchy matrix rebuild while settled at station stop)
+    // 5. Step organic leaf-spring suspension (rail-joint bounce, brake-dive, boiler-torque lift)
+    if (this.state !== 'stopped' || !this.stoppedPoseSettled) {
+      this.updateSuspension(
+        clampedDt,
+        deltaArc,
+        longAccel,
+        takeoffEffort,
+        chuffPulse,
+        railClick,
+        justStopped,
+      );
+    }
+
+    // 6. Update multi-car bogie alignment, wheels/rods, world matrices, and colliders
+    //    (skip full hierarchy matrix rebuild while completely settled at station stop)
     if (this.state === 'stopped' && deltaArc === 0 && this.stoppedPoseSettled) {
       this.carriageDeltaPos.set(0, 0, 0);
       this.carriageDeltaYaw = 0;
@@ -531,7 +681,17 @@ export class SteamTrainController {
       this.syncCarriageTracking(false);
       this.syncSocketWorldPoses();
       this.syncMovingColliders();
-      this.stoppedPoseSettled = this.state === 'stopped';
+      if (this.state === 'stopped' && this.isSuspensionSettled()) {
+        this.zeroSuspensionStates();
+        this.applyCarTransforms();
+        this.sockets.root.updateMatrixWorld(true);
+        this.syncCarriageTracking(false);
+        this.syncSocketWorldPoses();
+        this.syncMovingColliders();
+        this.stoppedPoseSettled = true;
+      } else {
+        this.stoppedPoseSettled = false;
+      }
     }
 
     // 6. Populate reusable frame event
@@ -785,6 +945,285 @@ export class SteamTrainController {
     return (((to - from) % len) + len) % len;
   }
 
+  private detectCrankPinSignY(
+    wheelA: THREE.Object3D,
+    wheelB: THREE.Object3D,
+  ): number {
+    // Inspect wheel hub/crankpin sub-mesh local Y bounds to match GLB (-Y crankpin) vs procedural (+Y crankpin)
+    const maxHubSpan = this.wheelRadius * 1.18;
+    const candidates = [wheelA, wheelB];
+    for (let c = 0; c < candidates.length; c++) {
+      const root = candidates[c];
+      let detected = 0;
+      root.traverse((obj) => {
+        if (detected !== 0 || !(obj instanceof THREE.Mesh)) return;
+        const geo = obj.geometry;
+        if (!geo) return;
+        if (!geo.boundingBox) {
+          geo.computeBoundingBox();
+        }
+        const bb = geo.boundingBox;
+        if (!bb) return;
+        const spanY = bb.max.y - bb.min.y;
+        const midY = (bb.min.y + bb.max.y) * 0.5;
+        if (spanY > 0.06 && spanY < maxHubSpan && Math.abs(midY) > 0.02) {
+          detected = midY < 0 ? -1 : 1;
+        }
+      });
+      if (detected !== 0) return detected;
+    }
+    // Fallback: GLB steam_train authors crankpin at -Y (bottom dead center); procedural at +Y
+    return this.sockets.locomotive.getObjectByName('LocomotiveBody') ? -1 : 1;
+  }
+
+  private findOptionalNode(
+    root: THREE.Object3D,
+    candidateNames: readonly string[],
+    excludeA: THREE.Object3D,
+    excludeB: THREE.Object3D,
+  ): THREE.Object3D | null {
+    const lowered = candidateNames.map((n) => n.toLowerCase());
+    let found: THREE.Object3D | null = null;
+    root.traverse((obj) => {
+      if (found || obj === excludeA || obj === excludeB) return;
+      const name = (obj.name ?? '').toLowerCase();
+      for (let i = 0; i < lowered.length; i++) {
+        if (name === lowered[i] || name.startsWith(lowered[i])) {
+          found = obj;
+          return;
+        }
+      }
+    });
+    return found;
+  }
+
+  private collectOptionalAuxWheels(
+    carRoot: THREE.Object3D,
+    names: readonly string[],
+    fallbackRadius: number,
+  ): void {
+    const lowered = names.map((n) => n.toLowerCase());
+    carRoot.traverse((obj) => {
+      const name = (obj.name ?? '').toLowerCase();
+      for (let i = 0; i < lowered.length; i++) {
+        if (name === lowered[i]) {
+          const r =
+            obj.position.y >= 0.16 && obj.position.y <= 0.6
+              ? obj.position.y
+              : fallbackRadius;
+          obj.matrixAutoUpdate = true;
+          this.auxWheels.push({
+            node: obj,
+            radiusRatio: this.wheelRadius / Math.max(0.15, r),
+          });
+          return;
+        }
+      }
+    });
+  }
+
+  private stepSuspensionCar(
+    s: CarSuspensionState,
+    dt: number,
+    targetHeave: number,
+    targetPitch: number,
+    targetRoll: number,
+    heaveWn: number,
+    heaveZeta: number,
+    pitchWn: number,
+    pitchZeta: number,
+    rollWn: number,
+    rollZeta: number,
+    maxHeave: number,
+    maxPitch: number,
+    maxRoll: number,
+  ): void {
+    // Two sub-steps when dt > 0.04 for unconditional spring-damper stability
+    const steps = dt > 0.04 ? 2 : 1;
+    const h = dt / steps;
+    const kh = heaveWn * heaveWn;
+    const dh = 2 * heaveZeta * heaveWn;
+    const kp = pitchWn * pitchWn;
+    const dp = 2 * pitchZeta * pitchWn;
+    const kr = rollWn * rollWn;
+    const dr = 2 * rollZeta * rollWn;
+
+    for (let i = 0; i < steps; i++) {
+      s.heaveVel += (kh * (targetHeave - s.heave) - dh * s.heaveVel) * h;
+      s.heave = clampValue(s.heave + s.heaveVel * h, -maxHeave, maxHeave);
+
+      s.pitchVel += (kp * (targetPitch - s.pitch) - dp * s.pitchVel) * h;
+      s.pitch = clampValue(s.pitch + s.pitchVel * h, -maxPitch, maxPitch);
+
+      s.rollVel += (kr * (targetRoll - s.roll) - dr * s.rollVel) * h;
+      s.roll = clampValue(s.roll + s.rollVel * h, -maxRoll, maxRoll);
+    }
+  }
+
+  private updateSuspension(
+    dt: number,
+    deltaArc: number,
+    longAccel: number,
+    takeoffEffort: number,
+    chuffPulse: boolean,
+    railClick: boolean,
+    justStopped: boolean,
+  ): void {
+    const speedRatio = clampValue(this.speed / CRUISE_SPEED, 0, 1);
+
+    // 1. Rail-joint clack impulses on Locomotive (synced to railClick), Tender & Carriage (staggered by car spacing)
+    if (railClick && speedRatio > 0.04) {
+      const imp = 0.35 + 0.65 * speedRatio;
+      this.locoSusp.heaveVel -= 0.052 * imp;
+      this.locoSusp.pitchVel += 0.030 * imp; // front axle dips into rail joint first
+      this.locoSusp.rollVel += this.locoSusp.railSide * 0.046 * imp;
+      this.locoSusp.railSide = -this.locoSusp.railSide;
+    }
+
+    if (deltaArc > 0) {
+      this.tenderSusp.railAccum += deltaArc;
+      if (this.tenderSusp.railAccum >= RAIL_JOINT_SPACING) {
+        this.tenderSusp.railAccum %= RAIL_JOINT_SPACING;
+        const imp = 0.35 + 0.65 * speedRatio;
+        this.tenderSusp.heaveVel -= 0.038 * imp;
+        this.tenderSusp.pitchVel += 0.022 * imp;
+        this.tenderSusp.rollVel += this.tenderSusp.railSide * 0.034 * imp;
+        this.tenderSusp.railSide = -this.tenderSusp.railSide;
+      }
+
+      this.carriageSusp.railAccum += deltaArc;
+      if (this.carriageSusp.railAccum >= RAIL_JOINT_SPACING) {
+        this.carriageSusp.railAccum %= RAIL_JOINT_SPACING;
+        const imp = 0.30 + 0.70 * speedRatio;
+        this.carriageSusp.heaveVel -= 0.020 * imp;
+        this.carriageSusp.pitchVel += 0.010 * imp;
+        this.carriageSusp.rollVel += this.carriageSusp.railSide * 0.016 * imp;
+        this.carriageSusp.railSide = -this.carriageSusp.railSide;
+      }
+    }
+
+    // 2. Heavy brake-shoe grab settle nod right as train halts cleanly at Platform 1
+    if (justStopped) {
+      this.locoSusp.pitchVel += 0.068;
+      this.tenderSusp.pitchVel += 0.042;
+      this.carriageSusp.pitchVel += 0.018;
+    }
+
+    // 3. Rhythmic steam-admission boiler torque nudge on each power chuff during station departure
+    if (chuffPulse) {
+      this.chuffSideSign = -this.chuffSideSign;
+      if (this.state === 'accelerating') {
+        const power = 0.45 + 0.55 * takeoffEffort;
+        this.locoSusp.pitchVel -= 0.024 * power; // nose lifts subtly on steam pulse
+        this.locoSusp.rollVel += this.chuffSideSign * 0.016 * power;
+        this.locoSusp.heaveVel += 0.010 * power;
+      } else if (this.state === 'cruising') {
+        this.locoSusp.rollVel += this.chuffSideSign * 0.008;
+      }
+    }
+
+    // 4. Target pitch from longitudinal dynamics:
+    //    In +Z-forward / +X-left local frame: +pitch tilts nose DOWN (brake dive), -pitch lifts nose UP (boiler torque!)
+    const brakeDive = longAccel < 0 ? -longAccel * 0.025 : 0;
+    const torqueLift =
+      longAccel > 0
+        ? -(longAccel * 0.021 + takeoffEffort * 0.005)
+        : 0;
+    const locoTargetPitch = clampValue(brakeDive + torqueLift, -0.022, 0.019);
+    const tenderTargetPitch = locoTargetPitch * 0.58;
+    const carriageTargetPitch = locoTargetPitch * 0.28;
+
+    // Subtle harmonic piston/track cadence roll when underway
+    const pistonRoll =
+      speedRatio > 0.02
+        ? Math.sin(this.wheelPhase) * 0.0026 * speedRatio
+        : 0;
+
+    // 5. Integrate leaf-spring damped oscillators
+    this.stepSuspensionCar(
+      this.locoSusp,
+      dt,
+      0,
+      locoTargetPitch,
+      pistonRoll,
+      LOCO_HEAVE_WN,
+      LOCO_HEAVE_ZETA,
+      LOCO_PITCH_WN,
+      LOCO_PITCH_ZETA,
+      LOCO_ROLL_WN,
+      LOCO_ROLL_ZETA,
+      0.008,
+      0.026,
+      0.022,
+    );
+    this.stepSuspensionCar(
+      this.tenderSusp,
+      dt,
+      0,
+      tenderTargetPitch,
+      pistonRoll * 0.65,
+      TENDER_HEAVE_WN,
+      TENDER_HEAVE_ZETA,
+      TENDER_PITCH_WN,
+      TENDER_PITCH_ZETA,
+      TENDER_ROLL_WN,
+      TENDER_ROLL_ZETA,
+      0.006,
+      0.018,
+      0.018,
+    );
+    this.stepSuspensionCar(
+      this.carriageSusp,
+      dt,
+      0,
+      carriageTargetPitch,
+      pistonRoll * 0.3,
+      CARRIAGE_HEAVE_WN,
+      CARRIAGE_HEAVE_ZETA,
+      CARRIAGE_PITCH_WN,
+      CARRIAGE_PITCH_ZETA,
+      CARRIAGE_ROLL_WN,
+      CARRIAGE_ROLL_ZETA,
+      0.004,
+      0.009,
+      0.009,
+    );
+  }
+
+  private isCarSettled(s: CarSuspensionState): boolean {
+    return (
+      Math.abs(s.heave) < SUSPENSION_SETTLE_EPS &&
+      Math.abs(s.heaveVel) < SUSPENSION_SETTLE_EPS &&
+      Math.abs(s.pitch) < SUSPENSION_SETTLE_EPS &&
+      Math.abs(s.pitchVel) < SUSPENSION_SETTLE_EPS &&
+      Math.abs(s.roll) < SUSPENSION_SETTLE_EPS &&
+      Math.abs(s.rollVel) < SUSPENSION_SETTLE_EPS
+    );
+  }
+
+  private isSuspensionSettled(): boolean {
+    return (
+      this.isCarSettled(this.locoSusp) &&
+      this.isCarSettled(this.tenderSusp) &&
+      this.isCarSettled(this.carriageSusp)
+    );
+  }
+
+  private zeroCarSuspension(s: CarSuspensionState): void {
+    s.heave = 0;
+    s.heaveVel = 0;
+    s.pitch = 0;
+    s.pitchVel = 0;
+    s.roll = 0;
+    s.rollVel = 0;
+  }
+
+  private zeroSuspensionStates(): void {
+    this.zeroCarSuspension(this.locoSusp);
+    this.zeroCarSuspension(this.tenderSusp);
+    this.zeroCarSuspension(this.carriageSusp);
+  }
+
   private applyCarTransforms(): void {
     const locoS = this.distance;
     const tenderS = this.wrapDistance(this.distance - this.tenderOffset);
@@ -794,6 +1233,7 @@ export class SteamTrainController {
       this.sockets.locomotive,
       locoS,
       LOCO_HALF_WHEELBASE,
+      this.locoSusp,
       this.locoWorldPos,
       this.locoWorldForward,
       this.locoWorldQuat,
@@ -802,6 +1242,7 @@ export class SteamTrainController {
       this.sockets.tender,
       tenderS,
       TENDER_HALF_WHEELBASE,
+      this.tenderSusp,
       this.tenderWorldPos,
       this.tenderWorldForward,
       this.tenderWorldQuat,
@@ -810,6 +1251,7 @@ export class SteamTrainController {
       this.sockets.carriage,
       carriageS,
       CARRIAGE_HALF_WHEELBASE,
+      this.carriageSusp,
       this.carriageWorldPos,
       this.carriageWorldForward,
       this.carriageWorldQuat,
@@ -820,6 +1262,7 @@ export class SteamTrainController {
     car: THREE.Object3D,
     centerArcS: number,
     halfWheelbase: number,
+    susp: CarSuspensionState,
     posOut: THREE.Vector3,
     forwardOut: THREE.Vector3,
     quatOut: THREE.Quaternion,
@@ -840,7 +1283,7 @@ export class SteamTrainController {
     }
     forwardOut.normalize();
 
-    // Right-handed orthonormal basis: +X = right, +Y = up, +Z = forward
+    // Right-handed orthonormal basis: +X = left, +Y = up, +Z = forward
     this.tmpRight.crossVectors(WORLD_UP, forwardOut);
     if (this.tmpRight.lengthSq() < 1e-8) {
       this.tmpRight.set(1, 0, 0);
@@ -851,6 +1294,18 @@ export class SteamTrainController {
 
     this.tmpBasis.makeBasis(this.tmpRight, this.tmpUp, forwardOut);
     quatOut.setFromRotationMatrix(this.tmpBasis);
+
+    // Apply organic leaf-spring heave, pitch (brake-dive / boiler-torque lift), and staggered rail-joint roll
+    if (
+      Math.abs(susp.heave) > 1e-6 ||
+      Math.abs(susp.pitch) > 1e-6 ||
+      Math.abs(susp.roll) > 1e-6
+    ) {
+      posOut.addScaledVector(this.tmpUp, susp.heave);
+      this.tmpSuspEuler.set(susp.pitch, 0, susp.roll, 'YXZ');
+      this.tmpSuspQuat.setFromEuler(this.tmpSuspEuler);
+      quatOut.multiply(this.tmpSuspQuat);
+    }
 
     // Apply directly when parent is at world origin (common case), or convert into parent space
     const parent = car.parent;
@@ -867,29 +1322,77 @@ export class SteamTrainController {
   }
 
   private applyWheelAndRodKinematics(): void {
-    const phase = this.wheelPhase;
+    const leftPhase = this.wheelPhase;
+    // Authentic 90-degree quartered steam locomotive: right crankpins lead left by pi/2
+    // so one cylinder always has full torque while the opposite side passes dead center
+    const rightPhase = leftPhase + Math.PI * 0.5;
     const { wheels, rods } = this.sockets;
 
-    // Spin driving wheels around local X axis matching forward rolling along +Z
-    wheels.fl.rotation.x = phase;
-    wheels.fr.rotation.x = phase;
-    wheels.rl.rotation.x = phase;
-    wheels.rr.rotation.x = phase;
+    // Spin driving wheels around local +X matching exact forward rolling along +Z (v = omega * R)
+    wheels.fl.rotation.x = leftPhase;
+    wheels.rl.rotation.x = leftPhase;
+    wheels.fr.rotation.x = rightPhase;
+    wheels.rr.rotation.x = rightPhase;
 
-    // Exact circular crankpin motion with 90-degree quarter-turn offset between left and right rods
-    // sin(phase + pi/2) = cos(phase), cos(phase + pi/2) = -sin(phase)
-    const sinOffset = Math.sin(phase) * this.crankRadius;
-    const cosOffset = Math.cos(phase) * this.crankRadius;
+    // Exact circular crankpin orbit for a crankpin resting at (0, crankPinSignY * crankRadius, 0):
+    // Rx(theta) * (0, s*r, 0)^T = (0, s*r*cos(theta), s*r*sin(theta))^T
+    const signedR = this.crankPinSignY * this.crankRadius;
+    const cosL = Math.cos(leftPhase);
+    const sinL = Math.sin(leftPhase);
+    const leftDy = signedR * cosL;
+    const leftDz = signedR * sinL;
+    // cos(leftPhase + pi/2) = -sinL, sin(leftPhase + pi/2) = +cosL
+    const rightDy = -signedR * sinL;
+    const rightDz = signedR * cosL;
+
     rods.left.position.set(
       this.rodLeftBasePos.x,
-      this.rodLeftBasePos.y + sinOffset,
-      this.rodLeftBasePos.z + cosOffset,
+      this.rodLeftBasePos.y + leftDy,
+      this.rodLeftBasePos.z + leftDz,
     );
     rods.right.position.set(
       this.rodRightBasePos.x,
-      this.rodRightBasePos.y + cosOffset,
-      this.rodRightBasePos.z - sinOffset,
+      this.rodRightBasePos.y + rightDy,
+      this.rodRightBasePos.z + rightDz,
     );
+
+    // True slider-crank reciprocating piston / crosshead motion (guarded for optional authored nodes)
+    const L = this.connectingRodLength;
+    const L2 = L * L;
+    if (this.pistonLeft || this.mainRodLeft) {
+      const horizL = Math.sqrt(Math.max(1e-4, L2 - leftDy * leftDy));
+      if (this.pistonLeft) {
+        this.pistonLeft.position.z = this.pistonLeftBaseZ + leftDz + (horizL - L);
+      }
+      if (this.mainRodLeft) {
+        this.mainRodLeft.position.set(
+          this.mainRodLeftBasePos.x,
+          this.mainRodLeftBasePos.y + leftDy,
+          this.mainRodLeftBasePos.z + leftDz,
+        );
+        this.mainRodLeft.rotation.x = Math.atan2(-leftDy, horizL);
+      }
+    }
+    if (this.pistonRight || this.mainRodRight) {
+      const horizR = Math.sqrt(Math.max(1e-4, L2 - rightDy * rightDy));
+      if (this.pistonRight) {
+        this.pistonRight.position.z = this.pistonRightBaseZ + rightDz + (horizR - L);
+      }
+      if (this.mainRodRight) {
+        this.mainRodRight.position.set(
+          this.mainRodRightBasePos.x,
+          this.mainRodRightBasePos.y + rightDy,
+          this.mainRodRightBasePos.z + rightDz,
+        );
+        this.mainRodRight.rotation.x = Math.atan2(-rightDy, horizR);
+      }
+    }
+
+    // Spin any unbatched tender / carriage wheel nodes proportionally to their radius
+    for (let i = 0; i < this.auxWheels.length; i++) {
+      const aw = this.auxWheels[i];
+      aw.node.rotation.x = leftPhase * aw.radiusRatio;
+    }
   }
 
   private syncCarriageTracking(initial: boolean): void {
