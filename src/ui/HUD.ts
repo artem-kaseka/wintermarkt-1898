@@ -20,6 +20,10 @@ export interface HUDCallbacks {
   onToggleMute: () => void;
   onNextCarol?: () => void;
   onCycleQuality?: () => void;
+  onToggleMusic?: () => void;
+  onLaunchFireworks?: () => void;
+  onToggleTour?: () => void;
+  onCapturePhoto?: () => void;
 }
 
 const STYLE_ELEMENT_ID = 'wm-hud-scoped-styles';
@@ -70,6 +74,29 @@ const SVG_MUSIC_NOTE = `
   <path d="M9 18V5l12-2v13"></path>
   <circle cx="6" cy="18" r="3"></circle>
   <circle cx="18" cy="16" r="3"></circle>
+</svg>`;
+
+const SVG_MUSIC_MUTED = `
+<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="M9 18V5l12-2v13"></path>
+  <circle cx="6" cy="18" r="3"></circle>
+  <circle cx="18" cy="16" r="3"></circle>
+  <line x1="2" y1="2" x2="22" y2="22"></line>
+</svg>`;
+
+const SVG_FIREWORKS = `
+<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="M12 2.5L14.2 9.8L21.5 12L14.2 14.2L12 21.5L9.8 14.2L2.5 12L9.8 9.8L12 2.5Z"></path>
+  <path d="M19 3v3"></path>
+  <path d="M20.5 4.5h-3"></path>
+  <path d="M5 18v2.5"></path>
+  <path d="M6.25 19.25h-2.5"></path>
+</svg>`;
+
+const SVG_TOUR = `
+<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <circle cx="12" cy="12" r="9"></circle>
+  <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon>
 </svg>`;
 
 const SVG_WEATHER_CALM = `
@@ -256,6 +283,32 @@ const HUD_STYLES = `
   box-shadow: 0 0 10px rgba(240, 184, 93, 0.85);
 }
 
+/* Warm Vintage Postcard Camera Flash Overlay */
+.wm-photo-flash {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 25;
+  opacity: 0;
+  background: radial-gradient(
+    circle at 50% 48%,
+    rgba(255, 250, 236, 0.96) 0%,
+    rgba(255, 234, 192, 0.82) 56%,
+    rgba(242, 194, 120, 0.68) 100%
+  );
+  will-change: opacity;
+}
+
+.wm-photo-flash.is-flashing {
+  animation: wm-photo-flash-pulse 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes wm-photo-flash-pulse {
+  0% { opacity: 0; }
+  14% { opacity: 0.92; }
+  100% { opacity: 0; }
+}
+
 /* Top-Right Telemetry & Atmosphere Pill */
 .wm-top-bar {
   display: flex;
@@ -421,6 +474,11 @@ const HUD_STYLES = `
   background: rgba(228, 98, 98, 0.16);
   border-color: rgba(228, 98, 98, 0.34);
   color: #ffb8b8;
+}
+
+.wm-pill-btn.is-muted .wm-carol-label {
+  text-decoration: line-through;
+  opacity: 0.78;
 }
 
 .wm-key-chip {
@@ -669,6 +727,80 @@ const HUD_STYLES = `
   border: 1px solid rgba(240, 184, 93, 0.28);
 }
 
+/* Subtle Live Cinematic Tour Banner Pill */
+.wm-tour-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 10px 6px 14px;
+  background: rgba(11, 16, 28, 0.74);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(240, 184, 93, 0.32);
+  border-radius: var(--wm-radius-pill);
+  box-shadow: var(--wm-shadow-pill);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--wm-text-primary);
+  white-space: nowrap;
+  pointer-events: auto;
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 220ms ease, transform 220ms ease;
+}
+
+.wm-tour-pill.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.wm-tour-pill.is-hidden {
+  display: none;
+}
+
+.wm-tour-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--wm-accent-gold);
+  box-shadow: 0 0 10px rgba(240, 184, 93, 0.85);
+  flex-shrink: 0;
+  animation: wm-tour-pulse 2.2s ease-in-out infinite;
+}
+
+@keyframes wm-tour-pulse {
+  0%, 100% { opacity: 0.55; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+
+.wm-tour-icon {
+  color: var(--wm-accent-gold);
+  display: inline-flex;
+  align-items: center;
+}
+
+.wm-tour-exit-btn {
+  appearance: none;
+  border: 1px solid rgba(240, 184, 93, 0.28);
+  background: rgba(240, 184, 93, 0.14);
+  color: #fde4b4;
+  font-family: var(--wm-font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: var(--wm-radius-pill);
+  cursor: pointer;
+  transition: background-color var(--wm-transition-fast),
+    border-color var(--wm-transition-fast),
+    color var(--wm-transition-fast);
+}
+
+.wm-tour-exit-btn:hover {
+  background: rgba(240, 184, 93, 0.26);
+  border-color: rgba(240, 184, 93, 0.52);
+  color: #fff2d6;
+}
+
 /* Photo / Cinematic Drone Mode Viewfinder Control Bar */
 .wm-photo-bar {
   display: inline-flex;
@@ -743,6 +875,52 @@ const HUD_STYLES = `
   color: #fee6b8;
 }
 
+.wm-shutter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  background: linear-gradient(
+    180deg,
+    rgba(244, 193, 102, 0.94) 0%,
+    rgba(216, 148, 56, 0.92) 100%
+  );
+  border-color: rgba(252, 212, 134, 0.68);
+  color: #191106;
+  font-family: var(--wm-font-sans);
+  font-weight: 650;
+  box-shadow: 0 4px 14px rgba(240, 184, 93, 0.28),
+    inset 0 1px 0 rgba(255, 250, 236, 0.52);
+  transition: background var(--wm-transition-fast),
+    border-color var(--wm-transition-fast),
+    box-shadow var(--wm-transition-fast),
+    transform var(--wm-transition-fast);
+}
+
+.wm-shutter-btn:hover {
+  background: linear-gradient(
+    180deg,
+    rgba(250, 206, 122, 0.98) 0%,
+    rgba(226, 158, 66, 0.96) 100%
+  );
+  border-color: rgba(255, 224, 156, 0.85);
+  color: #140d04;
+  box-shadow: 0 6px 18px rgba(240, 184, 93, 0.42),
+    inset 0 1px 0 rgba(255, 250, 236, 0.64);
+}
+
+.wm-shutter-btn:active {
+  transform: scale(0.96);
+}
+
+.wm-shutter-btn .wm-key-chip {
+  color: rgba(25, 17, 6, 0.82);
+  background: rgba(25, 17, 6, 0.12);
+  border-radius: 4px;
+  padding: 1px 4px;
+  opacity: 1;
+}
+
 /* Bottom-Left Collapsible Controls Legend */
 .wm-bottom-bar {
   display: flex;
@@ -762,7 +940,9 @@ const HUD_STYLES = `
 }
 
 .wm-help-panel {
-  width: 274px;
+  width: 302px;
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
   padding: 13px 15px;
   background: rgba(10, 15, 27, 0.78);
   backdrop-filter: blur(12px);
@@ -807,7 +987,7 @@ const HUD_STYLES = `
 .wm-help-list {
   display: grid;
   grid-template-columns: auto 1fr;
-  gap: 6px 12px;
+  gap: 5px 11px;
   align-items: center;
   margin: 0;
   padding: 0;
@@ -1114,6 +1294,7 @@ export class HUD {
   private hudLayer!: HTMLDivElement;
   private gluhweinOverlay!: HTMLDivElement;
   private photoFrame!: HTMLDivElement;
+  private photoFlashEl!: HTMLDivElement;
   private reticleEl!: HTMLDivElement;
   private toastEl!: HTMLDivElement;
   private toastTextEl!: HTMLSpanElement;
@@ -1137,8 +1318,11 @@ export class HUD {
   private weatherBtn!: HTMLButtonElement;
   private weatherIconEl!: HTMLSpanElement;
   private weatherTextEl!: HTMLSpanElement;
+  private fireworksBtn!: HTMLButtonElement;
+  private tourBtn!: HTMLButtonElement;
   private photoToggleBtn!: HTMLButtonElement;
   private carolBtn!: HTMLButtonElement;
+  private carolIconEl!: HTMLSpanElement;
   private carolTextEl!: HTMLSpanElement;
   private muteBtn!: HTMLButtonElement;
   private muteIconEl!: HTMLSpanElement;
@@ -1150,6 +1334,7 @@ export class HUD {
   private trainPillEl!: HTMLDivElement;
   private trainTextEl!: HTMLSpanElement;
   private trainMetaEl!: HTMLSpanElement;
+  private tourPillEl!: HTMLDivElement;
   private photoBarEl!: HTMLDivElement;
   private focalButtons = new Map<FocalLengthMm, HTMLButtonElement>();
   private apertureButtons = new Map<ApertureFStop, HTMLButtonElement>();
@@ -1165,7 +1350,9 @@ export class HUD {
   private loadingStage: string | null = null;
   private helpOpen = false;
   private toastTimerId: number | null = null;
+  private photoFlashTimerId: number | null = null;
   private lastPhotoEnabled = false;
+  private lastTourActive = false;
   private lastFocusedActive = false;
 
   private cachedFps: number | null = null;
@@ -1184,6 +1371,8 @@ export class HUD {
   private cachedFocusedPrompt: string | null = null;
   private cachedHeadBob: boolean | null = null;
   private cachedMuted: boolean | null = null;
+  private cachedMusicMuted: boolean | null = null;
+  private cachedTourActive: boolean | null = null;
   private cachedIsLocked: boolean | null = null;
 
   constructor(container: HTMLElement, callbacks: HUDCallbacks) {
@@ -1302,26 +1491,66 @@ export class HUD {
       this.weatherBtn.classList.toggle('is-active', state.weather === 'blizzard');
     }
 
-    // 6. Audio mute icon & active Christmas carol pill
-    if (state.muted !== this.cachedMuted) {
+    // 6. Audio mute icon, music-only mute indicator & active Christmas carol pill
+    const musicMuted = Boolean(state.musicMuted);
+    const mutedChanged = state.muted !== this.cachedMuted;
+    const musicMutedChanged = musicMuted !== this.cachedMusicMuted;
+
+    if (mutedChanged) {
       this.cachedMuted = state.muted;
       this.muteIconEl.innerHTML = state.muted ? SVG_SPEAKER_MUTED : SVG_SPEAKER_ON;
       this.muteBtn.classList.toggle('is-muted', state.muted);
       this.muteBtn.setAttribute('aria-pressed', String(state.muted));
       this.muteBtn.setAttribute(
         'title',
-        state.muted ? 'Unmute Audio (M)' : 'Mute Audio (M)',
+        state.muted
+          ? 'Unmute Audio (M · Shift+M music)'
+          : 'Mute Audio (M · Shift+M music)',
       );
-      this.carolBtn.classList.toggle('is-muted', state.muted);
+    }
+
+    if (musicMutedChanged) {
+      this.cachedMusicMuted = musicMuted;
     }
 
     const carolTitle = state.currentCarol ?? 'O Tannenbaum';
-    if (carolTitle !== this.cachedCarol) {
+    const carolChanged = carolTitle !== this.cachedCarol;
+    if (carolChanged) {
       this.cachedCarol = carolTitle;
       const shortTitle =
         carolTitle.length > 16 ? `${carolTitle.slice(0, 15)}…` : carolTitle;
       this.carolTextEl.textContent = shortTitle;
-      this.carolBtn.title = `Christmas Music: ${carolTitle} — Click or press N for next carol`;
+    }
+
+    if (mutedChanged || musicMutedChanged) {
+      const effectiveMusicMuted = state.muted || musicMuted;
+      this.carolBtn.classList.toggle('is-muted', effectiveMusicMuted);
+      this.carolBtn.setAttribute('aria-pressed', String(musicMuted));
+      this.carolIconEl.innerHTML = effectiveMusicMuted
+        ? SVG_MUSIC_MUTED
+        : SVG_MUSIC_NOTE;
+    }
+
+    if (carolChanged || mutedChanged || musicMutedChanged) {
+      const pausedSuffix = musicMuted
+        ? ' · Music Paused'
+        : state.muted
+          ? ' · Muted'
+          : '';
+      this.carolBtn.title = `Christmas Music: ${carolTitle}${pausedSuffix} (N next · Shift+M mute music)`;
+    }
+
+    // 6b. Live Cinematic Tour active state
+    const tourActive = Boolean(state.tourActive);
+    if (tourActive !== this.cachedTourActive) {
+      this.cachedTourActive = tourActive;
+      this.tourBtn.classList.toggle('is-active', tourActive);
+      this.tourBtn.setAttribute('aria-pressed', String(tourActive));
+      if (tourActive !== this.lastTourActive) {
+        this.lastTourActive = tourActive;
+        this.syncOverlayDependents();
+        this.syncReticleVisibility();
+      }
     }
 
     // 7. Tree lights & head-bob metadata inside help panel
@@ -1404,6 +1633,25 @@ export class HUD {
     );
   }
 
+  public triggerPhotoFlash(): void {
+    if (this.disposed) return;
+
+    if (this.photoFlashTimerId !== null) {
+      window.clearTimeout(this.photoFlashTimerId);
+      this.photoFlashTimerId = null;
+    }
+
+    this.photoFlashEl.classList.remove('is-flashing');
+    // Force reflow so consecutive postcard snaps replay the 260ms pulse cleanly
+    void this.photoFlashEl.offsetWidth;
+    this.photoFlashEl.classList.add('is-flashing');
+
+    this.photoFlashTimerId = window.setTimeout(() => {
+      this.photoFlashTimerId = null;
+      this.photoFlashEl.classList.remove('is-flashing');
+    }, 270);
+  }
+
   public showToast(message: string, durationMs = 3200): void {
     if (this.disposed) return;
 
@@ -1437,6 +1685,11 @@ export class HUD {
     if (this.toastTimerId !== null) {
       window.clearTimeout(this.toastTimerId);
       this.toastTimerId = null;
+    }
+
+    if (this.photoFlashTimerId !== null) {
+      window.clearTimeout(this.photoFlashTimerId);
+      this.photoFlashTimerId = null;
     }
 
     for (const node of this.ownedNodes) {
@@ -1513,6 +1766,10 @@ export class HUD {
     vfTag.appendChild(vfLabel);
     this.photoFrame.appendChild(vfTag);
 
+    // 2b. Warm Vintage Camera Flash Overlay
+    this.photoFlashEl = this.createEl('div', 'wm-photo-flash');
+    this.photoFlashEl.setAttribute('aria-hidden', 'true');
+
     // 3. Center Reticle
     this.reticleEl = this.createEl('div', 'wm-reticle');
     this.reticleEl.setAttribute('aria-hidden', 'true');
@@ -1538,6 +1795,7 @@ export class HUD {
     // Mount all nodes cleanly into container
     this.mountNode(this.gluhweinOverlay);
     this.mountNode(this.photoFrame);
+    this.mountNode(this.photoFlashEl);
     this.mountNode(this.hudLayer);
     this.mountNode(this.reticleEl);
     this.mountNode(this.toastEl);
@@ -1639,6 +1897,45 @@ export class HUD {
     });
     pill.appendChild(this.weatherBtn);
 
+    // Fireworks Launch Button (F)
+    this.fireworksBtn = this.createEl(
+      'button',
+      'wm-pill-btn wm-pill-icon-btn',
+    ) as HTMLButtonElement;
+    this.fireworksBtn.type = 'button';
+    this.fireworksBtn.title = 'Launch Christmas Eve Fireworks (F)';
+    this.fireworksBtn.setAttribute('aria-label', 'Launch Christmas Eve Fireworks');
+    const fireworksIcon = document.createElement('span');
+    fireworksIcon.style.display = 'inline-flex';
+    fireworksIcon.innerHTML = SVG_FIREWORKS;
+    const fireworksKey = this.createEl('span', 'wm-key-chip');
+    fireworksKey.textContent = 'F';
+    this.fireworksBtn.append(fireworksIcon, fireworksKey);
+    this.fireworksBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.callbacks.onLaunchFireworks?.();
+    });
+    pill.appendChild(this.fireworksBtn);
+
+    // Live Cinematic Tour Toggle (T)
+    this.tourBtn = this.createEl('button', 'wm-pill-btn') as HTMLButtonElement;
+    this.tourBtn.type = 'button';
+    this.tourBtn.title = 'Toggle Live Cinematic Tour (T)';
+    this.tourBtn.setAttribute('aria-pressed', 'false');
+    const tourIcon = document.createElement('span');
+    tourIcon.style.display = 'inline-flex';
+    tourIcon.innerHTML = SVG_TOUR;
+    const tourLabel = this.createEl('span', 'wm-pill-label-hide-sm');
+    tourLabel.textContent = 'Tour';
+    const tourKey = this.createEl('span', 'wm-key-chip');
+    tourKey.textContent = 'T';
+    this.tourBtn.append(tourIcon, tourLabel, tourKey);
+    this.tourBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.callbacks.onToggleTour?.();
+    });
+    pill.appendChild(this.tourBtn);
+
     // Photo Mode Quick Toggle (P)
     this.photoToggleBtn = this.createEl(
       'button',
@@ -1659,31 +1956,41 @@ export class HUD {
     });
     pill.appendChild(this.photoToggleBtn);
 
-    // Christmas Carol Switcher (N)
+    // Christmas Carol Switcher (N next · Shift+click / right-click / Shift+M mute music)
     this.carolBtn = this.createEl('button', 'wm-pill-btn') as HTMLButtonElement;
     this.carolBtn.type = 'button';
-    this.carolBtn.title = 'Christmas Music: O Tannenbaum — Click or press N for next carol';
-    const carolIcon = document.createElement('span');
-    carolIcon.style.display = 'inline-flex';
-    carolIcon.innerHTML = SVG_MUSIC_NOTE;
-    this.carolTextEl = this.createEl('span', 'wm-pill-label-hide-sm');
+    this.carolBtn.title = 'Christmas Music (N next · Shift+M mute music)';
+    this.carolBtn.setAttribute('aria-pressed', 'false');
+    this.carolIconEl = document.createElement('span');
+    this.carolIconEl.style.display = 'inline-flex';
+    this.carolIconEl.innerHTML = SVG_MUSIC_NOTE;
+    this.carolTextEl = this.createEl('span', 'wm-pill-label-hide-sm wm-carol-label');
     this.carolTextEl.textContent = 'O Tannenbaum';
     const carolKey = this.createEl('span', 'wm-key-chip');
     carolKey.textContent = 'N';
-    this.carolBtn.append(carolIcon, this.carolTextEl, carolKey);
+    this.carolBtn.append(this.carolIconEl, this.carolTextEl, carolKey);
     this.carolBtn.addEventListener('click', (event) => {
       event.stopPropagation();
-      this.callbacks.onNextCarol?.();
+      if (event.shiftKey) {
+        this.callbacks.onToggleMusic?.();
+      } else {
+        this.callbacks.onNextCarol?.();
+      }
+    });
+    this.carolBtn.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.callbacks.onToggleMusic?.();
     });
     pill.appendChild(this.carolBtn);
 
-    // Audio Mute Toggle (M)
+    // Audio Mute Toggle (M master · Shift+M music-only)
     this.muteBtn = this.createEl(
       'button',
       'wm-pill-btn wm-pill-icon-btn',
     ) as HTMLButtonElement;
     this.muteBtn.type = 'button';
-    this.muteBtn.title = 'Mute Audio (M)';
+    this.muteBtn.title = 'Mute Audio (M · Shift+M music)';
     this.muteBtn.setAttribute('aria-pressed', 'false');
     this.muteIconEl = document.createElement('span');
     this.muteIconEl.style.display = 'inline-flex';
@@ -1693,7 +2000,11 @@ export class HUD {
     this.muteBtn.append(this.muteIconEl, muteKey);
     this.muteBtn.addEventListener('click', (event) => {
       event.stopPropagation();
-      this.callbacks.onToggleMute();
+      if (event.shiftKey && this.callbacks.onToggleMusic) {
+        this.callbacks.onToggleMusic();
+      } else {
+        this.callbacks.onToggleMute();
+      }
     });
     pill.appendChild(this.muteBtn);
 
@@ -1720,6 +2031,31 @@ export class HUD {
     this.trainMetaEl = this.createEl('span', 'wm-train-meta');
     this.trainPillEl.append(trainIcon, this.trainTextEl, this.trainMetaEl);
     stack.appendChild(this.trainPillEl);
+
+    // Subtle Live Cinematic Tour Banner Pill
+    this.tourPillEl = this.createEl(
+      'div',
+      'wm-tour-pill hud-interactive is-hidden',
+    );
+    this.tourPillEl.setAttribute('role', 'status');
+    const tourDot = this.createEl('span', 'wm-tour-dot');
+    const tourBannerIcon = this.createEl('span', 'wm-tour-icon');
+    tourBannerIcon.innerHTML = SVG_TOUR;
+    const tourBannerText = document.createElement('span');
+    tourBannerText.textContent = 'Live Cinematic Tour';
+    const tourExitBtn = this.createEl(
+      'button',
+      'wm-tour-exit-btn',
+    ) as HTMLButtonElement;
+    tourExitBtn.type = 'button';
+    tourExitBtn.textContent = '[T] Exit';
+    tourExitBtn.title = 'Exit Live Cinematic Tour (T)';
+    tourExitBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.callbacks.onToggleTour?.();
+    });
+    this.tourPillEl.append(tourDot, tourBannerIcon, tourBannerText, tourExitBtn);
+    stack.appendChild(this.tourPillEl);
 
     // Photo / Cinematic Drone Mode Bar
     this.photoBarEl = this.createEl(
@@ -1765,6 +2101,26 @@ export class HUD {
       apertureGroup.appendChild(btn);
     }
 
+    const shutterBtn = this.createEl(
+      'button',
+      'wm-lens-btn wm-shutter-btn',
+    ) as HTMLButtonElement;
+    shutterBtn.type = 'button';
+    shutterBtn.title = 'Capture Postcard PNG (K)';
+    shutterBtn.setAttribute('aria-label', 'Capture Postcard PNG');
+    const shutterIcon = document.createElement('span');
+    shutterIcon.style.display = 'inline-flex';
+    shutterIcon.innerHTML = SVG_CAMERA;
+    const shutterLabel = document.createElement('span');
+    shutterLabel.textContent = 'Snap';
+    const shutterKey = this.createEl('span', 'wm-key-chip');
+    shutterKey.textContent = 'K';
+    shutterBtn.append(shutterIcon, shutterLabel, shutterKey);
+    shutterBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.callbacks.onCapturePhoto?.();
+    });
+
     const exitBtn = this.createEl('button', 'wm-pill-btn') as HTMLButtonElement;
     exitBtn.type = 'button';
     const exitKey = this.createEl('span', 'wm-key-chip');
@@ -1782,6 +2138,7 @@ export class HUD {
       this.createEl('span', 'wm-pill-divider'),
       apertureGroup,
       this.createEl('span', 'wm-pill-divider'),
+      shutterBtn,
       exitBtn,
     );
     stack.appendChild(this.photoBarEl);
@@ -1806,11 +2163,16 @@ export class HUD {
       [['W', 'A', 'S', 'D'], 'Walk / Drone Move'],
       [['Shift'], 'Sprint / Fast Fly'],
       [['E'], 'Interact / Board Train'],
+      [['R'], 'Sip Hot Glühwein'],
+      [['G'], 'Toss Snowball'],
+      [['F'], 'Christmas Fireworks'],
       [['1', '2', '3'], 'Blue Hour / Night / Blizzard'],
       [['C'], 'Cycle Snowfall Weather'],
       [['Q'], 'Quality Preset'],
+      [['T'], 'Live Cinematic Tour'],
       [['P'], 'Photo / Drone Mode'],
-      [['N'], 'Next Christmas Carol'],
+      [['K'], 'Snap Postcard (Photo Mode)'],
+      [['N'], 'Next Carol (Shift+M Music)'],
       [['M'], 'Mute / Unmute Audio'],
       [['H', '?'], 'Toggle Controls'],
       [['Esc'], 'Pause / Release Cursor'],
@@ -2013,7 +2375,8 @@ export class HUD {
   }
 
   private syncReticleVisibility(): void {
-    const hide = this.welcomeVisible || this.lastPhotoEnabled;
+    const hide =
+      this.welcomeVisible || this.lastPhotoEnabled || this.lastTourActive;
     this.reticleEl.classList.toggle('is-hidden', hide);
   }
 
@@ -2021,6 +2384,7 @@ export class HUD {
     const show =
       !this.welcomeVisible &&
       !this.lastPhotoEnabled &&
+      !this.lastTourActive &&
       this.lastFocusedActive;
     if (show) {
       this.interactPillEl.classList.remove('is-hidden');
@@ -2037,12 +2401,27 @@ export class HUD {
     this.photoFrame.classList.toggle('is-active', showPhoto);
 
     if (showPhoto) {
-      this.photoBarEl.classList.remove('is-hidden');
-      void this.photoBarEl.offsetWidth;
+      if (this.photoBarEl.classList.contains('is-hidden')) {
+        this.photoBarEl.classList.remove('is-hidden');
+        void this.photoBarEl.offsetWidth;
+      }
       this.photoBarEl.classList.add('is-visible');
     } else {
       this.photoBarEl.classList.remove('is-visible');
       this.photoBarEl.classList.add('is-hidden');
+    }
+
+    const showTour =
+      !this.welcomeVisible && this.lastTourActive && !this.lastPhotoEnabled;
+    if (showTour) {
+      if (this.tourPillEl.classList.contains('is-hidden')) {
+        this.tourPillEl.classList.remove('is-hidden');
+        void this.tourPillEl.offsetWidth;
+      }
+      this.tourPillEl.classList.add('is-visible');
+    } else {
+      this.tourPillEl.classList.remove('is-visible');
+      this.tourPillEl.classList.add('is-hidden');
     }
 
     this.syncInteractPillVisibility();

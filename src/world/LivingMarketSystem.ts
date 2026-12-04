@@ -2162,14 +2162,15 @@ export class LivingMarketSystem {
   }
 
   // -------------------------------------------------------------------------
-  // 2. Ornate Vintage Wooden Santa Sleigh at (-6.3, groundY, 8.7), yaw ≈ 0.55
+  // 2. Ornate Vintage Wooden Santa Sleigh at (-7.25, groundY, 9.80), yaw = 1.38
+  //    (Positioned cleanly clear of GLB StreetLamp_08, Snowman_3 & Stall 5)
   // -------------------------------------------------------------------------
 
   private buildSantaSleigh(): void {
-    const sx = -6.3;
-    const sz = 8.7;
+    const sx = -7.25;
+    const sz = 9.80;
     const sy = this.world.groundSampler(sx, sz).height;
-    const yaw = 0.55;
+    const yaw = 1.38;
 
     const sleigh = new THREE.Group();
     sleigh.name = 'Hero_SantaSleigh';

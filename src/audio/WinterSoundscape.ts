@@ -26,8 +26,12 @@ interface FirePitRig {
 }
 
 const MASTER_GAIN = 0.88;
+const MUSIC_BUS_GAIN = 0.23;
+const TREE_BUS_GAIN = 0.16;
+const MUSIC_MUTE_RAMP_SEC = 0.06;
 const CYLINDER_STEAM_COOLDOWN_SEC = 0.35;
 const RAIL_CLICK_GAP_SEC = 0.095;
+const CAROLER_PROXIMITY_RADIUS_SQ = 7.5 * 7.5;
 
 // Distant Christmas Eve alpine church bell peal patterns (MIDI notes in G major)
 const CHURCH_PEAL_PATTERNS: readonly (readonly number[])[] = [
@@ -73,6 +77,13 @@ const MAX_CONCURRENT_FOOTSTEP_VOICES = 3;
 const MAX_CONCURRENT_SANTA_VOICES = 2;
 const MAX_CONCURRENT_SNOWMAN_VOICES = 3;
 const MAX_CONCURRENT_CAROLER_VOICES = 2;
+const MAX_CONCURRENT_FIREWORK_LAUNCH_VOICES = 4;
+const MAX_CONCURRENT_FIREWORK_BURST_VOICES = 4;
+const MAX_CONCURRENT_REINDEER_VOICES = 2;
+const MAX_CONCURRENT_SNOWBALL_THROW_VOICES = 3;
+const MAX_CONCURRENT_SNOWBALL_IMPACT_VOICES = 4;
+const MAX_CONCURRENT_SHUTTER_VOICES = 2;
+const MAX_CONCURRENT_SIP_VOICES = 2;
 
 const BELL_MODES: readonly { ratio: number; gain: number; decay: number }[] = [
   { ratio: 0.5, gain: 0.22, decay: 2.85 }, // Hum
@@ -102,6 +113,10 @@ const CAROUSEL_NOTES: readonly number[] = [79, 83, 86, 90, 91, 95, 98, 91];
 
 // Sparkling brass sleigh-bell metallic chime cluster (2.8 - 6.4 kHz)
 const SLEIGH_BELL_FREQS: readonly number[] = [2890, 3470, 4180, 4960, 5740, 6280];
+// Bright cheerful reindeer harness jingle cluster
+const REINDEER_BELL_FREQS: readonly number[] = [3120, 3860, 4640, 5620];
+// Warm stoneware mug cavity resonance partials for cozy Glühwein sip
+const SIP_MUG_RESONANCE_FREQS: readonly number[] = [1080, 1960];
 // Warm festive brass & celesta major-ninth flourish (Gmaj9, harmonizes with tree waltz)
 const SANTA_BRASS_NOTES: readonly number[] = [55, 59, 62, 69]; // G3, B3, D4, A4
 const SANTA_CELESTA_NOTES: readonly number[] = [74, 79, 83, 90, 93]; // D5, G5, B5, F#6, A6
@@ -217,6 +232,13 @@ export class WinterSoundscape {
   private activeSantaVoices = 0;
   private activeSnowmanVoices = 0;
   private activeCarolerVoices = 0;
+  private activeFireworkLaunchVoices = 0;
+  private activeFireworkBurstVoices = 0;
+  private activeReindeerVoices = 0;
+  private activeSnowballThrowVoices = 0;
+  private activeSnowballImpactVoices = 0;
+  private activeShutterVoices = 0;
+  private activeSipVoices = 0;
 
   // Hybrid stereo + 3D spatial Christmas carol music ensemble
   private treePosition: THREE.Vector3 | null = null;
@@ -231,10 +253,13 @@ export class WinterSoundscape {
   private carolerPhraseIndex = 0;
   private onCarolChangeCb: ((title: string) => void) | null = null;
 
-  // Periodic Christmas Eve ambient sounds (distant church bells & passing sleigh bells)
+  // Periodic Christmas Eve ambient sounds (distant church bells, passing sleigh bells & proximity carolers)
   private nextChurchBellTimer = 18;
   private churchBellPatternIndex = 0;
   private nextSleighBreezeTimer = 11;
+  private carolerPosition: THREE.Vector3 | null = null;
+  private inCarolerProximity = false;
+  private nextCarolerHumTimer = 6.0;
 
   // Plaza crackling fire baskets
   private pendingFirePitPositions: THREE.Vector3[] = [];
@@ -245,6 +270,7 @@ export class WinterSoundscape {
   // State & lifecycle
   private weather: WeatherIntensity = 'snowfall';
   private muted = false;
+  private musicMuted = false;
   private disposed = false;
   private unlockPromise: Promise<void> | null = null;
   private stepToggle = false;
@@ -300,6 +326,7 @@ export class WinterSoundscape {
 
     if (this.ctx && this.ctx.state === 'running') {
       this.applyMasterGain(0.05);
+      this.applyMusicMuteGain(MUSIC_MUTE_RAMP_SEC);
       this.applyWeatherImmediate(0.6);
       this.ensureMusicSchedulerRunning();
     }
@@ -317,6 +344,28 @@ export class WinterSoundscape {
 
   public isMuted(): boolean {
     return this.muted;
+  }
+
+  public setMusicMuted(muted: boolean): void {
+    this.musicMuted = muted;
+    this.applyMusicMuteGain(MUSIC_MUTE_RAMP_SEC);
+  }
+
+  public toggleMusicMuted(): boolean {
+    this.setMusicMuted(!this.musicMuted);
+    return this.musicMuted;
+  }
+
+  public isMusicMuted(): boolean {
+    return this.musicMuted;
+  }
+
+  public setCarolerPosition(pos: THREE.Vector3): void {
+    if (this.carolerPosition) {
+      this.carolerPosition.copy(pos);
+    } else {
+      this.carolerPosition = pos.clone();
+    }
   }
 
   public getCurrentCarolTitle(): string {
@@ -1532,7 +1581,7 @@ export class WinterSoundscape {
     }
   }
 
-  public playCarolerHarmony(position: THREE.Vector3): void {
+  public playCarolerHarmony(position: THREE.Vector3, gainScale = 1.0): void {
     const ctx = this.getRunningContext();
     if (
       !ctx ||
@@ -1563,7 +1612,7 @@ export class WinterSoundscape {
     );
 
     const out = ctx.createGain();
-    out.gain.value = 0.46;
+    out.gain.value = 0.46 * clamp(gainScale, 0.15, 1.25);
     out.connect(panner);
     panner.connect(this.sfxBus);
 
@@ -1723,6 +1772,856 @@ export class WinterSoundscape {
     }
   }
 
+  public playFireworkLaunch(position: THREE.Vector3): void {
+    const ctx = this.getRunningContext();
+    if (
+      !ctx ||
+      !this.sfxBus ||
+      !this.whiteNoiseBuffer ||
+      !this.pinkNoiseBuffer ||
+      this.activeFireworkLaunchVoices >= MAX_CONCURRENT_FIREWORK_LAUNCH_VOICES
+    ) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const panner = this.createHrtfPanner(ctx, 6.0, 95, 0.75);
+    this.setPannerPosition(panner, position.x, position.y, position.z, now, 0);
+
+    const out = ctx.createGain();
+    out.gain.value = 0.44;
+    out.connect(panner);
+    panner.connect(this.sfxBus);
+    if (this.reverbSend) {
+      panner.connect(this.reverbSend);
+    }
+
+    this.activeFireworkLaunchVoices += 1;
+    let remaining = 3;
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.safeDisconnect(out);
+        this.safeDisconnect(panner);
+        this.activeFireworkLaunchVoices = Math.max(
+          0,
+          this.activeFireworkLaunchVoices - 1,
+        );
+      }
+    };
+
+    // 1. Soft rising whistling rocket shriek
+    const whistleDur = randRange(0.76, 0.94);
+    const whistleOsc = ctx.createOscillator();
+    whistleOsc.type = 'sine';
+    const startHz = randRange(580, 740);
+    const peakHz = randRange(1650, 2180);
+    whistleOsc.frequency.setValueAtTime(startHz, now);
+    whistleOsc.frequency.exponentialRampToValueAtTime(peakHz, now + whistleDur * 0.85);
+    whistleOsc.frequency.exponentialRampToValueAtTime(peakHz * 0.92, now + whistleDur);
+
+    const whistleLp = ctx.createBiquadFilter();
+    whistleLp.type = 'lowpass';
+    whistleLp.frequency.value = 2600;
+    whistleLp.Q.value = 0.9;
+
+    const whistleEnv = ctx.createGain();
+    whistleEnv.gain.setValueAtTime(0.0001, now);
+    whistleEnv.gain.linearRampToValueAtTime(0.14, now + 0.09);
+    whistleEnv.gain.setValueAtTime(0.11, now + whistleDur * 0.55);
+    whistleEnv.gain.exponentialRampToValueAtTime(0.0001, now + whistleDur);
+
+    whistleOsc.connect(whistleLp);
+    whistleLp.connect(whistleEnv);
+    whistleEnv.connect(out);
+    this.bindSourceCleanup(whistleOsc, whistleLp, whistleEnv, null, onPartEnded);
+    whistleOsc.start(now);
+    whistleOsc.stop(now + whistleDur + 0.04);
+
+    // 2. Pressurized rocket propellant airy whoosh
+    const whooshSrc = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
+    const whooshBp = ctx.createBiquadFilter();
+    whooshBp.type = 'bandpass';
+    whooshBp.Q.value = 2.6;
+    whooshBp.frequency.setValueAtTime(920, now);
+    whooshBp.frequency.exponentialRampToValueAtTime(3400, now + whistleDur * 0.6);
+    whooshBp.frequency.exponentialRampToValueAtTime(1950, now + whistleDur);
+
+    const whooshEnv = ctx.createGain();
+    whooshEnv.gain.setValueAtTime(0.0001, now);
+    whooshEnv.gain.linearRampToValueAtTime(0.28, now + 0.06);
+    whooshEnv.gain.exponentialRampToValueAtTime(0.0001, now + whistleDur);
+
+    whooshSrc.connect(whooshBp);
+    whooshBp.connect(whooshEnv);
+    whooshEnv.connect(out);
+    this.bindSourceCleanup(whooshSrc, whooshBp, whooshEnv, null, onPartEnded);
+    whooshSrc.start(now, this.randomNoiseOffset(this.whiteNoiseBuffer, 1.05));
+    whooshSrc.stop(now + whistleDur + 0.04);
+
+    // 3. Soft mortar-tube lift thump
+    const thumpSrc = this.createNoiseSource(ctx, this.pinkNoiseBuffer);
+    const thumpLp = ctx.createBiquadFilter();
+    thumpLp.type = 'lowpass';
+    thumpLp.frequency.value = 260;
+
+    const thumpEnv = ctx.createGain();
+    thumpEnv.gain.setValueAtTime(0.0001, now);
+    thumpEnv.gain.linearRampToValueAtTime(0.36, now + 0.012);
+    thumpEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+
+    thumpSrc.connect(thumpLp);
+    thumpLp.connect(thumpEnv);
+    thumpEnv.connect(out);
+    this.bindSourceCleanup(thumpSrc, thumpLp, thumpEnv, null, onPartEnded);
+    thumpSrc.start(now, this.randomNoiseOffset(this.pinkNoiseBuffer, 0.25));
+    thumpSrc.stop(now + 0.19);
+  }
+
+  public playFireworkBurst(position: THREE.Vector3, intensity = 1.0): void {
+    const ctx = this.getRunningContext();
+    if (
+      !ctx ||
+      !this.sfxBus ||
+      !this.whiteNoiseBuffer ||
+      !this.pinkNoiseBuffer ||
+      this.activeFireworkBurstVoices >= MAX_CONCURRENT_FIREWORK_BURST_VOICES
+    ) {
+      return;
+    }
+
+    const amp = clamp(Number.isFinite(intensity) ? intensity : 1.0, 0.25, 1.8);
+    const now = ctx.currentTime;
+    const panner = this.createHrtfPanner(ctx, 10.0, 120, 0.65);
+    this.setPannerPosition(panner, position.x, position.y, position.z, now, 0);
+
+    const out = ctx.createGain();
+    out.gain.value = clamp(0.56 * amp, 0.16, 0.92);
+    out.connect(panner);
+    panner.connect(this.sfxBus);
+
+    // Generous snowy alpine courtyard reverb halo for aerial boom + crackle scatter
+    let revTap: GainNode | null = null;
+    if (this.reverbSend) {
+      revTap = ctx.createGain();
+      revTap.gain.value = 1.65;
+      panner.connect(revTap);
+      revTap.connect(this.reverbSend);
+    }
+
+    const sparkleCount = 8;
+    this.activeFireworkBurstVoices += 1;
+    let remaining = 3 + sparkleCount;
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.safeDisconnect(out);
+        this.safeDisconnect(revTap);
+        this.safeDisconnect(panner);
+        this.activeFireworkBurstVoices = Math.max(
+          0,
+          this.activeFireworkBurstVoices - 1,
+        );
+      }
+    };
+
+    // 1. Warm distant booming aerial sub-thump
+    const boomOsc = ctx.createOscillator();
+    boomOsc.type = 'sine';
+    boomOsc.frequency.setValueAtTime(randRange(108, 128), now);
+    boomOsc.frequency.exponentialRampToValueAtTime(38, now + 0.42);
+
+    const boomEnv = ctx.createGain();
+    boomEnv.gain.setValueAtTime(0.0001, now);
+    boomEnv.gain.linearRampToValueAtTime(0.64, now + 0.005);
+    boomEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.64);
+
+    boomOsc.connect(boomEnv);
+    boomEnv.connect(out);
+    this.bindSourceCleanup(boomOsc, boomEnv, null, null, onPartEnded);
+    boomOsc.start(now);
+    boomOsc.stop(now + 0.68);
+
+    // 2. Concussive winter-sky low rumble bloom
+    const bloomSrc = this.createNoiseSource(ctx, this.pinkNoiseBuffer);
+    const bloomLp = ctx.createBiquadFilter();
+    bloomLp.type = 'lowpass';
+    bloomLp.Q.value = 0.85;
+    bloomLp.frequency.setValueAtTime(520, now);
+    bloomLp.frequency.exponentialRampToValueAtTime(125, now + 0.78);
+
+    const bloomEnv = ctx.createGain();
+    bloomEnv.gain.setValueAtTime(0.0001, now);
+    bloomEnv.gain.linearRampToValueAtTime(0.58, now + 0.01);
+    bloomEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.82);
+
+    bloomSrc.connect(bloomLp);
+    bloomLp.connect(bloomEnv);
+    bloomEnv.connect(out);
+    this.bindSourceCleanup(bloomSrc, bloomLp, bloomEnv, null, onPartEnded);
+    bloomSrc.start(now, this.randomNoiseOffset(this.pinkNoiseBuffer, 0.95));
+    bloomSrc.stop(now + 0.86);
+
+    // 3. Crisp mid-air shell break transient
+    const crackSrc = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
+    const crackBp = ctx.createBiquadFilter();
+    crackBp.type = 'bandpass';
+    crackBp.frequency.value = randRange(1050, 1420);
+    crackBp.Q.value = 1.2;
+
+    const crackEnv = ctx.createGain();
+    crackEnv.gain.setValueAtTime(0.0001, now);
+    crackEnv.gain.linearRampToValueAtTime(0.36, now + 0.003);
+    crackEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+
+    crackSrc.connect(crackBp);
+    crackBp.connect(crackEnv);
+    crackEnv.connect(out);
+    this.bindSourceCleanup(crackSrc, crackBp, crackEnv, null, onPartEnded);
+    crackSrc.start(now, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.16));
+    crackSrc.stop(now + 0.12);
+
+    // 4. Sparkling high-frequency crackle scatter echoing into courtyard reverb
+    for (let i = 0; i < sparkleCount; i++) {
+      const delay = 0.075 + Math.pow(i / sparkleCount, 1.15) * 0.72 + randRange(0, 0.06);
+      const t = now + delay;
+      const dur = randRange(0.014, 0.034);
+      const decayFactor = 1 - (i / sparkleCount) * 0.55;
+
+      const sparkSrc = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
+      const sparkBp = ctx.createBiquadFilter();
+      sparkBp.type = 'bandpass';
+      sparkBp.frequency.value = randRange(3200, 6800);
+      sparkBp.Q.value = randRange(4.4, 7.2);
+
+      const sparkEnv = ctx.createGain();
+      sparkEnv.gain.setValueAtTime(0.0001, t);
+      sparkEnv.gain.linearRampToValueAtTime(
+        randRange(0.18, 0.34) * decayFactor,
+        t + 0.002,
+      );
+      sparkEnv.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+      sparkSrc.connect(sparkBp);
+      sparkBp.connect(sparkEnv);
+      sparkEnv.connect(out);
+      this.bindSourceCleanup(sparkSrc, sparkBp, sparkEnv, null, onPartEnded);
+      sparkSrc.start(t, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.08));
+      sparkSrc.stop(t + dur + 0.015);
+    }
+  }
+
+  public playReindeerBells(position: THREE.Vector3): void {
+    const ctx = this.getRunningContext();
+    if (
+      !ctx ||
+      !this.sfxBus ||
+      !this.whiteNoiseBuffer ||
+      !this.pinkNoiseBuffer ||
+      this.activeReindeerVoices >= MAX_CONCURRENT_REINDEER_VOICES
+    ) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const panner = this.createHrtfPanner(ctx, 2.4, 36, 1.1);
+    this.setPannerPosition(
+      panner,
+      position.x,
+      position.y + 1.2,
+      position.z,
+      now,
+      0,
+    );
+
+    const out = ctx.createGain();
+    out.gain.value = 0.44;
+    out.connect(panner);
+    panner.connect(this.sfxBus);
+    if (this.reverbSend) {
+      panner.connect(this.reverbSend);
+    }
+
+    this.activeReindeerVoices += 1;
+    // 2 harness shakes * (4 bells + 1 rattle shimmer) + 1 soft snort noise + 1 flutter LFO
+    let remaining = 2 * (REINDEER_BELL_FREQS.length + 1) + 2;
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.safeDisconnect(out);
+        this.safeDisconnect(panner);
+        this.activeReindeerVoices = Math.max(0, this.activeReindeerVoices - 1);
+      }
+    };
+
+    // 1. Bright cheerful double harness jingle cluster
+    for (let shakeIdx = 0; shakeIdx < 2; shakeIdx++) {
+      const shakeAt = now + (shakeIdx === 0 ? 0 : 0.165);
+      const shakeGain = shakeIdx === 0 ? 0.94 : 1.06;
+
+      for (let j = 0; j < REINDEER_BELL_FREQS.length; j++) {
+        const hitAt = shakeAt + j * 0.009 + randRange(0, 0.006);
+        const decay = (shakeIdx === 0 ? 0.14 : 0.22) + (3 - j) * 0.016;
+
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.value = REINDEER_BELL_FREQS[j] * randRange(0.985, 1.015);
+
+        const env = ctx.createGain();
+        const peak = 0.15 * shakeGain * (1 - j * 0.08);
+        env.gain.setValueAtTime(0.0001, hitAt);
+        env.gain.linearRampToValueAtTime(peak, hitAt + 0.002);
+        env.gain.exponentialRampToValueAtTime(0.0001, hitAt + decay);
+
+        osc.connect(env);
+        env.connect(out);
+        this.bindSourceCleanup(osc, env, null, null, onPartEnded);
+        osc.start(hitAt);
+        osc.stop(hitAt + decay + 0.025);
+      }
+
+      const shimmerDur = shakeIdx === 0 ? 0.12 : 0.19;
+      const shimmerSrc = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
+      const shimmerHp = ctx.createBiquadFilter();
+      shimmerHp.type = 'highpass';
+      shimmerHp.frequency.value = 3100;
+
+      const shimmerBp = ctx.createBiquadFilter();
+      shimmerBp.type = 'bandpass';
+      shimmerBp.frequency.value = randRange(4500, 5200);
+      shimmerBp.Q.value = 2.2;
+
+      const shimmerEnv = ctx.createGain();
+      shimmerEnv.gain.setValueAtTime(0.0001, shakeAt);
+      shimmerEnv.gain.linearRampToValueAtTime(0.2 * shakeGain, shakeAt + 0.01);
+      shimmerEnv.gain.exponentialRampToValueAtTime(0.0001, shakeAt + shimmerDur);
+
+      shimmerSrc.connect(shimmerHp);
+      shimmerHp.connect(shimmerBp);
+      shimmerBp.connect(shimmerEnv);
+      shimmerEnv.connect(out);
+      this.bindSourceCleanup(
+        shimmerSrc,
+        shimmerHp,
+        shimmerBp,
+        shimmerEnv,
+        onPartEnded,
+      );
+      shimmerSrc.start(
+        shakeAt,
+        this.randomNoiseOffset(this.whiteNoiseBuffer, 0.25),
+      );
+      shimmerSrc.stop(shakeAt + shimmerDur + 0.03);
+    }
+
+    // 2. Warm gentle reindeer breathy snort with soft nostril flutter
+    const snortAt = now + 0.21;
+    const snortDur = 0.27;
+    const snortSrc = this.createNoiseSource(ctx, this.pinkNoiseBuffer);
+    const snortBp = ctx.createBiquadFilter();
+    snortBp.type = 'bandpass';
+    snortBp.Q.value = 2.6;
+    snortBp.frequency.setValueAtTime(620, snortAt);
+    snortBp.frequency.exponentialRampToValueAtTime(340, snortAt + snortDur);
+
+    const flutterLfo = ctx.createOscillator();
+    flutterLfo.type = 'sine';
+    flutterLfo.frequency.value = 26;
+    const flutterDepth = ctx.createGain();
+    flutterDepth.gain.value = 95;
+    flutterLfo.connect(flutterDepth);
+    flutterDepth.connect(snortBp.frequency);
+    this.bindSourceCleanup(flutterLfo, flutterDepth, null, null, onPartEnded);
+    flutterLfo.start(snortAt);
+    flutterLfo.stop(snortAt + snortDur + 0.03);
+
+    const snortEnv = ctx.createGain();
+    snortEnv.gain.setValueAtTime(0.0001, snortAt);
+    snortEnv.gain.linearRampToValueAtTime(0.28, snortAt + 0.032);
+    snortEnv.gain.setValueAtTime(0.22, snortAt + 0.13);
+    snortEnv.gain.exponentialRampToValueAtTime(0.0001, snortAt + snortDur);
+
+    snortSrc.connect(snortBp);
+    snortBp.connect(snortEnv);
+    snortEnv.connect(out);
+    this.bindSourceCleanup(snortSrc, snortBp, snortEnv, null, onPartEnded);
+    snortSrc.start(snortAt, this.randomNoiseOffset(this.pinkNoiseBuffer, 0.35));
+    snortSrc.stop(snortAt + snortDur + 0.03);
+  }
+
+  public playSnowballThrow(): void {
+    const ctx = this.getRunningContext();
+    if (
+      !ctx ||
+      !this.sfxBus ||
+      !this.whiteNoiseBuffer ||
+      !this.pinkNoiseBuffer ||
+      this.activeSnowballThrowVoices >= MAX_CONCURRENT_SNOWBALL_THROW_VOICES
+    ) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const out = ctx.createGain();
+    out.gain.value = 0.48;
+    out.connect(this.sfxBus);
+
+    this.activeSnowballThrowVoices += 1;
+    let remaining = 2;
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.safeDisconnect(out);
+        this.activeSnowballThrowVoices = Math.max(
+          0,
+          this.activeSnowballThrowVoices - 1,
+        );
+      }
+    };
+
+    // 1. Crisp winter-air flick whoosh
+    const airSrc = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
+    const airBp = ctx.createBiquadFilter();
+    airBp.type = 'bandpass';
+    airBp.Q.value = 1.6;
+    airBp.frequency.setValueAtTime(680 * randRange(0.94, 1.06), now);
+    airBp.frequency.exponentialRampToValueAtTime(2350, now + 0.055);
+    airBp.frequency.exponentialRampToValueAtTime(920, now + 0.17);
+
+    const airEnv = ctx.createGain();
+    airEnv.gain.setValueAtTime(0.0001, now);
+    airEnv.gain.linearRampToValueAtTime(0.36, now + 0.038);
+    airEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.175);
+
+    airSrc.connect(airBp);
+    airBp.connect(airEnv);
+    airEnv.connect(out);
+    this.bindSourceCleanup(airSrc, airBp, airEnv, null, onPartEnded);
+    airSrc.start(now, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.24));
+    airSrc.stop(now + 0.2);
+
+    // 2. Soft wool-sleeve arm swoosh weight
+    const bodySrc = this.createNoiseSource(ctx, this.pinkNoiseBuffer);
+    const bodyBp = ctx.createBiquadFilter();
+    bodyBp.type = 'bandpass';
+    bodyBp.Q.value = 1.25;
+    bodyBp.frequency.setValueAtTime(250, now);
+    bodyBp.frequency.exponentialRampToValueAtTime(660, now + 0.065);
+    bodyBp.frequency.exponentialRampToValueAtTime(300, now + 0.185);
+
+    const bodyEnv = ctx.createGain();
+    bodyEnv.gain.setValueAtTime(0.0001, now);
+    bodyEnv.gain.linearRampToValueAtTime(0.3, now + 0.045);
+    bodyEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.19);
+
+    bodySrc.connect(bodyBp);
+    bodyBp.connect(bodyEnv);
+    bodyEnv.connect(out);
+    this.bindSourceCleanup(bodySrc, bodyBp, bodyEnv, null, onPartEnded);
+    bodySrc.start(now, this.randomNoiseOffset(this.pinkNoiseBuffer, 0.25));
+    bodySrc.stop(now + 0.21);
+  }
+
+  public playSnowballImpact(
+    position: THREE.Vector3,
+    kind: 'snow' | 'fire' | 'bell',
+  ): void {
+    if (kind === 'bell') {
+      this.playBrassBell(position);
+      return;
+    }
+
+    const ctx = this.getRunningContext();
+    if (
+      !ctx ||
+      !this.sfxBus ||
+      !this.whiteNoiseBuffer ||
+      !this.pinkNoiseBuffer ||
+      this.activeSnowballImpactVoices >= MAX_CONCURRENT_SNOWBALL_IMPACT_VOICES
+    ) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const panner = this.createHrtfPanner(ctx, 2.2, 38, 1.1);
+    this.setPannerPosition(panner, position.x, position.y, position.z, now, 0);
+
+    const out = ctx.createGain();
+    out.gain.value = kind === 'fire' ? 0.56 : 0.52;
+    out.connect(panner);
+    panner.connect(this.sfxBus);
+    if (this.reverbSend) {
+      panner.connect(this.reverbSend);
+    }
+
+    this.activeSnowballImpactVoices += 1;
+    let remaining = 3;
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.safeDisconnect(out);
+        this.safeDisconnect(panner);
+        this.activeSnowballImpactVoices = Math.max(
+          0,
+          this.activeSnowballImpactVoices - 1,
+        );
+      }
+    };
+
+    if (kind === 'snow') {
+      // 1. Soft damp packed-snow compression thump
+      const thumpOsc = ctx.createOscillator();
+      thumpOsc.type = 'triangle';
+      thumpOsc.frequency.setValueAtTime(randRange(185, 228), now);
+      thumpOsc.frequency.exponentialRampToValueAtTime(76, now + 0.088);
+
+      const thumpLp = ctx.createBiquadFilter();
+      thumpLp.type = 'lowpass';
+      thumpLp.frequency.value = 340;
+
+      const thumpEnv = ctx.createGain();
+      thumpEnv.gain.setValueAtTime(0.0001, now);
+      thumpEnv.gain.linearRampToValueAtTime(0.4, now + 0.005);
+      thumpEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+
+      thumpOsc.connect(thumpLp);
+      thumpLp.connect(thumpEnv);
+      thumpEnv.connect(out);
+      this.bindSourceCleanup(thumpOsc, thumpLp, thumpEnv, null, onPartEnded);
+      thumpOsc.start(now);
+      thumpOsc.stop(now + 0.11);
+
+      // 2. Powdery snow splat crunch body
+      const bodySrc = this.createNoiseSource(ctx, this.pinkNoiseBuffer);
+      const bodyBp = ctx.createBiquadFilter();
+      bodyBp.type = 'bandpass';
+      bodyBp.Q.value = 1.3;
+      bodyBp.frequency.setValueAtTime(randRange(920, 1320), now);
+      bodyBp.frequency.exponentialRampToValueAtTime(460, now + 0.145);
+
+      const bodyEnv = ctx.createGain();
+      bodyEnv.gain.setValueAtTime(0.0001, now);
+      bodyEnv.gain.linearRampToValueAtTime(0.44, now + 0.008);
+      bodyEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.155);
+
+      bodySrc.connect(bodyBp);
+      bodyBp.connect(bodyEnv);
+      bodyEnv.connect(out);
+      this.bindSourceCleanup(bodySrc, bodyBp, bodyEnv, null, onPartEnded);
+      bodySrc.start(now, this.randomNoiseOffset(this.pinkNoiseBuffer, 0.22));
+      bodySrc.stop(now + 0.175);
+
+      // 3. Crisp ice-crystal powder scatter spray
+      const spraySrc = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
+      const sprayHp = ctx.createBiquadFilter();
+      sprayHp.type = 'highpass';
+      sprayHp.frequency.value = 2150;
+
+      const sprayBp = ctx.createBiquadFilter();
+      sprayBp.type = 'bandpass';
+      sprayBp.frequency.value = randRange(3100, 4700);
+      sprayBp.Q.value = 1.5;
+
+      const sprayEnv = ctx.createGain();
+      sprayEnv.gain.setValueAtTime(0.0001, now);
+      sprayEnv.gain.linearRampToValueAtTime(0.36, now + 0.007);
+      sprayEnv.gain.exponentialRampToValueAtTime(0.11, now + 0.055);
+      sprayEnv.gain.linearRampToValueAtTime(0.18, now + 0.082);
+      sprayEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.185);
+
+      spraySrc.connect(sprayHp);
+      sprayHp.connect(sprayBp);
+      sprayBp.connect(sprayEnv);
+      sprayEnv.connect(out);
+      this.bindSourceCleanup(
+        spraySrc,
+        sprayHp,
+        sprayBp,
+        sprayEnv,
+        onPartEnded,
+      );
+      spraySrc.start(now, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.26));
+      spraySrc.stop(now + 0.21);
+      return;
+    }
+
+    // kind === 'fire': dramatic sizzling steam hiss on hot embers
+    // 1. Soft snow-on-coals impact puff
+    const splashSrc = this.createNoiseSource(ctx, this.pinkNoiseBuffer);
+    const splashLp = ctx.createBiquadFilter();
+    splashLp.type = 'lowpass';
+    splashLp.frequency.value = 390;
+
+    const splashEnv = ctx.createGain();
+    splashEnv.gain.setValueAtTime(0.0001, now);
+    splashEnv.gain.linearRampToValueAtTime(0.28, now + 0.01);
+    splashEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+
+    splashSrc.connect(splashLp);
+    splashLp.connect(splashEnv);
+    splashEnv.connect(out);
+    this.bindSourceCleanup(splashSrc, splashLp, splashEnv, null, onPartEnded);
+    splashSrc.start(now, this.randomNoiseOffset(this.pinkNoiseBuffer, 0.18));
+    splashSrc.stop(now + 0.13);
+
+    // 2. Rising sizzling white-hot steam hiss
+    const hissDur = 0.82;
+    const hissSrc = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
+    const hissHp = ctx.createBiquadFilter();
+    hissHp.type = 'highpass';
+    hissHp.frequency.value = 1550;
+
+    const hissBp = ctx.createBiquadFilter();
+    hissBp.type = 'bandpass';
+    hissBp.Q.value = 1.35;
+    hissBp.frequency.setValueAtTime(4800, now);
+    hissBp.frequency.exponentialRampToValueAtTime(2550, now + hissDur);
+
+    const hissEnv = ctx.createGain();
+    hissEnv.gain.setValueAtTime(0.0001, now);
+    hissEnv.gain.linearRampToValueAtTime(0.48, now + 0.018);
+    hissEnv.gain.setValueAtTime(0.32, now + 0.2);
+    hissEnv.gain.exponentialRampToValueAtTime(0.0001, now + hissDur);
+
+    hissSrc.connect(hissHp);
+    hissHp.connect(hissBp);
+    hissBp.connect(hissEnv);
+    hissEnv.connect(out);
+    this.bindSourceCleanup(hissSrc, hissHp, hissBp, hissEnv, onPartEnded);
+    hissSrc.start(now, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.95));
+    hissSrc.stop(now + hissDur + 0.04);
+
+    // 3. High-frequency water-on-ember fizz sparkle tail
+    const fizzDur = 0.56;
+    const fizzSrc = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
+    const fizzBp = ctx.createBiquadFilter();
+    fizzBp.type = 'bandpass';
+    fizzBp.frequency.value = 6100;
+    fizzBp.Q.value = 2.1;
+
+    const fizzEnv = ctx.createGain();
+    fizzEnv.gain.setValueAtTime(0.0001, now + 0.01);
+    fizzEnv.gain.linearRampToValueAtTime(0.24, now + 0.035);
+    fizzEnv.gain.exponentialRampToValueAtTime(0.0001, now + fizzDur);
+
+    fizzSrc.connect(fizzBp);
+    fizzBp.connect(fizzEnv);
+    fizzEnv.connect(out);
+    this.bindSourceCleanup(fizzSrc, fizzBp, fizzEnv, null, onPartEnded);
+    fizzSrc.start(now + 0.01, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.65));
+    fizzSrc.stop(now + fizzDur + 0.03);
+
+    // Subtle bounded ember pops triggered by rapid cooling
+    for (let c = 0; c < 2; c++) {
+      if (
+        this.spawnFireCrackle(
+          ctx,
+          out,
+          now + 0.04 + c * 0.14 + randRange(0, 0.05),
+          randRange(0.18, 0.3),
+          false,
+          onPartEnded,
+        )
+      ) {
+        remaining += 1;
+      }
+    }
+  }
+
+  public playCameraShutter(): void {
+    const ctx = this.getRunningContext();
+    if (
+      !ctx ||
+      !this.sfxBus ||
+      !this.whiteNoiseBuffer ||
+      this.activeShutterVoices >= MAX_CONCURRENT_SHUTTER_VOICES
+    ) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const out = ctx.createGain();
+    out.gain.value = 0.52;
+    out.connect(this.sfxBus);
+
+    this.activeShutterVoices += 1;
+    let remaining = 4;
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.safeDisconnect(out);
+        this.activeShutterVoices = Math.max(0, this.activeShutterVoices - 1);
+      }
+    };
+
+    // 1. 1898 folding brass leaf-shutter opening snap ("click")
+    const snap1 = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
+    const bp1 = ctx.createBiquadFilter();
+    bp1.type = 'bandpass';
+    bp1.frequency.value = 3150;
+    bp1.Q.value = 4.2;
+
+    const env1 = ctx.createGain();
+    env1.gain.setValueAtTime(0.0001, now);
+    env1.gain.linearRampToValueAtTime(0.54, now + 0.0015);
+    env1.gain.exponentialRampToValueAtTime(0.0001, now + 0.017);
+
+    snap1.connect(bp1);
+    bp1.connect(env1);
+    env1.connect(out);
+    this.bindSourceCleanup(snap1, bp1, env1, null, onPartEnded);
+    snap1.start(now, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.06));
+    snap1.stop(now + 0.024);
+
+    // 2. Mahogany bellows & brass plate housing knock
+    const bodyOsc = ctx.createOscillator();
+    bodyOsc.type = 'triangle';
+    bodyOsc.frequency.setValueAtTime(780, now + 0.002);
+    bodyOsc.frequency.exponentialRampToValueAtTime(320, now + 0.025);
+
+    const bodyEnv = ctx.createGain();
+    bodyEnv.gain.setValueAtTime(0.0001, now + 0.002);
+    bodyEnv.gain.linearRampToValueAtTime(0.26, now + 0.004);
+    bodyEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.028);
+
+    bodyOsc.connect(bodyEnv);
+    bodyEnv.connect(out);
+    this.bindSourceCleanup(bodyOsc, bodyEnv, null, null, onPartEnded);
+    bodyOsc.start(now + 0.002);
+    bodyOsc.stop(now + 0.035);
+
+    // 3. Leaf-shutter closing detent ("clack", +58ms)
+    const t2 = now + 0.058;
+    const snap2 = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
+    const bp2 = ctx.createBiquadFilter();
+    bp2.type = 'bandpass';
+    bp2.frequency.value = 2150;
+    bp2.Q.value = 3.8;
+
+    const env2 = ctx.createGain();
+    env2.gain.setValueAtTime(0.0001, t2);
+    env2.gain.linearRampToValueAtTime(0.48, t2 + 0.0015);
+    env2.gain.exponentialRampToValueAtTime(0.0001, t2 + 0.023);
+
+    snap2.connect(bp2);
+    bp2.connect(env2);
+    env2.connect(out);
+    this.bindSourceCleanup(snap2, bp2, env2, null, onPartEnded);
+    snap2.start(t2, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.06));
+    snap2.stop(t2 + 0.032);
+
+    // 4. Delicate brass clockwork escapement spring ping
+    const pingOsc = ctx.createOscillator();
+    pingOsc.type = 'sine';
+    pingOsc.frequency.setValueAtTime(1890, t2 + 0.002);
+    pingOsc.frequency.exponentialRampToValueAtTime(1620, t2 + 0.045);
+
+    const pingEnv = ctx.createGain();
+    pingEnv.gain.setValueAtTime(0.0001, t2 + 0.002);
+    pingEnv.gain.linearRampToValueAtTime(0.14, t2 + 0.004);
+    pingEnv.gain.exponentialRampToValueAtTime(0.0001, t2 + 0.048);
+
+    pingOsc.connect(pingEnv);
+    pingEnv.connect(out);
+    this.bindSourceCleanup(pingOsc, pingEnv, null, null, onPartEnded);
+    pingOsc.start(t2 + 0.002);
+    pingOsc.stop(t2 + 0.056);
+  }
+
+  public playGluhweinSip(): void {
+    const ctx = this.getRunningContext();
+    if (
+      !ctx ||
+      !this.sfxBus ||
+      !this.pinkNoiseBuffer ||
+      !this.whiteNoiseBuffer ||
+      this.activeSipVoices >= MAX_CONCURRENT_SIP_VOICES
+    ) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const out = ctx.createGain();
+    out.gain.value = 0.5;
+    out.connect(this.sfxBus);
+
+    this.activeSipVoices += 1;
+    let remaining = 2 + SIP_MUG_RESONANCE_FREQS.length;
+    const onPartEnded = (): void => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.safeDisconnect(out);
+        this.activeSipVoices = Math.max(0, this.activeSipVoices - 1);
+      }
+    };
+
+    // 1. Warm cozy soft liquid sip contour
+    const sipAt = now + 0.14;
+    const sipDur = 0.42;
+    const sipSrc = this.createNoiseSource(ctx, this.pinkNoiseBuffer);
+    const sipBp = ctx.createBiquadFilter();
+    sipBp.type = 'bandpass';
+    sipBp.Q.value = 4.6;
+    sipBp.frequency.setValueAtTime(420, sipAt);
+    sipBp.frequency.exponentialRampToValueAtTime(940, sipAt + 0.22);
+    sipBp.frequency.exponentialRampToValueAtTime(610, sipAt + sipDur);
+
+    const sipEnv = ctx.createGain();
+    sipEnv.gain.setValueAtTime(0.0001, sipAt);
+    sipEnv.gain.linearRampToValueAtTime(0.24, sipAt + 0.09);
+    sipEnv.gain.setValueAtTime(0.2, sipAt + 0.26);
+    sipEnv.gain.exponentialRampToValueAtTime(0.0001, sipAt + sipDur);
+
+    sipSrc.connect(sipBp);
+    sipBp.connect(sipEnv);
+    sipEnv.connect(out);
+    this.bindSourceCleanup(sipSrc, sipBp, sipEnv, null, onPartEnded);
+    sipSrc.start(sipAt, this.randomNoiseOffset(this.pinkNoiseBuffer, 0.55));
+    sipSrc.stop(sipAt + sipDur + 0.04);
+
+    // 2. Subtle warm breathy steam airiness at mug rim
+    const airAt = now + 0.1;
+    const airDur = 0.36;
+    const airSrc = this.createNoiseSource(ctx, this.whiteNoiseBuffer);
+    const airBp = ctx.createBiquadFilter();
+    airBp.type = 'bandpass';
+    airBp.frequency.value = 1650;
+    airBp.Q.value = 2.0;
+
+    const airEnv = ctx.createGain();
+    airEnv.gain.setValueAtTime(0.0001, airAt);
+    airEnv.gain.linearRampToValueAtTime(0.068, airAt + 0.08);
+    airEnv.gain.exponentialRampToValueAtTime(0.0001, airAt + airDur);
+
+    airSrc.connect(airBp);
+    airBp.connect(airEnv);
+    airEnv.connect(out);
+    this.bindSourceCleanup(airSrc, airBp, airEnv, null, onPartEnded);
+    airSrc.start(airAt, this.randomNoiseOffset(this.whiteNoiseBuffer, 0.45));
+    airSrc.stop(airAt + airDur + 0.03);
+
+    // 3. Subtle cozy stoneware mug ceramic cavity resonance as cup lowers
+    const mugAt = now + 0.52;
+    for (let i = 0; i < SIP_MUG_RESONANCE_FREQS.length; i++) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = SIP_MUG_RESONANCE_FREQS[i] * randRange(0.985, 1.015);
+
+      const decay = i === 0 ? 0.13 : 0.085;
+      const peak = i === 0 ? 0.095 : 0.055;
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, mugAt);
+      env.gain.linearRampToValueAtTime(peak, mugAt + 0.004);
+      env.gain.exponentialRampToValueAtTime(0.0001, mugAt + decay);
+
+      osc.connect(env);
+      env.connect(out);
+      this.bindSourceCleanup(osc, env, null, null, onPartEnded);
+      osc.start(mugAt);
+      osc.stop(mugAt + decay + 0.025);
+    }
+  }
+
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -1741,6 +2640,15 @@ export class WinterSoundscape {
     this.activeSantaVoices = 0;
     this.activeSnowmanVoices = 0;
     this.activeCarolerVoices = 0;
+    this.activeFireworkLaunchVoices = 0;
+    this.activeFireworkBurstVoices = 0;
+    this.activeReindeerVoices = 0;
+    this.activeSnowballThrowVoices = 0;
+    this.activeSnowballImpactVoices = 0;
+    this.activeShutterVoices = 0;
+    this.activeSipVoices = 0;
+    this.inCarolerProximity = false;
+    this.nextCarolerHumTimer = 6.0;
 
     this.teardownSceneSources();
 
@@ -2089,7 +2997,7 @@ export class WinterSoundscape {
 
     // 1. Hybrid Stereo + 3D Spatial Christmas Carol Music Ensemble
     const musicBus = ctx.createGain();
-    musicBus.gain.value = 0.23;
+    musicBus.gain.value = this.musicMuted ? 0 : MUSIC_BUS_GAIN;
     musicBus.connect(this.ambienceBus);
     if (this.reverbSend) {
       const musicRev = ctx.createGain();
@@ -2112,7 +3020,7 @@ export class WinterSoundscape {
       );
 
       const treeGain = ctx.createGain();
-      treeGain.gain.value = 0.16;
+      treeGain.gain.value = this.musicMuted ? 0 : TREE_BUS_GAIN;
       treeGain.connect(treePanner);
       treePanner.connect(this.ambienceBus);
       if (this.reverbSend) {
@@ -3158,6 +4066,37 @@ export class WinterSoundscape {
         }, 900);
       }
     }
+
+    // 3. Gentle proximity caroler ambient hum when strolling near the choir (<= 7.5m)
+    if (this.carolerPosition && this.listenerInitialized) {
+      const cdx = this.camPos.x - this.carolerPosition.x;
+      const cdy = this.camPos.y - this.carolerPosition.y;
+      const cdz = this.camPos.z - this.carolerPosition.z;
+      const distSq = cdx * cdx + cdy * cdy + cdz * cdz;
+
+      if (distSq <= CAROLER_PROXIMITY_RADIUS_SQ) {
+        if (!this.inCarolerProximity) {
+          this.inCarolerProximity = true;
+          if (this.nextCarolerHumTimer <= 0) {
+            this.nextCarolerHumTimer = 6.0;
+          }
+        }
+        if (this.weather !== 'blizzard' && this.activeCarolerVoices === 0) {
+          this.nextCarolerHumTimer -= dt;
+          if (this.nextCarolerHumTimer <= 0) {
+            this.nextCarolerHumTimer = randRange(20, 30);
+            this.playCarolerHarmony(this.carolerPosition, 0.56);
+          }
+        }
+      } else {
+        this.inCarolerProximity = false;
+        if (this.nextCarolerHumTimer > 6.0) {
+          this.nextCarolerHumTimer = Math.max(6.0, this.nextCarolerHumTimer - dt);
+        } else {
+          this.nextCarolerHumTimer = 6.0;
+        }
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -3674,6 +4613,22 @@ export class WinterSoundscape {
     const target = this.muted ? 0 : MASTER_GAIN;
     this.masterGain.gain.cancelScheduledValues(now);
     this.masterGain.gain.setTargetAtTime(target, now, Math.max(0.01, rampSec / 3));
+  }
+
+  private applyMusicMuteGain(rampSec: number): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const tau = Math.max(0.008, rampSec / 3);
+    if (this.musicBusGain) {
+      const targetMusic = this.musicMuted ? 0 : MUSIC_BUS_GAIN;
+      this.musicBusGain.gain.cancelScheduledValues(now);
+      this.musicBusGain.gain.setTargetAtTime(targetMusic, now, tau);
+    }
+    if (this.treeBusGain) {
+      const targetTree = this.musicMuted ? 0 : TREE_BUS_GAIN;
+      this.treeBusGain.gain.cancelScheduledValues(now);
+      this.treeBusGain.gain.setTargetAtTime(targetTree, now, tau);
+    }
   }
 
   private getRunningContext(): AudioContext | null {

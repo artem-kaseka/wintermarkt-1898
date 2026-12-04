@@ -14,15 +14,13 @@ import type {
 import {
   batchStaticMeshes,
   buildFairyLightOverlay,
-  buildProceduralMarket,
-  buildProceduralTrain,
   createVertexColorBaubleMaterial,
   DEFAULT_TRACK_SPLINE,
   getCanonicalFireBasketPositions,
   getCanonicalStallAnchors,
   samplePlazaGround,
   stampUniformVertexColor,
-} from './ProceduralFallbackBuilder';
+} from './MarketGroundAndConstants';
 
 function resolveAssetUrl(relativePath: string): string {
   const base = import.meta.env.BASE_URL || '/';
@@ -1916,16 +1914,20 @@ export async function loadWintermarktWorld(
     }
   }
 
-  if (!marketResult) {
-    report('Building procedural Wintermarkt 1898 plaza...');
-    marketResult = buildProceduralMarket(shaders, trackData);
-    marketSource = 'procedural';
-  }
+  if (!marketResult || !trainSockets) {
+    const fallbackBuilder = await import('./ProceduralFallbackBuilder');
 
-  if (!trainSockets) {
-    report('Assembling procedural 0-4-0T steam locomotive...');
-    trainSockets = buildProceduralTrain(shaders);
-    trainSource = 'procedural';
+    if (!marketResult) {
+      report('Building procedural Wintermarkt 1898 plaza...');
+      marketResult = fallbackBuilder.buildProceduralMarket(shaders, trackData);
+      marketSource = 'procedural';
+    }
+
+    if (!trainSockets) {
+      report('Assembling procedural 0-4-0T steam locomotive...');
+      trainSockets = fallbackBuilder.buildProceduralTrain(shaders);
+      trainSource = 'procedural';
+    }
   }
 
   report('Wintermarkt 1898 ready');

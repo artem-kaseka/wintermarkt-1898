@@ -52,7 +52,8 @@ export type InteractableKind =
   | 'train-board'
   | 'santa'
   | 'snowman'
-  | 'carolers';
+  | 'carolers'
+  | 'reindeer';
 
 export interface InteractableTarget {
   id: string;
@@ -175,7 +176,9 @@ export interface HUDState {
   focusedInteractable: InteractableTarget | null;
   headBobEnabled: boolean;
   muted: boolean;
+  musicMuted?: boolean;
   currentCarol?: string;
+  tourActive?: boolean;
   isLocked: boolean;
   quality?: QualityPreset;
   renderScale?: number;

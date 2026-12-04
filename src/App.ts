@@ -55,10 +55,16 @@ import type {
 import { createTSLShaderBundle } from './materials/TSLShaders';
 import { loadWintermarktWorld } from './world/MarketLoader';
 import { LivingMarketSystem } from './world/LivingMarketSystem';
+import { WinterFaunaSystem } from './world/WinterFaunaSystem';
 import { SteamTrainController } from './world/SteamTrainController';
 import { FirstPersonController } from './player/FirstPersonController';
+import {
+  HandheldPropsAndSnowballs,
+  type SnowballHitEvent,
+} from './player/HandheldPropsAndSnowballs';
 import { WinterSoundscape } from './audio/WinterSoundscape';
 import { WinterParticles } from './effects/WinterParticles';
+import { WinterWonderEffects } from './effects/WinterWonderEffects';
 import { HUD } from './ui/HUD';
 
 // ---------------------------------------------------------------------------
@@ -382,6 +388,98 @@ const DRS_STEP_UP_FACTOR = 1.05;
 const HUD_TELEMETRY_INTERVAL_S = 0.1;
 const STAR_COUNT = 1_400;
 
+interface LiveTourActSpec {
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly fromPos: readonly [number, number, number];
+  readonly toPos: readonly [number, number, number];
+  readonly fromLook: readonly [number, number, number];
+  readonly toLook: readonly [number, number, number];
+  readonly fromFov: number;
+  readonly toFov: number;
+}
+
+const LIVE_TOUR_DURATION_S = 36.0;
+const LIVE_TOUR_ACTS: readonly LiveTourActSpec[] = [
+  // Act 1: South Archway Grand Crane Reveal
+  {
+    startSec: 0.0,
+    endSec: 5.0,
+    fromPos: [0.0, 4.6, 20.8],
+    toPos: [0.8, 2.35, 13.8],
+    fromLook: [0.0, 5.4, 0.0],
+    toLook: [-0.4, 3.6, 0.0],
+    fromFov: 56,
+    toFov: 54,
+  },
+  // Act 2: Hero Santa Claus & Reindeer Rudolph / Dasher
+  {
+    startSec: 5.0,
+    endSec: 10.5,
+    fromPos: [-1.4, 2.08, 12.1],
+    toPos: [-2.45, 1.82, 11.35],
+    fromLook: [-4.85, 1.38, 9.25],
+    toLook: [-5.35, 1.34, 9.95],
+    fromFov: 50,
+    toFov: 48,
+  },
+  // Act 3: Plaza Fire Baskets & Strolling Visitors
+  {
+    startSec: 10.5,
+    endSec: 15.0,
+    fromPos: [-2.4, 2.15, 4.8],
+    toPos: [-3.4, 1.85, -0.6],
+    fromLook: [-6.2, 1.15, 1.8],
+    toLook: [-5.6, 1.45, -1.2],
+    fromFov: 52,
+    toFov: 50,
+  },
+  // Act 4: Victorian Carolers Quartet
+  {
+    startSec: 15.0,
+    endSec: 20.0,
+    fromPos: [1.25, 1.85, 8.95],
+    toPos: [3.05, 1.72, 8.45],
+    fromLook: [3.95, 1.42, 5.55],
+    toLook: [3.95, 1.38, 5.55],
+    fromFov: 48,
+    toFov: 46,
+  },
+  // Act 5: Snowman Family (Papa, Mama & Baby)
+  {
+    startSec: 20.0,
+    endSec: 24.5,
+    fromPos: [2.35, 1.72, 12.1],
+    toPos: [4.65, 1.58, 12.4],
+    fromLook: [5.0, 1.14, 9.35],
+    toLook: [5.0, 1.12, 9.35],
+    fromFov: 48,
+    toFov: 46,
+  },
+  // Act 6: 14m Hero Christmas Tree & Shimmering Aurora Borealis
+  {
+    startSec: 24.5,
+    endSec: 30.0,
+    fromPos: [2.4, 2.35, 11.6],
+    toPos: [-2.2, 5.2, 13.8],
+    fromLook: [0.0, 6.4, 0.0],
+    toLook: [0.0, 15.8, -14.0],
+    fromFov: 58,
+    toFov: 62,
+  },
+  // Act 7: Winterbahn Steam Train & Aerial Fireworks Finale
+  {
+    startSec: 30.0,
+    endSec: 36.0,
+    fromPos: [8.8, 6.4, 18.8],
+    toPos: [-6.8, 8.6, 19.2],
+    fromLook: [3.5, 4.6, 4.5],
+    toLook: [0.0, 14.2, -11.5],
+    fromFov: 60,
+    toFov: 64,
+  },
+];
+
 type VirtualLightRole =
   | 'tree-star'
   | 'stall'
@@ -473,10 +571,13 @@ export class WintermarktApp {
   private shaders!: TSLShaderBundle;
   private world!: LoadedWorld;
   private livingMarket!: LivingMarketSystem;
+  private fauna!: WinterFaunaSystem;
   private train!: SteamTrainController;
   private controller!: FirstPersonController;
+  private handheldProps!: HandheldPropsAndSnowballs;
   private soundscape!: WinterSoundscape;
   private particles!: WinterParticles;
+  private wonderFx!: WinterWonderEffects;
   private hud!: HUD;
 
   // Quality preset, Adaptive DRS & shadow cadence state
@@ -496,6 +597,22 @@ export class WintermarktApp {
   private cinemaDofFocalLength = APERTURE_DOF_SETTINGS[2.8].focalLength;
   private cinemaDofBokehScale = APERTURE_DOF_SETTINGS[2.8].bokehScale;
   private cinemaCameraCutPending = false;
+
+  // Live 7-Act Cinematic Tour Mode state (36s looping showcase)
+  private liveTourActive = false;
+  private liveTourElapsed = 0;
+  private liveTourTriggeredMask = 0;
+  private liveTourLastAct = -1;
+  private readonly savedTourPlayerPos = new THREE.Vector3();
+  private readonly tmpTourPos: [number, number, number] = [0, 0, 0];
+  private readonly tmpTourLook: [number, number, number] = [0, 0, 0];
+  private readonly tmpTourRefPos = new THREE.Vector3();
+
+  // Snow footprint alternation & handheld camera-delta speed state
+  private footprintSide = false;
+  private readonly tmpFootDir = new THREE.Vector3();
+  private readonly prevCamPos = new THREE.Vector3();
+  private hasPrevCamPos = false;
 
   // Post-processing state & TSL uniforms
   private renderPipeline: THREE.RenderPipeline | null = null;
@@ -627,6 +744,8 @@ export class WintermarktApp {
     focusedInteractable: null,
     headBobEnabled: true,
     muted: false,
+    musicMuted: false,
+    tourActive: false,
     isLocked: false,
     quality: 'balanced',
     renderScale: 1.0,
@@ -644,6 +763,9 @@ export class WintermarktApp {
       onSelectMood: (mood) => this.selectMood(mood),
       onCycleWeather: () => this.cycleWeather(),
       onTogglePhotoMode: () => {
+        if (this.liveTourActive) {
+          this.stopLiveTour(false);
+        }
         this.controller?.togglePhotoMode();
       },
       onSelectFocalLength: (mm) => {
@@ -655,6 +777,10 @@ export class WintermarktApp {
       onToggleMute: () => this.toggleMute(),
       onNextCarol: () => this.cycleChristmasCarol(),
       onCycleQuality: () => this.cycleQualityPreset(),
+      onToggleMusic: () => this.toggleMusicMute(),
+      onLaunchFireworks: () => this.launchFireworks(),
+      onToggleTour: () => this.toggleLiveTour(),
+      onCapturePhoto: () => this.capturePhotoPostcard(),
     });
     this.hud.showWelcome(true);
     this.hud.setLoading('Initializing Three.js WebGPU renderer...');
@@ -691,6 +817,8 @@ export class WintermarktApp {
 
     const aspect = Math.max(window.innerWidth, 1) / Math.max(window.innerHeight, 1);
     this.camera = new THREE.PerspectiveCamera(62, aspect, 0.12, 340);
+    // Add camera to scene so camera-attached children (e.g., 3D Glühwein mug) render cleanly
+    this.scene.add(this.camera);
 
     // 4. Generate procedural twilight HDRI cubemap via PMREMGenerator
     this.hud.setLoading('Synthesizing alpine twilight reflections...');
@@ -722,10 +850,19 @@ export class WintermarktApp {
     this.scene.add(this.livingMarket.group);
     this.world.colliders.push(...this.livingMarket.colliders);
     this.world.interactables.push(...this.livingMarket.interactables);
+
+    // 7c. Populate articulated holiday reindeer (Rudolph & Dasher) & alpine winter robins
+    this.hud.setLoading('Harnessing Rudolph, Dasher & alpine robins...');
+    this.fauna = new WinterFaunaSystem(this.world, this.shaders);
+    this.scene.add(this.fauna.group);
+    this.world.colliders.push(...this.fauna.colliders);
+    this.world.interactables.push(...this.fauna.interactables);
+
     this.autofocusRoots = [
       this.world.marketGroup,
       this.world.trainSockets.root,
       this.livingMarket.group,
+      this.fauna.group,
     ];
 
     this.assetSourceLabel = this.formatAssetSourceLabel(this.world.source);
@@ -757,6 +894,23 @@ export class WintermarktApp {
     }
     this.scene.add(this.particles.group);
 
+    // 10b. Initialize fire-basket flames, snow boot footprints, Aurora Borealis & aerial fireworks
+    this.wonderFx = new WinterWonderEffects(
+      this.world,
+      this.shaders.uniforms,
+      (ev) => this.soundscape.playFireworkBurst(ev.position, ev.intensity),
+    );
+    this.scene.add(this.wonderFx.group);
+
+    // 10c. Initialize first-person steaming Glühwein mug viewmodel & playful snowball toss
+    this.handheldProps = new HandheldPropsAndSnowballs(
+      this.world,
+      this.shaders,
+      (ev) => this.handleSnowballHit(ev),
+    );
+    this.camera.add(this.handheldProps.cameraGroup);
+    this.scene.add(this.handheldProps.worldGroup);
+
     // 11. Initialize spatial 3D Web Audio soundscape
     this.soundscape = new WinterSoundscape();
     this.soundscape.setOnCarolChange((title) => {
@@ -767,6 +921,12 @@ export class WintermarktApp {
       this.world.treePosition,
       this.world.firePitPositions,
     );
+    const carolerInteractable = this.world.interactables.find(
+      (it) => it.kind === 'carolers',
+    );
+    if (carolerInteractable) {
+      this.soundscape.setCarolerPosition(carolerInteractable.position);
+    }
     this.soundscape.setWeather(this.weather);
 
     // 12. Initialize first-person / rideable-train / photo-drone controller
@@ -776,7 +936,18 @@ export class WintermarktApp {
       this.world,
       this.train,
       {
-        onFootstep: (event) => this.soundscape.playFootstep(event),
+        onFootstep: (event) => {
+          this.soundscape.playFootstep(event);
+          this.footprintSide = !this.footprintSide;
+          this.camera.getWorldDirection(this.tmpFootDir);
+          const footYaw = Math.atan2(-this.tmpFootDir.x, -this.tmpFootDir.z);
+          this.wonderFx?.stampFootprint(
+            event.position,
+            footYaw,
+            this.footprintSide,
+            event.surface,
+          );
+        },
         onInteract: (target) => this.handleInteract(target),
         onFocusChange: (target) => {
           this.hudState.focusedInteractable = target;
@@ -839,9 +1010,15 @@ export class WintermarktApp {
     this.unbindGlobalListeners();
 
     this.controller?.dispose();
+    if (this.handheldProps) {
+      this.camera?.remove(this.handheldProps.cameraGroup);
+      this.handheldProps.dispose();
+    }
+    this.fauna?.dispose();
     this.livingMarket?.dispose();
     this.train?.dispose();
     this.particles?.dispose();
+    this.wonderFx?.dispose();
     this.soundscape?.dispose();
     this.hud?.dispose();
 
@@ -2919,10 +3096,17 @@ export class WintermarktApp {
       }
 
       this.cinemaCaptureMode = true;
+      if (this.liveTourActive) {
+        this.liveTourActive = false;
+        this.liveTourLastAct = -1;
+        this.hudState.tourActive = false;
+        this.hudDirty = true;
+      }
       this.drsScale = 1.0;
       this.hudState.renderScale = 1.0;
       this.applyRendererScale(true);
       this.controller.setCinemaMode(true);
+      this.handheldProps?.setCinemaHidden(true);
 
       if (this.moonLight) {
         this.moonLight.shadow.autoUpdate = true;
@@ -2942,6 +3126,7 @@ export class WintermarktApp {
     this.hudState.renderScale = this.drsScale;
     this.applyRendererScale(true);
     this.controller.setCinemaMode(false);
+    this.handheldProps?.setCinemaHidden(this.liveTourActive);
 
     if (this.moonLight) {
       const cfg = QUALITY_PRESETS[this.qualityPreset];
@@ -3151,12 +3336,171 @@ export class WintermarktApp {
     return this.livingMarket;
   }
 
+  public getFauna(): WinterFaunaSystem {
+    return this.fauna;
+  }
+
+  public getWonderFx(): WinterWonderEffects {
+    return this.wonderFx;
+  }
+
+  public getHandheldProps(): HandheldPropsAndSnowballs {
+    return this.handheldProps;
+  }
+
   public getTrain(): SteamTrainController {
     return this.train;
   }
 
   public getController(): FirstPersonController {
     return this.controller;
+  }
+
+  public toggleLiveTour(): void {
+    if (this.disposed || this.cinemaCaptureMode) return;
+    if (this.liveTourActive) {
+      this.stopLiveTour(true);
+    } else {
+      this.startLiveTour();
+    }
+  }
+
+  public launchFireworks(): void {
+    if (this.disposed) return;
+    this.ensureAudioUnlocked();
+    this.soundscape.playFireworkLaunch(this.world.treePosition);
+    this.wonderFx.launchFireworkSalvo();
+    this.hud.showToast(
+      'Christmas Eve Fireworks illuminate the alpine night sky!',
+      3800,
+    );
+  }
+
+  public tossSnowball(): boolean {
+    if (this.disposed) return false;
+    this.ensureAudioUnlocked();
+    const thrown = this.handheldProps.throwSnowball(this.camera);
+    if (thrown) {
+      this.soundscape.playSnowballThrow();
+    }
+    return thrown;
+  }
+
+  public sipGluhwein(): boolean {
+    if (this.disposed) return false;
+    this.ensureAudioUnlocked();
+    const sipped = this.handheldProps.triggerSip();
+    if (sipped) {
+      this.soundscape.playGluhweinSip();
+      this.hud.showToast(
+        'A cozy sip of steaming spiced Glühwein warms the winter chill',
+        2600,
+      );
+    }
+    return sipped;
+  }
+
+  public capturePostcardDataUrl(): string {
+    if (this.disposed) return '';
+
+    // Ensure a freshly rendered WebGPU/WebGL2 frame is ready before blitting
+    this.renderFrame();
+
+    const cssW = Math.max(1, this.canvas.clientWidth || this.canvas.width || 1280);
+    const cssH = Math.max(1, this.canvas.clientHeight || this.canvas.height || 720);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const width = Math.max(
+      this.canvas.width || 0,
+      Math.round(cssW * dpr),
+    );
+    const height = Math.max(
+      this.canvas.height || 0,
+      Math.round(cssH * dpr),
+    );
+
+    const offscreen = document.createElement('canvas');
+    offscreen.width = width;
+    offscreen.height = height;
+    const ctx = offscreen.getContext('2d');
+    if (!ctx) {
+      return this.canvas.toDataURL('image/png');
+    }
+
+    // 1. Copy current 3D frame onto temporary 2D postcard canvas at crisp full viewport resolution
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(this.canvas, 0, 0, width, height);
+
+    const minDim = Math.min(width, height);
+    const outerMargin = Math.max(14, Math.round(minDim * 0.026));
+    const innerGap = Math.max(5, Math.round(minDim * 0.0085));
+    const innerMargin = outerMargin + innerGap;
+
+    // 2. Soft lower vignette gradient for luminous caption legibility
+    const vigHeight = Math.round(height * 0.22);
+    const lowerGrad = ctx.createLinearGradient(0, height - vigHeight, 0, height);
+    lowerGrad.addColorStop(0, 'rgba(8, 12, 22, 0)');
+    lowerGrad.addColorStop(0.55, 'rgba(8, 12, 22, 0.28)');
+    lowerGrad.addColorStop(1, 'rgba(7, 10, 18, 0.56)');
+    ctx.fillStyle = lowerGrad;
+    ctx.fillRect(0, height - vigHeight, width, vigHeight);
+
+    // 3. Refined 1898 vintage postcard double hairline antique-gold border
+    ctx.save();
+    ctx.strokeStyle = 'rgba(240, 198, 120, 0.76)';
+    ctx.lineWidth = Math.max(1.25, minDim * 0.0018);
+    ctx.strokeRect(
+      outerMargin + 0.5,
+      outerMargin + 0.5,
+      width - outerMargin * 2 - 1,
+      height - outerMargin * 2 - 1,
+    );
+
+    ctx.strokeStyle = 'rgba(240, 198, 120, 0.42)';
+    ctx.lineWidth = Math.max(0.85, minDim * 0.001);
+    ctx.strokeRect(
+      innerMargin + 0.5,
+      innerMargin + 0.5,
+      width - innerMargin * 2 - 1,
+      height - innerMargin * 2 - 1,
+    );
+
+    // Delicate 1898 gold corner ticks
+    const cornerLen = Math.max(10, Math.round(minDim * 0.018));
+    ctx.strokeStyle = 'rgba(246, 214, 148, 0.68)';
+    ctx.lineWidth = Math.max(1.2, minDim * 0.0015);
+    const corners: ReadonlyArray<readonly [number, number, number, number]> = [
+      [outerMargin, outerMargin, 1, 1],
+      [width - outerMargin, outerMargin, -1, 1],
+      [outerMargin, height - outerMargin, 1, -1],
+      [width - outerMargin, height - outerMargin, -1, -1],
+    ];
+    for (let i = 0; i < corners.length; i++) {
+      const [cx, cy, sx, sy] = corners[i];
+      ctx.beginPath();
+      ctx.moveTo(cx, cy + sy * cornerLen);
+      ctx.lineTo(cx, cy);
+      ctx.lineTo(cx + sx * cornerLen, cy);
+      ctx.stroke();
+    }
+
+    // 4. Bottom-right antique serif postcard caption
+    const fontSize = Math.max(14, Math.round(minDim * 0.025));
+    const caption = 'Wintermarkt 1898 · Alpine Christmas Market';
+    ctx.font = `500 ${fontSize}px "Cormorant Garamond", "Playfair Display", Georgia, "Times New Roman", serif`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    ctx.shadowColor = 'rgba(4, 7, 14, 0.84)';
+    ctx.shadowBlur = Math.max(6, Math.round(fontSize * 0.45));
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 1;
+    ctx.fillStyle = 'rgba(248, 232, 198, 0.94)';
+    const textPadX = innerMargin + Math.max(14, Math.round(minDim * 0.022));
+    const textPadY = innerMargin + Math.max(10, Math.round(minDim * 0.018));
+    ctx.fillText(caption, width - textPadX, height - textPadY);
+    ctx.restore();
+
+    return offscreen.toDataURL('image/png');
   }
 
   private encodeCanvasToJpeg(quality: number): Promise<Blob> {
@@ -3202,6 +3546,11 @@ export class WintermarktApp {
     this.soundscape.updateTrainAudio(trainEvent, clampedDt);
     this.handleTrainStateTransitions(trainEvent);
 
+    // 1b. Advance Live 7-Act Cinematic Tour camera & act beats when active
+    if (this.liveTourActive && !this.cinemaCaptureMode) {
+      this.updateLiveTour(clampedDt);
+    }
+
     // 2. Advance player walking / train riding / photo drone controller & audio listener
     this.controller.update(clampedDt, trainEvent);
     this.soundscape.updateListener(this.camera, clampedDt);
@@ -3230,6 +3579,36 @@ export class WintermarktApp {
       playerPosition: this.tmpPlayerPos,
       trainEvent,
     });
+
+    // 6c. Update articulated holiday reindeer (Rudolph & Dasher), winter robins & wonder effects
+    this.fauna.update(
+      clampedDt,
+      this.elapsedSeconds,
+      this.tmpPlayerPos,
+      this.shaders.uniforms.windStrength.value,
+    );
+    this.wonderFx.update(
+      clampedDt,
+      this.elapsedSeconds,
+      this.mood,
+      this.weather,
+    );
+
+    // 6d. Update first-person Glühwein mug sway & airborne snowballs (zero allocations)
+    let horizSpeed = 0;
+    if (this.hasPrevCamPos && clampedDt > 0.0001) {
+      const dx = this.camera.position.x - this.prevCamPos.x;
+      const dz = this.camera.position.z - this.prevCamPos.z;
+      horizSpeed = Math.min(Math.hypot(dx, dz) / clampedDt, 12.0);
+    }
+    this.prevCamPos.copy(this.camera.position);
+    this.hasPrevCamPos = true;
+    this.handheldProps.update(
+      clampedDt,
+      this.elapsedSeconds,
+      horizSpeed,
+      this.hudState.photoMode.enabled,
+    );
 
     // 7. Update GPU snowfall, volumetric steam plumes, cocoa steam & embers
     this.train.getChimneyWorldPosition(this.tmpChimneyPos);
@@ -3857,6 +4236,7 @@ export class WintermarktApp {
     switch (target.kind) {
       case 'gluhwein': {
         this.holdingGluhwein = !this.holdingGluhwein;
+        this.handheldProps.setHoldingGluhwein(this.holdingGluhwein);
         this.hudState.holdingGluhwein = this.holdingGluhwein;
         this.hudDirty = true;
         if (this.holdingGluhwein) {
@@ -3955,6 +4335,7 @@ export class WintermarktApp {
       case 'santa': {
         const result = this.livingMarket.triggerSantaGreeting();
         this.soundscape.playSantaGreeting(result.position);
+        this.wonderFx.launchSingleFirework(-4.2, 7.6);
         this.hud.showToast(
           `Ho Ho Ho! Santa Claus hands you: ${result.giftName}!`,
           4200,
@@ -3983,6 +4364,237 @@ export class WintermarktApp {
         );
         break;
       }
+
+      case 'reindeer': {
+        const result = this.fauna.triggerReindeerPet(target.id);
+        if (result) {
+          this.soundscape.playReindeerBells(result.position);
+          this.hud.showToast(
+            `${result.name} nuzzles happily as you share a ${result.treatName}!`,
+            3600,
+          );
+        }
+        break;
+      }
+    }
+  }
+
+  private handleSnowballHit(ev: SnowballHitEvent): void {
+    switch (ev.kind) {
+      case 'snowman': {
+        if (ev.targetId) {
+          this.livingMarket.triggerSnowmanCheer(ev.targetId);
+        }
+        this.soundscape.playSnowballImpact(ev.position, 'snow');
+        this.soundscape.playSnowmanCheer(ev.position);
+        this.hud.showToast(
+          'Direct hit! Snowman tips its hat in a joyful flurry!',
+          3200,
+        );
+        break;
+      }
+
+      case 'bell': {
+        this.soundscape.playSnowballImpact(ev.position, 'bell');
+        this.hud.showToast(
+          'Clang! Your snowball rang the Winterbahn brass bell!',
+          3200,
+        );
+        break;
+      }
+
+      case 'fire': {
+        this.soundscape.playSnowballImpact(ev.position, 'fire');
+        this.hud.showToast(
+          'Tsssss! The snowball hissed into warm hearth steam!',
+          3000,
+        );
+        break;
+      }
+
+      case 'ground': {
+        this.soundscape.playSnowballImpact(ev.position, 'snow');
+        break;
+      }
+    }
+  }
+
+  private capturePhotoPostcard(): void {
+    if (this.disposed) return;
+    this.ensureAudioUnlocked();
+
+    const dataUrl = this.capturePostcardDataUrl();
+    this.soundscape.playCameraShutter();
+    this.hud.triggerPhotoFlash();
+
+    if (dataUrl) {
+      try {
+        const link = document.createElement('a');
+        link.href = dataUrl;
+        link.download = 'wintermarkt-1898-postcard.png';
+        link.rel = 'noopener';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      } catch {
+        // Ignore download blocks in automated/sandboxed browsers
+      }
+    }
+
+    this.hud.showToast('Postcard saved — Wintermarkt 1898', 3000);
+  }
+
+  private startLiveTour(): void {
+    if (this.disposed || this.cinemaCaptureMode || this.liveTourActive) return;
+
+    this.ensureAudioUnlocked();
+
+    if (!this.welcomeDismissed) {
+      this.welcomeDismissed = true;
+      this.hud.showWelcome(false);
+    }
+
+    if (this.controller.getPhotoModeState().enabled) {
+      this.controller.setPhotoModeEnabled(false);
+    }
+
+    if (this.controller.isLocked()) {
+      this.controller.unlock();
+    }
+
+    this.controller.getPosition(this.savedTourPlayerPos);
+    this.controller.setCinemaMode(true);
+
+    this.liveTourActive = true;
+    this.liveTourElapsed = 0;
+    this.liveTourTriggeredMask = 0;
+    this.liveTourLastAct = -1;
+
+    this.handheldProps?.setCinemaHidden(true);
+    this.hudState.tourActive = true;
+    this.hudDirty = true;
+    this.cinemaCameraCutPending = true;
+    this.lightPoolSortDirty = true;
+
+    this.updateLiveTour(0);
+    this.soundscape.playSwitchClick();
+    this.hud.showToast(
+      'Live Cinematic Tour — Press T or Esc anytime to return to strolling',
+      3800,
+    );
+  }
+
+  private stopLiveTour(showToast: boolean): void {
+    if (!this.liveTourActive) return;
+
+    this.liveTourActive = false;
+    this.liveTourLastAct = -1;
+    this.controller.setCinemaMode(false);
+
+    if (!this.controller.isRidingTrain()) {
+      this.controller.teleport(
+        this.savedTourPlayerPos.x,
+        this.savedTourPlayerPos.z,
+      );
+    }
+
+    this.handheldProps?.setCinemaHidden(this.cinemaCaptureMode);
+    this.hudState.tourActive = false;
+    this.hudDirty = true;
+    this.cinemaCameraCutPending = true;
+    this.lightPoolSortDirty = true;
+
+    if (showToast) {
+      this.soundscape.playSwitchClick();
+      this.hud.showToast(
+        'Exited Live Cinematic Tour — returned to street-level stroll',
+        2600,
+      );
+    }
+  }
+
+  private updateLiveTour(dt: number): void {
+    this.liveTourElapsed += dt;
+    if (this.liveTourElapsed >= LIVE_TOUR_DURATION_S) {
+      this.liveTourElapsed %= LIVE_TOUR_DURATION_S;
+      this.liveTourTriggeredMask = 0;
+    }
+
+    const t = this.liveTourElapsed;
+    let actIdx = LIVE_TOUR_ACTS.length - 1;
+    for (let i = 0; i < LIVE_TOUR_ACTS.length; i++) {
+      if (t < LIVE_TOUR_ACTS[i].endSec) {
+        actIdx = i;
+        break;
+      }
+    }
+
+    const act = LIVE_TOUR_ACTS[actIdx];
+    const span = Math.max(0.001, act.endSec - act.startSec);
+    const rawU = THREE.MathUtils.clamp((t - act.startSec) / span, 0, 1);
+    // Smooth cinematic ease-in-out
+    const u = rawU * rawU * (3 - 2 * rawU);
+
+    this.tmpTourPos[0] = act.fromPos[0] + (act.toPos[0] - act.fromPos[0]) * u;
+    this.tmpTourPos[1] = act.fromPos[1] + (act.toPos[1] - act.fromPos[1]) * u;
+    this.tmpTourPos[2] = act.fromPos[2] + (act.toPos[2] - act.fromPos[2]) * u;
+
+    this.tmpTourLook[0] =
+      act.fromLook[0] + (act.toLook[0] - act.fromLook[0]) * u;
+    this.tmpTourLook[1] =
+      act.fromLook[1] + (act.toLook[1] - act.fromLook[1]) * u;
+    this.tmpTourLook[2] =
+      act.fromLook[2] + (act.toLook[2] - act.fromLook[2]) * u;
+
+    const fov = act.fromFov + (act.toFov - act.fromFov) * u;
+
+    if (actIdx !== this.liveTourLastAct) {
+      this.liveTourLastAct = actIdx;
+      this.cinemaCameraCutPending = true;
+      this.lightPoolSortDirty = true;
+    }
+
+    this.controller.setCinemaCameraPose(this.tmpTourPos, this.tmpTourLook, fov);
+
+    // Choreographed live world beats synchronized with each showcase act
+    if (t >= 5.6 && (this.liveTourTriggeredMask & 1) === 0) {
+      this.liveTourTriggeredMask |= 1;
+      const santaRes = this.livingMarket.triggerSantaGreeting();
+      this.soundscape.playSantaGreeting(santaRes.position);
+    }
+    if (t >= 7.8 && (this.liveTourTriggeredMask & 2) === 0) {
+      this.liveTourTriggeredMask |= 2;
+      const deerRes = this.fauna.triggerReindeerPet('Interact_Reindeer_Rudolph');
+      if (deerRes) {
+        this.soundscape.playReindeerBells(deerRes.position);
+      }
+    }
+    if (t >= 11.2 && (this.liveTourTriggeredMask & 4) === 0) {
+      this.liveTourTriggeredMask |= 4;
+      this.tmpTourRefPos.set(-6.2, 0.6, 1.8);
+      const pitPos = this.findNearestFirePitPosition(this.tmpTourRefPos);
+      this.stokeFireAt(pitPos);
+      this.soundscape.playFireStoke(pitPos);
+    }
+    if (t >= 15.6 && (this.liveTourTriggeredMask & 8) === 0) {
+      this.liveTourTriggeredMask |= 8;
+      const carolerPos = this.livingMarket.triggerCarolerApplause();
+      this.soundscape.playCarolerHarmony(carolerPos);
+    }
+    if (t >= 20.8 && (this.liveTourTriggeredMask & 16) === 0) {
+      this.liveTourTriggeredMask |= 16;
+      const snowRes = this.livingMarket.triggerSnowmanCheer(
+        'Interact_Snowman_Papa',
+      );
+      this.livingMarket.triggerSnowmanCheer('Interact_Snowman_Baby');
+      if (snowRes) {
+        this.soundscape.playSnowmanCheer(snowRes.position);
+      }
+    }
+    if (t >= 30.4 && (this.liveTourTriggeredMask & 32) === 0) {
+      this.liveTourTriggeredMask |= 32;
+      this.soundscape.playFireworkLaunch(this.world.treePosition);
+      this.wonderFx.launchFireworkSalvo();
     }
   }
 
@@ -4103,6 +4715,19 @@ export class WintermarktApp {
     );
   }
 
+  private toggleMusicMute(): void {
+    this.ensureAudioUnlocked();
+    const musicMuted = this.soundscape.toggleMusicMuted();
+    this.hudState.musicMuted = musicMuted;
+    this.hudDirty = true;
+    this.hud.showToast(
+      musicMuted
+        ? 'Christmas music muted (ambient soundscape active)'
+        : 'Christmas music resumed',
+      2200,
+    );
+  }
+
   private cycleChristmasCarol(): void {
     this.ensureAudioUnlocked();
     const title = this.soundscape.nextCarol();
@@ -4137,6 +4762,7 @@ export class WintermarktApp {
 
   private stokeFireAt(pos: THREE.Vector3): void {
     this.particles.boostFirePit(pos);
+    this.wonderFx?.stokeFireAt(pos);
     this.emberGlowBoost = Math.min(1.6, this.emberGlowBoost + 1.0);
 
     // Boost matching fire pit light record
@@ -4251,7 +4877,9 @@ export class WintermarktApp {
     this.hudState.focusedInteractable = this.controller.getFocusedInteractable();
     this.hudState.headBobEnabled = this.controller.isHeadBobEnabled();
     this.hudState.muted = this.soundscape.isMuted();
+    this.hudState.musicMuted = this.soundscape.isMusicMuted();
     this.hudState.currentCarol = this.soundscape.getCurrentCarolTitle();
+    this.hudState.tourActive = this.liveTourActive;
     this.hudState.isLocked = this.controller.isLocked();
     this.hudState.quality = this.qualityPreset;
     this.hudState.renderScale = this.drsScale;
@@ -4337,6 +4965,13 @@ export class WintermarktApp {
       this.ensureAudioUnlocked();
     }
 
+    // Escape cleanly exits Live Cinematic Tour Mode when active
+    if (e.code === 'Escape' && this.liveTourActive) {
+      e.preventDefault();
+      this.stopLiveTour(true);
+      return;
+    }
+
     // Atmosphere moods (1 / 2 / 3)
     if (e.code === 'Digit1') {
       this.selectMood('blue-hour');
@@ -4354,6 +4989,43 @@ export class WintermarktApp {
     // Cycle snowfall weather (C)
     if (e.code === 'KeyC') {
       this.cycleWeather();
+      return;
+    }
+
+    // Launch Christmas Eve Aerial Fireworks (F)
+    if (e.code === 'KeyF' && this.welcomeDismissed) {
+      this.launchFireworks();
+      return;
+    }
+
+    // Toggle Live 7-Act Cinematic Tour Mode (T)
+    if (e.code === 'KeyT' && this.welcomeDismissed && !this.cinemaCaptureMode) {
+      this.toggleLiveTour();
+      return;
+    }
+
+    // Toss playful snowball (G) when strolling (not welcome, not Photo/Tour mode)
+    if (
+      e.code === 'KeyG' &&
+      this.welcomeDismissed &&
+      !this.liveTourActive &&
+      !this.hudState.photoMode.enabled &&
+      !this.cinemaCaptureMode
+    ) {
+      this.tossSnowball();
+      return;
+    }
+
+    // Sip hot spiced Glühwein (R) when holding mug (not welcome, not Photo/Tour mode)
+    if (
+      e.code === 'KeyR' &&
+      this.welcomeDismissed &&
+      this.holdingGluhwein &&
+      !this.liveTourActive &&
+      !this.hudState.photoMode.enabled &&
+      !this.cinemaCaptureMode
+    ) {
+      this.sipGluhwein();
       return;
     }
 
@@ -4375,9 +5047,13 @@ export class WintermarktApp {
       return;
     }
 
-    // Mute / unmute 3D soundscape (M)
+    // Mute / unmute Christmas music (Shift+M) or master 3D soundscape (M)
     if (e.code === 'KeyM') {
-      this.toggleMute();
+      if (e.shiftKey) {
+        this.toggleMusicMute();
+      } else {
+        this.toggleMute();
+      }
       return;
     }
 
@@ -4388,8 +5064,13 @@ export class WintermarktApp {
       return;
     }
 
-    // Photo Mode lens & aperture shortcuts ([ / ] or 7 / 8 / 9 / 0)
+    // Photo Mode postcard capture (K) & lens / aperture shortcuts ([ / ] or 7 / 8 / 9 / 0)
     if (this.controller.getPhotoModeState().enabled) {
+      if (e.code === 'KeyK') {
+        e.preventDefault();
+        this.capturePhotoPostcard();
+        return;
+      }
       if (e.code === 'BracketLeft') {
         e.preventDefault();
         if (e.shiftKey) {
@@ -4427,7 +5108,14 @@ export class WintermarktApp {
   };
 
   private readonly handleCanvasDoubleClick = (): void => {
-    if (this.disposed || !this.welcomeDismissed || this.cinemaCaptureMode) return;
+    if (
+      this.disposed ||
+      !this.welcomeDismissed ||
+      this.cinemaCaptureMode ||
+      this.liveTourActive
+    ) {
+      return;
+    }
     this.ensureAudioUnlocked();
     if (!this.controller.isLocked()) {
       this.controller.lock();
