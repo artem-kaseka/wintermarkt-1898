@@ -54,6 +54,10 @@ import type {
 } from './types/MarketTypes';
 import { createTSLShaderBundle } from './materials/TSLShaders';
 import { loadWintermarktWorld } from './world/MarketLoader';
+import {
+  loadCharacterPackSafe,
+  type CharacterPack,
+} from './world/CharacterRigFactory';
 import { LivingMarketSystem } from './world/LivingMarketSystem';
 import { WinterFaunaSystem } from './world/WinterFaunaSystem';
 import { SteamTrainController } from './world/SteamTrainController';
@@ -570,6 +574,7 @@ export class WintermarktApp {
 
   private shaders!: TSLShaderBundle;
   private world!: LoadedWorld;
+  private characterPack: CharacterPack | null = null;
   private livingMarket!: LivingMarketSystem;
   private fauna!: WinterFaunaSystem;
   private train!: SteamTrainController;
@@ -834,10 +839,15 @@ export class WintermarktApp {
     this.buildAlpineMountainRing();
     this.buildStarfieldDome();
 
-    // 7. Load Blender GLB world or seamless procedural fallback
-    this.world = await loadWintermarktWorld(this.shaders, {
-      onProgress: (stage) => this.hud.setLoading(stage),
-    });
+    // 7. Load Blender GLB world & sculpted rigged character library in parallel (zero added latency!)
+    const [loadedWorld, loadedCharacters] = await Promise.all([
+      loadWintermarktWorld(this.shaders, {
+        onProgress: (stage) => this.hud.setLoading(stage),
+      }),
+      loadCharacterPackSafe(),
+    ]);
+    this.world = loadedWorld;
+    this.characterPack = loadedCharacters;
     this.scene.add(this.world.marketGroup);
     this.scene.add(this.world.trainSockets.root);
 
@@ -846,6 +856,7 @@ export class WintermarktApp {
     this.livingMarket = new LivingMarketSystem({
       world: this.world,
       shaders: this.shaders,
+      characterPack: this.characterPack,
     });
     this.scene.add(this.livingMarket.group);
     this.world.colliders.push(...this.livingMarket.colliders);
@@ -1016,6 +1027,8 @@ export class WintermarktApp {
     }
     this.fauna?.dispose();
     this.livingMarket?.dispose();
+    this.characterPack?.dispose();
+    this.characterPack = null;
     this.train?.dispose();
     this.particles?.dispose();
     this.wonderFx?.dispose();
