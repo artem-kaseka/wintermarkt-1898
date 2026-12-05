@@ -34,15 +34,17 @@ import type {
 // Configuration & Tuning Constants
 // ---------------------------------------------------------------------------
 
-const SNOW_COUNT = 16_000;
-const MIN_SNOW_COUNT = 10_000;
-const SNOW_VOLUME_X = 52;
-const SNOW_VOLUME_Y = 24;
-const SNOW_VOLUME_Z = 52;
+const SNOW_COUNT = 10_000;
+const MIN_SNOW_COUNT = 4_500;
+const SNOW_VOLUME_X = 48;
+const SNOW_VOLUME_Y = 23;
+const SNOW_VOLUME_Z = 48;
 
-const TRAIN_STEAM_COUNT = 260;
-const COCOA_STEAM_COUNT = 64;
-const TOTAL_STEAM_COUNT = TRAIN_STEAM_COUNT + COCOA_STEAM_COUNT;
+const TRAIN_STEAM_COUNT = 240;
+const COCOA_STEAM_COUNT = 60;
+const CHIMNEY_STEAM_COUNT = 44;
+const TOTAL_STEAM_COUNT =
+  TRAIN_STEAM_COUNT + COCOA_STEAM_COUNT + CHIMNEY_STEAM_COUNT;
 
 const EMBER_COUNT = 180;
 
@@ -53,6 +55,7 @@ export interface WinterParticlesConfig {
   uniforms: TSLShaderUniforms;
   firePitPositions: THREE.Vector3[];
   cocoaSteamPositions: THREE.Vector3[];
+  chimneySmokePositions?: THREE.Vector3[];
   treePosition: THREE.Vector3;
 }
 
@@ -138,48 +141,48 @@ function createVolumetricSteamTexture(): THREE.CanvasTexture {
     ctx.clearRect(0, 0, size, size);
     const rng = createSeededRng(189803);
 
-    // Layer 1: Soft sculptural core cloud mass (slightly brighter upper cumulus crown)
+    // Layer 1: Soft off-center sculptural cloud core (asymmetric so rotating billboards feel volumetric)
     const coreGrad = ctx.createRadialGradient(
-      size * 0.49,
-      size * 0.44,
-      size * 0.03,
+      size * 0.47,
+      size * 0.45,
+      size * 0.02,
       size * 0.5,
       size * 0.5,
-      size * 0.43,
+      size * 0.4,
     );
-    coreGrad.addColorStop(0, 'rgba(255, 255, 255, 0.56)');
-    coreGrad.addColorStop(0.36, 'rgba(238, 244, 252, 0.36)');
-    coreGrad.addColorStop(0.7, 'rgba(202, 214, 232, 0.12)');
-    coreGrad.addColorStop(1, 'rgba(182, 196, 218, 0)');
+    coreGrad.addColorStop(0, 'rgba(255, 255, 255, 0.48)');
+    coreGrad.addColorStop(0.38, 'rgba(236, 242, 252, 0.3)');
+    coreGrad.addColorStop(0.72, 'rgba(196, 210, 230, 0.09)');
+    coreGrad.addColorStop(1, 'rgba(176, 192, 216, 0)');
     ctx.fillStyle = coreGrad;
     ctx.fillRect(0, 0, size, size);
 
-    // Layer 2: Primary cauliflower cumulus billows forming organic 3D cloud structure
-    const primaryLobes = 16;
+    // Layer 2: Primary organic billowing lobes with varied eccentricities (zero circular disc look)
+    const primaryLobes = 20;
     for (let i = 0; i < primaryLobes; i++) {
-      const angle = (i / primaryLobes) * Math.PI * 2 + (rng() - 0.5) * 0.42;
-      const dist = (0.06 + Math.pow(rng(), 0.78) * 0.21) * size;
+      const angle = (i / primaryLobes) * Math.PI * 2 + (rng() - 0.5) * 0.55;
+      const dist = (0.05 + Math.pow(rng(), 0.72) * 0.23) * size;
       const cx = size * 0.5 + Math.cos(angle) * dist;
       const cy = size * 0.5 + Math.sin(angle) * dist;
-      const radius = (0.16 + rng() * 0.14) * size;
+      const radius = (0.14 + rng() * 0.14) * size;
       const crownLift = Math.max(0, 1 - cy / (size * 0.92));
-      const shade = Math.round(216 + crownLift * 39);
-      const alpha = 0.11 + rng() * 0.14;
+      const shade = Math.round(212 + crownLift * 43);
+      const alpha = 0.09 + rng() * 0.12;
 
       const grad = ctx.createRadialGradient(
-        cx - radius * 0.12,
+        cx - radius * 0.14,
         cy - radius * 0.18,
-        radius * 0.04,
+        radius * 0.03,
         cx,
         cy,
         radius,
       );
       grad.addColorStop(0, `rgba(${shade}, ${Math.min(255, shade + 4)}, 255, ${alpha.toFixed(3)})`);
       grad.addColorStop(
-        0.54,
-        `rgba(${Math.max(185, shade - 16)}, ${Math.max(192, shade - 10)}, 244, ${(alpha * 0.48).toFixed(3)})`,
+        0.52,
+        `rgba(${Math.max(182, shade - 18)}, ${Math.max(190, shade - 10)}, 244, ${(alpha * 0.44).toFixed(3)})`,
       );
-      grad.addColorStop(1, 'rgba(176, 190, 214, 0)');
+      grad.addColorStop(1, 'rgba(172, 188, 214, 0)');
 
       ctx.fillStyle = grad;
       ctx.beginPath();
@@ -187,25 +190,25 @@ function createVolumetricSteamTexture(): THREE.CanvasTexture {
       ctx.fill();
     }
 
-    // Layer 3: Multi-scale turbulent wispy sub-lobes + crisp internal cloud highlights
-    const detailLobes = 28;
+    // Layer 3: Wispy fine curling sub-tendrils & soft sunlit/moonlit crown wisps
+    const detailLobes = 36;
     for (let i = 0; i < detailLobes; i++) {
       const angle = rng() * Math.PI * 2;
-      const dist = (0.03 + Math.pow(rng(), 0.65) * 0.27) * size;
+      const dist = (0.04 + Math.pow(rng(), 0.62) * 0.29) * size;
       const cx = size * 0.5 + Math.cos(angle) * dist;
       const cy = size * 0.5 + Math.sin(angle) * dist;
-      const radius = (0.075 + rng() * 0.105) * size;
-      const isHighlight = i < 12 && cy < size * 0.56;
-      const bright = isHighlight ? 255 : Math.round(224 + rng() * 26);
-      const alpha = isHighlight ? 0.12 + rng() * 0.11 : 0.065 + rng() * 0.095;
+      const radius = (0.06 + rng() * 0.095) * size;
+      const isHighlight = i < 14 && cy < size * 0.56;
+      const bright = isHighlight ? 255 : Math.round(220 + rng() * 28);
+      const alpha = isHighlight ? 0.1 + rng() * 0.09 : 0.055 + rng() * 0.08;
 
-      const grad = ctx.createRadialGradient(cx, cy, radius * 0.04, cx, cy, radius);
+      const grad = ctx.createRadialGradient(cx, cy, radius * 0.03, cx, cy, radius);
       grad.addColorStop(0, `rgba(${bright}, ${bright}, 255, ${alpha.toFixed(3)})`);
       grad.addColorStop(
-        0.5,
-        `rgba(${Math.max(198, bright - 12)}, ${Math.max(204, bright - 8)}, 248, ${(alpha * 0.42).toFixed(3)})`,
+        0.48,
+        `rgba(${Math.max(194, bright - 14)}, ${Math.max(202, bright - 8)}, 248, ${(alpha * 0.38).toFixed(3)})`,
       );
-      grad.addColorStop(1, 'rgba(186, 200, 222, 0)');
+      grad.addColorStop(1, 'rgba(182, 198, 222, 0)');
 
       ctx.fillStyle = grad;
       ctx.beginPath();
@@ -213,20 +216,20 @@ function createVolumetricSteamTexture(): THREE.CanvasTexture {
       ctx.fill();
     }
 
-    // Layer 4: Silky feathered radial vignette guaranteeing zero hard quad edges
+    // Layer 4: Ultra-soft feathered outer vignette guaranteeing silky seamless dissipation
     ctx.globalCompositeOperation = 'destination-in';
     const maskGrad = ctx.createRadialGradient(
       size * 0.5,
       size * 0.5,
-      size * 0.15,
+      size * 0.1,
       size * 0.5,
       size * 0.5,
-      size * 0.485,
+      size * 0.48,
     );
     maskGrad.addColorStop(0, 'rgba(255, 255, 255, 1)');
-    maskGrad.addColorStop(0.58, 'rgba(255, 255, 255, 0.84)');
-    maskGrad.addColorStop(0.84, 'rgba(255, 255, 255, 0.28)');
-    maskGrad.addColorStop(0.95, 'rgba(255, 255, 255, 0.05)');
+    maskGrad.addColorStop(0.48, 'rgba(255, 255, 255, 0.82)');
+    maskGrad.addColorStop(0.76, 'rgba(255, 255, 255, 0.26)');
+    maskGrad.addColorStop(0.92, 'rgba(255, 255, 255, 0.04)');
     maskGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
     ctx.fillStyle = maskGrad;
     ctx.fillRect(0, 0, size, size);
@@ -261,11 +264,13 @@ export class WinterParticles {
   private readonly uniforms: TSLShaderUniforms;
   private readonly firePitPositions: THREE.Vector3[];
   private readonly cocoaSteamPositions: THREE.Vector3[];
+  private readonly chimneySmokePositions: THREE.Vector3[];
   private readonly treePosition: THREE.Vector3;
 
   // Shared camera basis & dynamic uniforms updated once per frame
   private readonly uCamRight = uniform(new THREE.Vector3(1, 0, 0));
   private readonly uCamUp = uniform(new THREE.Vector3(0, 1, 0));
+  private readonly uCamForward = uniform(new THREE.Vector3(0, 0, -1));
   private readonly uVolumeCenter = uniform(new THREE.Vector3(0, 11, 0));
   private readonly uSnowDensity = uniform(0.68);
   private readonly uSnowFallDist = uniform(0.0);
@@ -296,9 +301,11 @@ export class WinterParticles {
   private readonly steamPool: SteamParticle[] = [];
   private trainSteamCursor = 0;
   private cocoaSteamCursor = TRAIN_STEAM_COUNT;
+  private chimneySmokeCursor = TRAIN_STEAM_COUNT + COCOA_STEAM_COUNT;
   private idleChimneyTimer = 0;
   private cylinderSteamTimer = 0;
   private cocoaSteamTimer = 0;
+  private rooftopChimneyTimer = 0;
 
   // 3) Floating HDR orange-gold embers (180)
   private readonly emberMesh: THREE.InstancedMesh;
@@ -329,6 +336,9 @@ export class WinterParticles {
     this.uniforms = config.uniforms;
     this.firePitPositions = config.firePitPositions.map((p) => p.clone());
     this.cocoaSteamPositions = config.cocoaSteamPositions.map((p) => p.clone());
+    this.chimneySmokePositions = (config.chimneySmokePositions ?? []).map((p) =>
+      p.clone(),
+    );
     this.treePosition = config.treePosition.clone();
 
     this.uTreeGlowPos.value.set(
@@ -443,6 +453,7 @@ export class WinterParticles {
     );
     this.uCamRight.value.copy(this.tmpCamRight).normalize();
     this.uCamUp.value.copy(this.tmpCamUp).normalize();
+    this.uCamForward.value.copy(this.tmpCamBack).negate().normalize();
 
     // Smoothly track camera inside the plaza volume for the 16k snowfall box
     camera.getWorldPosition(this.tmpCamPos);
@@ -537,10 +548,19 @@ export class WinterParticles {
       seedArr[i * 4 + 2] = (rng() - 0.5) * 3.4; // tumble angular speed
       seedArr[i * 4 + 3] = i / SNOW_COUNT; // uniform density threshold [0..1)
 
-      // Bias sizes slightly toward delicate fine flakes with occasional plump crystals
-      const sizeRand = rng();
-      speedArr[i] = 0.68 + rng() * 0.95;
-      sizeArr[i] = 0.026 + Math.pow(sizeRand, 1.55) * 0.056;
+      // Stratify across 3 realistic winter snowfall depth tiers:
+      // 58% fine frost mist crystals, 32% classic drifting flakes, 10% lush soft snow clusters
+      const tierRand = rng();
+      if (tierRand < 0.58) {
+        sizeArr[i] = 0.015 + rng() * 0.013;
+        speedArr[i] = 0.56 + rng() * 0.52;
+      } else if (tierRand < 0.9) {
+        sizeArr[i] = 0.026 + rng() * 0.016;
+        speedArr[i] = 0.8 + rng() * 0.62;
+      } else {
+        sizeArr[i] = 0.036 + rng() * 0.015;
+        speedArr[i] = 1.05 + rng() * 0.55;
+      }
     }
 
     geo.setAttribute('aBasePos', new THREE.InstancedBufferAttribute(basePosArr, 3));
@@ -575,20 +595,23 @@ export class WinterParticles {
       .mul(SNOW_VOLUME_Y);
     const worldY = volCenter.y.add(relY);
 
-    // Multi-frequency curl-like sinusoidal wind drift + integrated wind advection
-    const speedWindFactor = float(0.74).add(aSpeed.mul(0.32));
+    // Multi-frequency turbulent eddy curl + altitude-sheared wind drift
+    const speedWindFactor = float(0.72).add(aSpeed.mul(0.32));
     const advectX = this.uSnowWindOffset.x.mul(speedWindFactor);
     const advectZ = this.uSnowWindOffset.y.mul(speedWindFactor);
 
-    const curlAmp = float(0.45).add(windStr.mul(0.58));
-    const swirlX = sin(t.mul(1.12).mul(aSeed.y).add(aSeed.x).add(worldY.mul(0.38)))
+    const curlAmp = float(0.52).add(windStr.mul(0.68));
+    const eddyPhase = t.mul(0.95).mul(aSeed.y).add(aSeed.x);
+    const swirlX = sin(eddyPhase.add(worldY.mul(0.42)))
       .mul(curlAmp)
-      .add(cos(t.mul(2.05).mul(aSeed.y).add(aBasePos.z.mul(11.3))).mul(0.24));
+      .add(cos(t.mul(1.92).mul(aSeed.y).add(aBasePos.z.mul(11.3)).sub(worldY.mul(0.26))).mul(0.3))
+      .add(sin(t.mul(3.1).add(aBasePos.x.mul(17.1))).mul(0.09));
     const swirlZ = cos(
-      t.mul(1.04).mul(aSeed.y).add(aSeed.x.mul(1.37)).add(worldY.mul(0.34)),
+      eddyPhase.mul(0.94).add(aSeed.x.mul(0.37)).add(worldY.mul(0.36)),
     )
       .mul(curlAmp)
-      .add(sin(t.mul(1.88).mul(aSeed.y).add(aBasePos.x.mul(11.7))).mul(0.24));
+      .add(sin(t.mul(1.78).mul(aSeed.y).add(aBasePos.x.mul(11.7)).add(worldY.mul(0.24))).mul(0.3))
+      .add(cos(t.mul(2.85).sub(aBasePos.z.mul(16.7))).mul(0.09));
 
     const rawX = aBasePos.x.mul(SNOW_VOLUME_X).add(advectX).add(swirlX);
     const rawZ = aBasePos.z.mul(SNOW_VOLUME_Z).add(advectZ).add(swirlZ);
@@ -616,26 +639,29 @@ export class WinterParticles {
     const edgeY = float(1.0).sub(
       smoothstep(SNOW_VOLUME_Y * 0.34, SNOW_VOLUME_Y * 0.5, abs(relY)),
     );
-    const groundFade = smoothstep(-0.1, 0.45, worldY);
+    const groundFade = smoothstep(-0.08, 0.5, worldY);
 
     // Weather density reveal (smooth transition across calm / snowfall / blizzard)
     const densityGate = float(1.0).sub(
       smoothstep(this.uSnowDensity.sub(0.12), this.uSnowDensity, aSeed.w),
     );
 
-    // Distance fade near camera lens so no flake blocks the viewport abruptly
-    const camDist = length(flakeCenter.sub(cameraPosition));
-    const nearFade = smoothstep(0.45, 1.85, camDist);
-    const farFade = float(1.0).sub(smoothstep(21.0, 29.5, camDist));
+    // Gentle lens depth-fade + vertex-stage behind-camera cull (cuts ~50% invisible flake rasterization!)
+    const toFlake = flakeCenter.sub(cameraPosition);
+    const camDist = length(toFlake);
+    const inFront = smoothstep(-1.2, 0.35, dot(toFlake, this.uCamForward));
+    const nearFade = smoothstep(1.35, 3.05, camDist);
+    const farFade = float(1.0).sub(smoothstep(19.5, 28.0, camDist));
     const visibility = edgeX
       .mul(edgeZ)
       .mul(edgeY)
       .mul(groundFade)
       .mul(densityGate)
+      .mul(inFront)
       .mul(nearFade)
       .mul(farFade);
 
-    // --- VERTEX-STAGE LIGHTING (evaluated before billboard expansion for optical bokeh) ---
+    // --- VERTEX-STAGE LIGHTING (evaluated before billboard expansion for warm lantern rim-glow & bokeh) ---
     // Dynamic Warm Illumination Pickup #1: Moving Locomotive Headlamp Cone
     const fromLamp = flakeCenter.sub(this.uniforms.headlampPos);
     const lampDist = max(length(fromLamp), 0.25);
@@ -650,109 +676,110 @@ export class WinterParticles {
     );
     const headlampPickup = spotCone.mul(lampAtten);
 
-    // Dynamic Warm Illumination Pickup #2: Central Hero Tree + Market Stall Ring
+    // Dynamic Warm Illumination Pickup #2: Hero Tree, Market Stall Ring & Plaza Fire/Lantern Zone
     const treeDist = length(flakeCenter.sub(this.uTreeGlowPos));
-    const treeGlow = float(1.0).sub(smoothstep(2.5, 14.5, treeDist));
+    const treeGlow = float(1.0).sub(smoothstep(2.2, 14.2, treeDist));
 
     const radialXZ = length(vec2(flakeCenter.x, flakeCenter.z));
     const stallRingDist = abs(radialXZ.sub(12.2));
     const stallRingGlow = float(1.0)
-      .sub(smoothstep(1.2, 6.2, stallRingDist))
-      .mul(float(1.0).sub(smoothstep(1.0, 6.8, abs(flakeCenter.y.sub(2.8)))));
+      .sub(smoothstep(1.0, 6.4, stallRingDist))
+      .mul(float(1.0).sub(smoothstep(0.8, 6.2, abs(flakeCenter.y.sub(2.7)))));
+    const plazaLanternZone = float(1.0)
+      .sub(smoothstep(5.5, 17.5, radialXZ))
+      .mul(float(1.0).sub(smoothstep(0.4, 5.2, abs(flakeCenter.y.sub(2.2)))));
 
-    // Shallow-DOF f/2.0 cinema-lens foreground snow bokeh:
-    // Flakes passing close to camera (camDist ∈ [0.65, 2.8]) while catching warm market lights
-    // or the locomotive headlamp softly bloom to 1.0 → 1.95x radius with silkier alpha
-    const bokehNearIn = smoothstep(0.58, 1.02, camDist);
-    const bokehNearOut = float(1.0).sub(smoothstep(1.22, 2.85, camDist));
+    // Delicate f/2.0 cinema-lens foreground snow bokeh for flakes drifting past warm lights near lens
+    const bokehNearIn = smoothstep(1.45, 2.15, camDist);
+    const bokehNearOut = float(1.0).sub(smoothstep(2.45, 4.25, camDist));
     const nearLensWindow = bokehNearIn.mul(bokehNearOut);
     const warmMarketEnergy = treeGlow
-      .mul(0.62)
-      .add(stallRingGlow.mul(0.5))
-      .mul(this.uniforms.fairyIntensity.mul(0.52));
+      .mul(0.58)
+      .add(stallRingGlow.mul(0.52))
+      .add(plazaLanternZone.mul(0.32))
+      .mul(this.uniforms.fairyIntensity.mul(0.48));
     const warmLightCatch = clamp(
-      warmMarketEnergy.add(headlampPickup.mul(1.85)),
+      warmMarketEnergy.add(headlampPickup.mul(1.75)),
       0.0,
       1.0,
     );
-    const bokehAmount = nearLensWindow.mul(smoothstep(0.1, 0.72, warmLightCatch));
-    const bokehScale = mix(float(1.0), float(1.95), bokehAmount);
-    const bokehAlphaSoften = mix(float(1.0), float(0.55), bokehAmount);
+    const bokehAmount = nearLensWindow.mul(smoothstep(0.15, 0.78, warmLightCatch));
+    const bokehScale = mix(float(1.0), float(1.35), bokehAmount);
+    const bokehAlphaSoften = mix(float(1.0), float(0.36), bokehAmount);
 
-    // Collapse invisible / density-gated / out-of-range flakes to zero area in vertex stage
-    // and tighten billboard padding (~0.82x) to cut transparent corner overdraw by ~33%
+    // Collapse invisible / behind-camera / density-gated flakes to zero area in vertex stage
     const activeScaleMask = smoothstep(0.0, 0.04, visibility);
     const flakeScale = aSize
-      .mul(0.82)
-      .mul(float(0.88).add(this.uSnowDensity.mul(0.26)))
+      .mul(0.94)
+      .mul(float(0.92).add(this.uSnowDensity.mul(0.22)))
       .mul(bokehScale)
       .mul(activeScaleMask);
 
-    // Camera-facing FrontSide billboard (no trig spin needed for radially symmetric disc)
+    // Camera-facing FrontSide billboard
     const billboardOffset = this.uCamRight
       .mul(positionLocal.x)
       .add(this.uCamUp.mul(positionLocal.y))
       .mul(flakeScale);
     mat.positionNode = flakeCenter.add(billboardOffset);
 
-    // Base twilight snow tint + warm golden local glow + HDR headlamp beam + bokeh halo
+    // Cool Alpine twilight snow tint + warm golden lantern rim-glow + locomotive headlamp forward scatter
     const coolSkySnow = mix(
-      color('#bfd4ee').rgb,
-      color('#dce8f8').rgb,
+      color('#9eb9dc').rgb,
+      color('#cfe0f5').rgb,
       this.uniforms.ambientTint.b,
     );
-    const warmMarketTint = color('#ffcb82')
-      .rgb.mul(treeGlow.mul(0.58).add(stallRingGlow.mul(0.44)))
+    const warmLanternRim = color('#ffd08a')
+      .rgb.mul(treeGlow.mul(0.54).add(stallRingGlow.mul(0.48)).add(plazaLanternZone.mul(0.26)))
       .mul(this.uniforms.fairyIntensity.mul(0.44));
-    const headlampGold = color('#ffda8c').rgb.mul(headlampPickup).mul(2.95);
-    const bokehWarmHalo = color('#ffde9b').rgb.mul(bokehAmount).mul(0.42);
-    const glint = sin(t.mul(4.5).add(aSeed.x.mul(7.0)))
+    const headlampGold = color('#ffdc94').rgb.mul(headlampPickup).mul(2.45);
+    const bokehWarmHalo = color('#ffe2a8').rgb.mul(bokehAmount).mul(0.36);
+    const glint = sin(t.mul(4.2).add(aSeed.x.mul(7.0)))
       .mul(0.08)
-      .add(0.96);
+      .add(0.95);
 
-    // Occasional crisp bright icy-white crystalline specular glints catching moonlight/headlamp
-    const crystalPlateSelector = smoothstep(0.76, 0.96, fract(aSeed.x.mul(3.713)));
-    const facetWaveA = sin(t.mul(3.2).add(aSeed.z.mul(2.8)).add(aSeed.x.mul(13.7)));
-    const facetWaveB = cos(t.mul(5.1).sub(aSeed.x.mul(9.3)).add(aSeed.y.mul(4.1)));
+    // Subtle crisp crystalline specular glints catching moonlight or locomotive headlamp
+    const crystalPlateSelector = smoothstep(0.8, 0.97, fract(aSeed.x.mul(3.713)));
+    const facetWaveA = sin(t.mul(3.0).add(aSeed.z.mul(2.6)).add(aSeed.x.mul(13.7)));
+    const facetWaveB = cos(t.mul(4.8).sub(aSeed.x.mul(9.3)).add(aSeed.y.mul(4.1)));
     const facetAlign = max(float(0.0), facetWaveA.mul(facetWaveB));
     const facetSq = facetAlign.mul(facetAlign);
     const facetSpark = facetSq.mul(facetSq);
-    const glintDistMask = smoothstep(0.95, 2.8, camDist).mul(
-      float(1.0).sub(smoothstep(12.0, 23.0, camDist)),
+    const glintDistMask = smoothstep(1.2, 3.0, camDist).mul(
+      float(1.0).sub(smoothstep(11.5, 22.0, camDist)),
     );
     const moonGlintWeight = this.uniforms.moodMix.x
-      .mul(0.88)
-      .add(this.uniforms.moodMix.y.mul(1.18))
-      .add(this.uniforms.moodMix.z.mul(0.55));
+      .mul(0.82)
+      .add(this.uniforms.moodMix.y.mul(1.1))
+      .add(this.uniforms.moodMix.z.mul(0.48));
     const crystalGlint = facetSpark
       .mul(crystalPlateSelector)
       .mul(glintDistMask)
-      .mul(moonGlintWeight.add(headlampPickup.mul(2.5)))
+      .mul(moonGlintWeight.add(headlampPickup.mul(2.1)))
       .mul(this.uniforms.snowSparkle);
-    const icyGlintFlash = vec3(1.55, 1.72, 1.98).mul(crystalGlint);
+    const icyGlintFlash = vec3(1.28, 1.44, 1.68).mul(crystalGlint);
 
     const flakeColor = coolSkySnow
-      .add(warmMarketTint)
+      .add(warmLanternRim)
       .add(headlampGold)
       .add(bokehWarmHalo)
       .mul(glint)
       .add(icyGlintFlash);
     const flakeAlphaScale = clamp(
       visibility
-        .mul(this.uSnowOpacity.add(headlampPickup.mul(0.32)).add(crystalGlint.mul(0.22)))
+        .mul(this.uSnowOpacity.mul(0.92).add(headlampPickup.mul(0.28)).add(crystalGlint.mul(0.18)))
         .mul(bokehAlphaSoften),
       0.0,
-      0.98,
+      0.92,
     );
 
     const vSnowColor = varying(flakeColor, 'vSnowColor');
     const vSnowAlpha = varying(flakeAlphaScale, 'vSnowAlpha');
 
-    // --- ULTRA-FAST FRAGMENT STAGE: zero trig, zero sqrt, zero pow, zero lighting ALU ---
+    // --- ULTRA-FAST FRAGMENT STAGE: soft radial Gaussian-like falloff well inside quad borders ---
     const c = uv().sub(0.5).mul(2.0);
-    const r2 = dot(c, c);
+    const r2 = dot(c, c).mul(1.22);
     const disc = max(float(0.0), float(1.0).sub(r2));
-    const flakeMask = disc.mul(disc);
+    const flakeMask = disc.mul(disc).mul(disc);
 
     mat.colorNode = vSnowColor;
     mat.opacityNode = flakeMask.mul(vSnowAlpha);
@@ -881,13 +908,17 @@ export class WinterParticles {
       .add(color('#ffbe70').rgb.mul(plazaBounce))
       .add(color('#ffdfa0').rgb.mul(lampCatch));
 
-    const vSteamColor = varying(litSteam, 'vSteamColor');
-    const vSteamOpacity = varying(aPuffParams.z, 'vSteamOpacity');
+    // Smooth camera near-fade so billowing steam puffs dissolve cleanly before clipping the lens
+    const steamCamDist = length(aPuffPos.sub(cameraPosition));
+    const steamNearFade = smoothstep(0.75, 2.35, steamCamDist);
 
-    // --- MINIMAL FRAGMENT STAGE: single cloud texture lookup * vertex-lit vSteamColor ---
+    const vSteamColor = varying(litSteam, 'vSteamColor');
+    const vSteamOpacity = varying(aPuffParams.z.mul(steamNearFade), 'vSteamOpacity');
+
+    // --- MINIMAL FRAGMENT STAGE: single wispy cloud texture lookup * vertex-lit vSteamColor ---
     const cloudSample = texture(this.steamTexture, uv());
     mat.colorNode = cloudSample.rgb.mul(vSteamColor);
-    mat.opacityNode = min(cloudSample.a.mul(vSteamOpacity), float(0.88));
+    mat.opacityNode = min(cloudSample.a.mul(vSteamOpacity), float(0.84));
 
     const mesh = new THREE.InstancedMesh(geo, mat, TOTAL_STEAM_COUNT);
     mesh.name = 'SteamPlumesInstancedMesh';
@@ -964,6 +995,35 @@ export class WinterParticles {
     p.buoyancy = 0.25;
     p.curlPhase = Math.random() * Math.PI * 2;
     p.curlAmp = 0.18 + Math.random() * 0.14;
+  }
+
+  private spawnChimneyWoodsmoke(pos: THREE.Vector3, initialAge = 0): void {
+    const baseIdx = TRAIN_STEAM_COUNT + COCOA_STEAM_COUNT;
+    const idx = this.chimneySmokeCursor;
+    this.chimneySmokeCursor =
+      baseIdx + ((this.chimneySmokeCursor - baseIdx + 1) % CHIMNEY_STEAM_COUNT);
+    const p = this.steamPool[idx];
+
+    const maxAge = 6.2 + Math.random() * 2.8;
+    p.active = true;
+    p.age = Math.min(initialAge, maxAge * 0.85);
+    p.maxAge = maxAge;
+    p.x = pos.x + (Math.random() - 0.5) * 0.35 + p.age * 0.35;
+    p.y = pos.y + 0.15 + p.age * 0.62;
+    p.z = pos.z + (Math.random() - 0.5) * 0.35 + p.age * 0.2;
+    p.vx = (Math.random() - 0.5) * 0.22;
+    p.vy = 0.58 + Math.random() * 0.34;
+    p.vz = (Math.random() - 0.5) * 0.22;
+    p.startScale = 0.55 + Math.random() * 0.22;
+    p.endScale = 2.85 + Math.random() * 0.95;
+    p.rotation = Math.random() * Math.PI * 2;
+    p.rotSpeed = (Math.random() - 0.5) * 0.34;
+    p.baseOpacity = 0.14 + Math.random() * 0.06;
+    p.warmth = 0.16;
+    p.drag = 0.52;
+    p.buoyancy = 0.22;
+    p.curlPhase = Math.random() * Math.PI * 2;
+    p.curlAmp = 0.26 + Math.random() * 0.22;
   }
 
   private updateSteamPlumes(dt: number, input: WinterParticlesUpdateInput): void {
@@ -1133,8 +1193,21 @@ export class WinterParticles {
       }
     }
 
-    // Integrate active steam billboards and compact into [0 .. activeSteamCount - 1]
-    // so dead/inactive puffs submit 0 triangles and 0 GPU work.
+    // 4) Lazy Bavarian rooftop hearth chimney woodsmoke plumes drifting into the twilight sky
+    if (this.chimneySmokePositions.length > 0) {
+      this.rooftopChimneyTimer += dt;
+      const chimneyInterval =
+        0.58 / Math.max(1, this.chimneySmokePositions.length * 0.5);
+      while (this.rooftopChimneyTimer >= chimneyInterval) {
+        this.rooftopChimneyTimer -= chimneyInterval;
+        const idx = Math.floor(
+          Math.random() * this.chimneySmokePositions.length,
+        );
+        this.spawnChimneyWoodsmoke(this.chimneySmokePositions[idx]);
+      }
+    }
+
+    // Integrate active steam/smoke billboards with buoyancy, wind-shear curl & silky alpha dissipation
     let activeSteamCount = 0;
     for (let i = 0; i < TOTAL_STEAM_COUNT; i++) {
       const p = this.steamPool[i];
@@ -1148,24 +1221,28 @@ export class WinterParticles {
 
       const life = p.age / p.maxAge;
       const dragFactor = Math.exp(-p.drag * dt);
-      p.vx = p.vx * dragFactor + windX * 0.85 * dt;
-      p.vz = p.vz * dragFactor + windZ * 0.85 * dt;
-      p.vy = p.vy * Math.exp(-p.drag * 0.65 * dt) + p.buoyancy * dt;
+      // Higher-altitude puffs pick up stronger Alpine wind shear as they rise
+      const windShear = 0.72 + life * 1.15;
+      p.vx = p.vx * dragFactor + windX * windShear * dt;
+      p.vz = p.vz * dragFactor + windZ * windShear * dt;
+      p.vy = p.vy * Math.exp(-p.drag * 0.62 * dt) + p.buoyancy * (1.0 - life * 0.45) * dt;
 
-      const swirlX = Math.sin(elapsed * 1.45 + p.curlPhase + life * 4.2) * p.curlAmp;
-      const swirlZ = Math.cos(elapsed * 1.32 + p.curlPhase * 1.3 + life * 3.8) * p.curlAmp;
+      const swirlScale = p.curlAmp * (0.65 + life * 0.9);
+      const swirlX = Math.sin(elapsed * 1.35 + p.curlPhase + life * 4.4) * swirlScale;
+      const swirlZ = Math.cos(elapsed * 1.24 + p.curlPhase * 1.3 + life * 3.9) * swirlScale;
 
       p.x += (p.vx + swirlX) * dt;
       p.y += p.vy * dt;
       p.z += (p.vz + swirlZ) * dt;
       p.rotation += p.rotSpeed * dt;
 
-      // Smooth cubic-out expansion + quick fade-in / gentle fade-out
+      // Smooth cubic-out expansion + silky cubic fade-in / feathered alpha dissipation
       const oneMinusLife = 1 - life;
-      const expandT = 1 - Math.pow(oneMinusLife, 2.2);
+      const expandT = 1 - Math.pow(oneMinusLife, 2.15);
       const scale = p.startScale + (p.endScale - p.startScale) * expandT;
-      const fadeIn = Math.min(1, life / 0.12);
-      const fadeOut = Math.pow(oneMinusLife, 1.45);
+      const fadeInT = Math.min(1, life / 0.14);
+      const fadeIn = fadeInT * fadeInT * (3 - 2 * fadeInT);
+      const fadeOut = Math.pow(oneMinusLife, 1.65);
       const opacity = p.baseOpacity * fadeIn * fadeOut;
 
       const posOffset = activeSteamCount * 3;
@@ -1246,13 +1323,12 @@ export class WinterParticles {
       .mul(aEmberParams.x);
     mat.positionNode = aEmberPos.add(billboardOffset);
 
-    // Evaluate HDR blackbody incandescence gradient per-vertex (constant per ember instance):
-    // Fresh stoked sparks burst bright white-gold (3.8, 2.3, 0.95) -> molten tangerine (2.6, 0.92, 0.18)
-    // -> glowing cherry charcoal (1.1, 0.22, 0.04) for lush warm bloom streaks against cold night air
-    const cCherryCharcoal = vec3(1.1, 0.22, 0.04);
-    const cMoltenTangerine = vec3(2.6, 0.92, 0.18);
-    const cWhiteGold = vec3(3.8, 2.3, 0.95);
-    const cSparkCore = vec3(4.45, 3.15, 1.65);
+    // Evaluate AgX-calibrated HDR blackbody incandescence gradient per-vertex:
+    // Fresh stoked sparks burst luminous warm-gold -> molten orange -> glowing cherry charcoal ash
+    const cCherryCharcoal = vec3(0.95, 0.18, 0.03);
+    const cMoltenTangerine = vec3(2.35, 0.84, 0.16);
+    const cWhiteGold = vec3(3.4, 2.15, 0.92);
+    const cSparkCore = vec3(3.95, 2.95, 1.55);
 
     const stokeBoost = float(0.84).add(
       clamp(this.uniforms.emberGlow, 0.6, 2.4).mul(0.14),
@@ -1270,14 +1346,15 @@ export class WinterParticles {
     const vHeat = varying(aEmberParams.y, 'vEmberHeat');
     const vAlpha = varying(aEmberParams.z, 'vEmberAlpha');
 
-    // Fast squared radial falloff (zero sqrt/length, zero pow in fragment stage)
+    // Soft feathered tapered spark shape (zero harsh flat circles!)
     const c = uv().sub(0.5).mul(2.0);
     const r2 = dot(c, c);
     const disc = max(float(0.0), float(1.0).sub(r2));
     const disc2 = disc.mul(disc);
+    const disc3 = disc2.mul(disc);
     const core = disc2.mul(disc2);
-    const sparkShape = min(disc2.mul(0.65).add(core.mul(0.85)), float(1.0));
-    const sparkColor = mix(vEmberBaseColor, cSparkCore, core.mul(vHeat).mul(0.58));
+    const sparkShape = min(disc3.mul(0.55).add(core.mul(0.92)), float(1.0));
+    const sparkColor = mix(vEmberBaseColor, cSparkCore, core.mul(vHeat).mul(0.54));
 
     // HDR blackbody radiance directly drives warm golden-tangerine bloom streaks
     mat.colorNode = sparkColor.mul(sparkShape).mul(vAlpha);
@@ -1422,6 +1499,11 @@ export class WinterParticles {
     for (const pos of this.cocoaSteamPositions) {
       for (let i = 0; i < 10; i++) {
         this.spawnCocoaWisp(pos, Math.random() * 2.4);
+      }
+    }
+    for (const pos of this.chimneySmokePositions) {
+      for (let i = 0; i < 6; i++) {
+        this.spawnChimneyWoodsmoke(pos, Math.random() * 5.2);
       }
     }
     for (const pos of this.firePitPositions) {

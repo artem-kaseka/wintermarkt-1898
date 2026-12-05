@@ -11,6 +11,7 @@ import {
   length,
   max,
   mix,
+  normalMap,
   normalWorld,
   normalize,
   positionLocal,
@@ -900,7 +901,27 @@ interface BucketPart {
   b: number;
   useGeoColors: boolean;
   disposeAfterBuild: boolean;
+  boneIndex: number;
+  roughness: number;
+  metalness: number;
+  furWeight: number;
+  eyeMask: number;
 }
+
+type FaunaPbrPreset = readonly [number, number, number, number];
+
+// [roughness, metalness, furWeight, eyeMask] for unified multi-PBR WinterFauna shader
+const PBR_FUR: FaunaPbrPreset = [0.85, 0.0, 1.0, 0.0];
+const PBR_VELVET_ANTLER: FaunaPbrPreset = [0.89, 0.0, 0.62, 0.0];
+const PBR_VELVET_COLLAR: FaunaPbrPreset = [0.74, 0.0, 0.35, 0.0];
+const PBR_LEATHER: FaunaPbrPreset = [0.43, 0.03, 0.0, 0.0];
+const PBR_HOOF_HORN: FaunaPbrPreset = [0.36, 0.02, 0.0, 0.0];
+const PBR_ANTIQUE_BRASS: FaunaPbrPreset = [0.30, 0.86, 0.0, 0.0];
+const PBR_EYE_GLOSS: FaunaPbrPreset = [0.07, 0.0, 0.0, 1.0];
+const PBR_WOOD_PINE: FaunaPbrPreset = [0.86, 0.0, 0.22, 0.0];
+
+const _identityMat = new THREE.Matrix4();
+const _tintCol = new THREE.Color();
 
 class SculptBucket {
   private readonly parts: BucketPart[] = [];
@@ -938,17 +959,70 @@ class SculptBucket {
       b: _bCol.b,
       useGeoColors: geo.getAttribute('color') !== undefined && hexColor === 0xffffff,
       disposeAfterBuild,
+      boneIndex: 0,
+      roughness: PBR_FUR[0],
+      metalness: PBR_FUR[1],
+      furWeight: PBR_FUR[2],
+      eyeMask: PBR_FUR[3],
     });
     this.totalVerts += pos.count;
   }
 
-  public build(withVertexColors: boolean): THREE.BufferGeometry | null {
+  /**
+   * Absorbs all parts from a local-space sub-bucket into this merged/skinned bucket,
+   * pre-multiplying by `parentMatrix` (e.g. a rest-pose `Bone.matrixWorld`), tagging each
+   * vertex with `boneIndex` and per-part PBR surface properties `(roughness, metalness, furWeight, eyeMask)`.
+   */
+  public absorb(
+    src: SculptBucket,
+    parentMatrix: THREE.Matrix4,
+    boneIndex: number,
+    pbr: FaunaPbrPreset,
+    overrideHex?: number,
+  ): void {
+    const useOverride = overrideHex !== undefined;
+    if (useOverride) {
+      _tintCol.setHex(overrideHex);
+    }
+    for (let i = 0; i < src.parts.length; i++) {
+      const sp = src.parts[i];
+      const pos = sp.geo.getAttribute('position');
+      if (!pos || pos.count === 0) continue;
+      const combined = new THREE.Matrix4().multiplyMatrices(parentMatrix, sp.matrix);
+      this.parts.push({
+        geo: sp.geo,
+        matrix: combined,
+        r: useOverride ? _tintCol.r : sp.r,
+        g: useOverride ? _tintCol.g : sp.g,
+        b: useOverride ? _tintCol.b : sp.b,
+        useGeoColors: useOverride ? false : sp.useGeoColors,
+        disposeAfterBuild: sp.disposeAfterBuild,
+        boneIndex,
+        roughness: pbr[0],
+        metalness: pbr[1],
+        furWeight: pbr[2],
+        eyeMask: pbr[3],
+      });
+      this.totalVerts += pos.count;
+    }
+    src.parts.length = 0;
+    src.totalVerts = 0;
+  }
+
+  public build(
+    withVertexColors: boolean,
+    withPbr = false,
+    withSkinning = false,
+  ): THREE.BufferGeometry | null {
     if (this.totalVerts === 0) return null;
 
     const positions = new Float32Array(this.totalVerts * 3);
     const normals = new Float32Array(this.totalVerts * 3);
     const uvs = new Float32Array(this.totalVerts * 2);
     const colors = withVertexColors ? new Float32Array(this.totalVerts * 3) : null;
+    const pbrAttr = withPbr ? new Float32Array(this.totalVerts * 4) : null;
+    const skinIndices = withSkinning ? new Uint16Array(this.totalVerts * 4) : null;
+    const skinWeights = withSkinning ? new Float32Array(this.totalVerts * 4) : null;
 
     let cursor = 0;
     for (let pIdx = 0; pIdx < this.parts.length; pIdx++) {
@@ -965,6 +1039,7 @@ class SculptBucket {
       for (let i = 0; i < count; i++) {
         const out3 = (cursor + i) * 3;
         const out2 = (cursor + i) * 2;
+        const out4 = (cursor + i) * 4;
 
         _bVec
           .set(posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i))
@@ -1006,6 +1081,18 @@ class SculptBucket {
             colors[out3 + 2] = part.b;
           }
         }
+
+        if (pbrAttr) {
+          pbrAttr[out4] = part.roughness;
+          pbrAttr[out4 + 1] = part.metalness;
+          pbrAttr[out4 + 2] = part.furWeight;
+          pbrAttr[out4 + 3] = part.eyeMask;
+        }
+
+        if (skinIndices && skinWeights) {
+          skinIndices[out4] = part.boneIndex;
+          skinWeights[out4] = 1.0;
+        }
       }
 
       cursor += count;
@@ -1020,6 +1107,13 @@ class SculptBucket {
     merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     if (colors) {
       merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    }
+    if (pbrAttr) {
+      merged.setAttribute('aFaunaPbr', new THREE.BufferAttribute(pbrAttr, 4));
+    }
+    if (skinIndices && skinWeights) {
+      merged.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
+      merged.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
     }
     merged.computeBoundingBox();
     merged.computeBoundingSphere();
@@ -1253,23 +1347,23 @@ interface ReindeerActor {
   isRudolph: boolean;
   pawLeftOnly: boolean;
   root: THREE.Group;
-  bodyPivot: THREE.Group;
-  torsoMesh: THREE.Mesh;
-  neckPivot: THREE.Group;
-  collarPivot: THREE.Group;
-  headPivot: THREE.Group;
-  eyelidPivot: THREE.Group;
-  earL: THREE.Group;
-  earR: THREE.Group;
-  tailPivot: THREE.Group;
-  frontLegL: THREE.Group;
-  frontShinL: THREE.Group;
-  frontFetlockL: THREE.Group;
-  frontLegR: THREE.Group;
-  frontShinR: THREE.Group;
-  frontFetlockR: THREE.Group;
-  hindLegL: THREE.Group;
-  hindLegR: THREE.Group;
+  bodyPivot: THREE.Object3D;
+  torsoMesh: THREE.Object3D;
+  neckPivot: THREE.Object3D;
+  collarPivot: THREE.Object3D;
+  headPivot: THREE.Object3D;
+  eyelidPivot: THREE.Object3D;
+  earL: THREE.Object3D;
+  earR: THREE.Object3D;
+  tailPivot: THREE.Object3D;
+  frontLegL: THREE.Object3D;
+  frontShinL: THREE.Object3D;
+  frontFetlockL: THREE.Object3D;
+  frontLegR: THREE.Object3D;
+  frontShinR: THREE.Object3D;
+  frontFetlockR: THREE.Object3D;
+  hindLegL: THREE.Object3D;
+  hindLegR: THREE.Object3D;
   rudolphLight: THREE.PointLight | null;
   position: THREE.Vector3;
   interactPosition: THREE.Vector3;
@@ -1308,11 +1402,11 @@ interface ReindeerActor {
 interface RobinActor {
   name: string;
   root: THREE.Group;
-  bodyPivot: THREE.Group;
-  headPivot: THREE.Group;
-  wingL: THREE.Group;
-  wingR: THREE.Group;
-  tailPivot: THREE.Group;
+  bodyPivot: THREE.Object3D;
+  headPivot: THREE.Object3D;
+  wingL: THREE.Object3D;
+  wingR: THREE.Object3D;
+  tailPivot: THREE.Object3D;
   position: THREE.Vector3;
   baseYaw: number;
   phase: number;
@@ -1401,13 +1495,10 @@ export class WinterFaunaSystem {
   private readonly ownedGeometries: THREE.BufferGeometry[] = [];
   private readonly ownedMaterials: THREE.Material[] = [];
   private readonly ownedTextures: THREE.Texture[] = [];
+  private readonly ownedSkeletons: THREE.Skeleton[] = [];
 
-  // Owned NodeMaterials (never disposes shared shaders.materials)
-  private readonly furVertexMat: THREE.MeshStandardNodeMaterial;
-  private readonly smoothVertexMat: THREE.MeshStandardNodeMaterial;
-  private readonly harnessVelvetMat: THREE.MeshStandardNodeMaterial;
-  private readonly leatherMat: THREE.MeshStandardNodeMaterial;
-  private readonly eyeGlossMat: THREE.MeshStandardNodeMaterial;
+  // Owned TSL NodeMaterials (consolidated to 2 ultra-lean shaders: unified multi-PBR + subtle Rudolph nose!)
+  private readonly unifiedFaunaMat: THREE.MeshStandardNodeMaterial;
   private readonly rudolphNoseMat: THREE.MeshStandardNodeMaterial;
   private readonly uRudolphBoost = uniform(0.0);
 
@@ -1445,21 +1536,10 @@ export class WinterFaunaSystem {
     const coatTex = createCoatTextures();
     this.ownedTextures.push(...coatTex.all);
 
-    // 1. Create owned TSL NodeMaterials matching LivingMarketSystem storybook craft
-    this.furVertexMat = this.createFurVertexMaterial(coatTex.furNormal, coatTex.furGrain);
-    this.smoothVertexMat = this.createSmoothVertexMaterial();
-    this.harnessVelvetMat = this.createHarnessVelvetMaterial(coatTex.furNormal);
-    this.leatherMat = this.createLeatherMaterial();
-    this.eyeGlossMat = this.createEyeGlossMaterial();
+    // 1. Create consolidated photorealistic WebGPU TSL materials (2 materials total instead of 6!)
+    this.unifiedFaunaMat = this.createUnifiedFaunaMaterial(coatTex.furNormal, coatTex.furGrain);
     this.rudolphNoseMat = this.createRudolphNoseMaterial();
-    this.ownedMaterials.push(
-      this.furVertexMat,
-      this.smoothVertexMat,
-      this.harnessVelvetMat,
-      this.leatherMat,
-      this.eyeGlossMat,
-      this.rudolphNoseMat,
-    );
+    this.ownedMaterials.push(this.unifiedFaunaMat, this.rudolphNoseMat);
 
     // 2. Build Articulated Holiday Reindeer Pair ("Rudolph" & "Dasher") + Sleigh Harness Traces
     this.buildReindeerTeamAndHarness();
@@ -1543,6 +1623,11 @@ export class WinterFaunaSystem {
     if (this.disposed) return;
     this.disposed = true;
 
+    for (let i = 0; i < this.ownedSkeletons.length; i++) {
+      this.ownedSkeletons[i].dispose();
+    }
+    this.ownedSkeletons.length = 0;
+
     for (let i = 0; i < this.ownedGeometries.length; i++) {
       this.ownedGeometries[i].dispose();
     }
@@ -1574,139 +1659,120 @@ export class WinterFaunaSystem {
   // TSL Material Builders (three/webgpu + three/tsl ONLY)
   // -------------------------------------------------------------------------
 
-  private createFurVertexMaterial(
+  /**
+   * Unified photorealistic multi-PBR WebGPU TSL material shared by all reindeer,
+   * robins, leather harness traces, brass bells, antlers, hooves, and cedar perch.
+   * Per-vertex `aFaunaPbr = vec4(roughness, metalness, furWeight, eyeMask)` selects
+   * coat bristle relief, velvety antler sheen, satin leather, antique brass luster,
+   * or wet corneal catchlights in ONE single WGSL pipeline (shadow-pass safe!).
+   */
+  private createUnifiedFaunaMaterial(
     furNormal: THREE.DataTexture,
     furGrain: THREE.DataTexture,
   ): THREE.MeshStandardNodeMaterial {
     const mat = new THREE.MeshStandardNodeMaterial();
-    mat.name = 'WinterFaunaFurVertex';
-    mat.roughness = 0.82;
-    mat.metalness = 0.01;
+    mat.name = 'WinterFaunaUnifiedTSL';
+    mat.roughness = 1.0;
+    mat.metalness = 1.0;
     mat.side = THREE.FrontSide;
-    mat.normalMap = furNormal;
-    mat.normalScale = new THREE.Vector2(0.36, 0.36);
 
-    // Rich directional winter coat bristle micro-relief + subtle dappled shoulder/flank coat shading
-    const furTex = texture(furGrain, uv().mul(vec2(3.2, 3.2)));
-    const dappleTex = texture(furGrain, uv().mul(vec2(1.15, 1.15)));
-    const bristle = furTex.r.mul(0.22).add(0.89);
-    const dapple = dappleTex.g.mul(0.14).add(0.93);
-    const coatMod = bristle.mul(dapple);
+    const vPbr = varying(attribute('aFaunaPbr', 'vec4'), 'vFaunaPbr');
+    const baseRough = vPbr.x;
+    const baseMetal = vPbr.y;
+    const furWeight = vPbr.z;
+    const eyeMask = vPbr.w;
 
-    const snowDust = smoothstep(0.78, 0.98, normalWorld.y)
+    // Multi-scale Arctic winter coat bristle relief + dappled pelt mottling
+    const uvScaled = uv().mul(vec2(3.4, 3.4));
+    const furTex = texture(furGrain, uvScaled);
+    const dappleTex = texture(furGrain, uv().mul(vec2(1.2, 1.2)));
+
+    // Fur/velvet gets directional bristle micro-variation; leather/brass/eyes stay crisp
+    const bristle = furTex.r.mul(0.26).add(0.87);
+    const dapple = dappleTex.g.mul(0.18).add(0.91);
+    const coatMod = mix(float(1.0), bristle.mul(dapple), furWeight);
+
+    // Per-material normal strength: rich fur bristles, soft velvet antlers, crisp eyes/brass
+    const nonMetalNonEye = float(1.0).sub(max(baseMetal, eyeMask));
+    const normStrength = furWeight.mul(0.38).add(nonMetalNonEye.mul(0.05));
+    mat.normalNode = normalMap(
+      texture(furNormal, uvScaled),
+      vec2(normStrength, normStrength),
+    );
+
+    // Subtle upper-back & antler frost dusting (never on glossy eyes or metallic brass)
+    const frostAllow = float(1.0).sub(max(eyeMask, baseMetal.mul(0.75)));
+    const snowDust = smoothstep(0.76, 0.98, normalWorld.y)
       .mul(this.shaders.uniforms.snowCoverage)
-      .mul(0.16);
-    mat.colorNode = mix(vertexColor().rgb.mul(coatMod), vec3(0.93, 0.96, 1.0), snowDust);
+      .mul(0.15)
+      .mul(frostAllow);
+    const albedo = vertexColor().rgb.mul(coatMod);
+    mat.colorNode = mix(albedo, vec3(0.92, 0.95, 0.99), snowDust);
 
+    // Per-surface roughness modulation (bristle micro-roughness on fur, crisp wet gloss on eyes)
+    const furRoughJitter = furTex.r.sub(0.5).mul(0.12).mul(furWeight);
+    mat.roughnessNode = clamp(baseRough.add(furRoughJitter), 0.05, 0.96);
+    mat.metalnessNode = baseMetal;
+
+    // View-dependent velvet/guard-hair grazing sheen + natural warm lantern corneal catchlight
     const viewDir = normalize(cameraPosition.sub(positionWorld));
     const ndotv = max(dot(normalWorld, viewDir), 0.0);
     const oneMinus = float(1.0).sub(ndotv);
-    const rim = oneMinus.mul(oneMinus).mul(oneMinus);
-    const guardSheen = furTex.b.mul(oneMinus.mul(oneMinus)).mul(0.065);
-    const warmCoatScatter = vertexColor().rgb.mul(vec3(0.072, 0.046, 0.028)).mul(ndotv);
-    mat.emissiveNode = this.shaders.uniforms.ambientTint.rgb
-      .mul(rim)
-      .mul(0.10)
-      .add(vertexColor().rgb.mul(guardSheen))
-      .add(warmCoatScatter);
+    const rim2 = oneMinus.mul(oneMinus);
+    const rim3 = rim2.mul(oneMinus);
 
-    return mat;
-  }
-
-  private createSmoothVertexMaterial(): THREE.MeshStandardNodeMaterial {
-    const mat = new THREE.MeshStandardNodeMaterial();
-    mat.name = 'WinterFaunaSmoothVertex';
-    mat.roughness = 0.54;
-    mat.metalness = 0.02;
-    mat.side = THREE.FrontSide;
-
-    const frostTip = smoothstep(0.84, 0.99, normalWorld.y)
-      .mul(this.shaders.uniforms.snowCoverage)
-      .mul(0.08);
-    mat.colorNode = mix(vertexColor().rgb, vec3(0.94, 0.97, 1.0), frostTip);
-
-    const viewDir = normalize(cameraPosition.sub(positionWorld));
-    const ndotv = max(dot(normalWorld, viewDir), 0.0);
-    const oneMinus = float(1.0).sub(ndotv);
-    const rim = oneMinus.mul(oneMinus).mul(oneMinus);
-    mat.emissiveNode = this.shaders.uniforms.ambientTint.rgb.mul(rim).mul(0.08);
-
-    return mat;
-  }
-
-  private createHarnessVelvetMaterial(
-    furNormal: THREE.DataTexture,
-  ): THREE.MeshStandardNodeMaterial {
-    const mat = new THREE.MeshStandardNodeMaterial();
-    mat.name = 'WinterFaunaHarnessVelvet';
-    mat.color = new THREE.Color(0xa61524);
-    mat.roughness = 0.74;
-    mat.metalness = 0.03;
-    mat.side = THREE.FrontSide;
-    mat.normalMap = furNormal;
-    mat.normalScale = new THREE.Vector2(0.18, 0.18);
-
-    const viewDir = normalize(cameraPosition.sub(positionWorld));
-    const ndotv = max(dot(normalWorld, viewDir), 0.0);
-    const oneMinus = float(1.0).sub(ndotv);
-    const velvetSheen = vec3(0.65, 0.12, 0.15).mul(oneMinus.mul(oneMinus)).mul(0.22);
+    const guardSheen = furTex.b.mul(rim2).mul(0.075).mul(furWeight);
+    const warmCoatScatter = albedo
+      .mul(vec3(0.055, 0.036, 0.022))
+      .mul(ndotv)
+      .mul(furWeight);
     const ambientRim = this.shaders.uniforms.ambientTint.rgb
-      .mul(oneMinus.mul(oneMinus).mul(oneMinus))
-      .mul(0.09);
-    mat.emissiveNode = ambientRim.add(velvetSheen);
+      .mul(rim3)
+      .mul(mix(float(0.045), float(0.085), furWeight))
+      .mul(float(1.0).sub(eyeMask));
+
+    // Crisp, tiny realistic corneal lantern glint on eyes (zero anime glare!)
+    const glintDir = normalize(viewDir.add(vec3(0.24, 0.42, 0.18)));
+    const glint = smoothstep(0.965, 0.996, dot(normalWorld, glintDir)).mul(eyeMask);
+    const eyeCatchlight = vec3(0.88, 0.80, 0.68).mul(glint);
+
+    mat.emissiveNode = ambientRim
+      .add(albedo.mul(guardSheen))
+      .add(warmCoatScatter)
+      .add(eyeCatchlight);
 
     return mat;
   }
 
-  private createLeatherMaterial(): THREE.MeshStandardNodeMaterial {
-    const mat = new THREE.MeshStandardNodeMaterial();
-    mat.name = 'WinterFaunaBurgundyLeather';
-    mat.color = new THREE.Color(0x4e1920);
-    mat.roughness = 0.54;
-    mat.metalness = 0.05;
-    mat.side = THREE.FrontSide;
-
-    const viewDir = normalize(cameraPosition.sub(positionWorld));
-    const oneMinus = float(1.0).sub(max(dot(normalWorld, viewDir), 0.0));
-    const rim = oneMinus.mul(oneMinus).mul(oneMinus);
-    mat.emissiveNode = this.shaders.uniforms.ambientTint.rgb.mul(rim).mul(0.06);
-
-    return mat;
-  }
-
-  private createEyeGlossMaterial(): THREE.MeshStandardNodeMaterial {
-    const mat = new THREE.MeshStandardNodeMaterial();
-    mat.name = 'WinterFaunaEyeGloss';
-    mat.color = new THREE.Color(0x130e10);
-    mat.roughness = 0.04;
-    mat.metalness = 0.08;
-    mat.side = THREE.FrontSide;
-
-    const viewDir = normalize(cameraPosition.sub(positionWorld));
-    const glintDir = normalize(viewDir.add(vec3(0.26, 0.44, 0.16)));
-    const glint = smoothstep(0.90, 0.985, dot(normalWorld, glintDir));
-    mat.emissiveNode = vec3(1.25, 1.15, 0.98).mul(glint);
-
-    return mat;
-  }
-
+  /**
+   * Subtle, photorealistic warm lantern-lit rosy sheen for Rudolph's nose
+   * (zero neon cartoon blowout — reads like warm inner candlelight in winter frost).
+   */
   private createRudolphNoseMaterial(): THREE.MeshStandardNodeMaterial {
     const mat = new THREE.MeshStandardNodeMaterial();
-    mat.name = 'WinterFaunaRudolphRubyNose';
-    mat.color = new THREE.Color(0xc91622);
+    mat.name = 'WinterFaunaRudolphRosyNose';
+    mat.color = new THREE.Color(0x8c1b20);
     mat.roughness = 0.22;
-    mat.metalness = 0.04;
+    mat.metalness = 0.0;
     mat.side = THREE.FrontSide;
 
-    // Warm pulsing ruby-gold glow calibrated to shimmer richly without harsh bloom blowout
-    const slowPulse = sin(this.shaders.uniforms.time.mul(2.35)).mul(0.14).add(0.86);
-    const shimmer = sin(this.shaders.uniforms.time.mul(5.8)).mul(0.04).add(0.96);
+    const slowPulse = sin(this.shaders.uniforms.time.mul(2.1)).mul(0.09).add(0.91);
     const viewDir = normalize(cameraPosition.sub(positionWorld));
     const ndotv = max(dot(normalWorld, viewDir), 0.0);
-    const coreRuby = vec3(1.24, 0.15, 0.08).mul(ndotv.mul(0.55).add(0.45));
-    const goldHalo = vec3(0.46, 0.20, 0.04).mul(float(1.0).sub(ndotv));
-    const petBoost = float(1.0).add(this.uRudolphBoost.mul(0.52));
-    mat.emissiveNode = coreRuby.add(goldHalo).mul(slowPulse).mul(shimmer).mul(petBoost);
+    const oneMinus = float(1.0).sub(ndotv);
+
+    // Restrained warm rosy winter lantern sheen (gently brightens when petted)
+    const innerRosy = vec3(0.36, 0.065, 0.032).mul(ndotv.mul(0.55).add(0.45));
+    const warmRim = vec3(0.14, 0.045, 0.015).mul(oneMinus.mul(oneMinus));
+    const glintDir = normalize(viewDir.add(vec3(0.20, 0.46, 0.18)));
+    const dampGlint = smoothstep(0.955, 0.994, dot(normalWorld, glintDir)).mul(0.28);
+    const petBoost = float(1.0).add(this.uRudolphBoost.mul(0.42));
+
+    mat.emissiveNode = innerRosy
+      .add(warmRim)
+      .mul(slowPulse)
+      .mul(petBoost)
+      .add(vec3(1.0, 0.88, 0.76).mul(dampGlint));
 
     return mat;
   }
@@ -1718,8 +1784,9 @@ export class WinterFaunaSystem {
     withVertexColors: boolean,
     castShadow: boolean,
     receiveShadow: boolean,
+    withPbr = false,
   ): THREE.Mesh | null {
-    const geo = bucket.build(withVertexColors);
+    const geo = bucket.build(withVertexColors, withPbr, false);
     if (!geo) return null;
     this.ownedGeometries.push(geo);
     const mesh = new THREE.Mesh(geo, material);
@@ -1742,29 +1809,29 @@ export class WinterFaunaSystem {
     const sleighY = this.world.groundSampler(SLEIGH_X, SLEIGH_Z).height;
 
     const rudolphPalette: ReindeerCoatPalette = {
-      coatPrimary: 0x723d23, // warmer mahogany chestnut
-      coatDark: 0x522815,
-      coatWarm: 0x8e5333,
-      ruffCream: 0xf0e7d6,
-      muzzlePale: 0xe6d6be,
-      hoofDark: 0x221b17,
-      antlerBase: 0x7a593a,
-      antlerTip: 0xe8dac0,
-      saddleColor: 0xa41626,
-      saddleTrim: 0xdcb156,
+      coatPrimary: 0x623924, // mottled Arctic chestnut-umber winter coat
+      coatDark: 0x412416,
+      coatWarm: 0x7e4f34,
+      ruffCream: 0xeee6d6,
+      muzzlePale: 0xe2d3bc,
+      hoofDark: 0x1c1714,
+      antlerBase: 0x6f5a46, // warm taupe fuzzy velvet antler base
+      antlerTip: 0xdfd1b8, // pale rubbed winter antler tips
+      saddleColor: 0x7d1620, // deep Victorian oxblood wool saddle cloth
+      saddleTrim: 0xc8a35a, // antique gold bullion trim
     };
 
     const dasherPalette: ReindeerCoatPalette = {
-      coatPrimary: 0x855533, // richer alpine fawn
-      coatDark: 0x613a1f,
-      coatWarm: 0xa3714a,
-      ruffCream: 0xf3ecde,
-      muzzlePale: 0xe9dcc6,
-      hoofDark: 0x241d18,
-      antlerBase: 0x6f5035,
-      antlerTip: 0xe3d3b6,
-      saddleColor: 0x1e4d36,
-      saddleTrim: 0xdcb156,
+      coatPrimary: 0x744d33, // weathered alpine fawn-brown winter pelt
+      coatDark: 0x4f321e,
+      coatWarm: 0x926849,
+      ruffCream: 0xf0e9db,
+      muzzlePale: 0xe6d9c3,
+      hoofDark: 0x1e1814,
+      antlerBase: 0x65503e,
+      antlerTip: 0xdacbb0,
+      saddleColor: 0x1d4330, // deep Bavarian pine green wool saddle cloth
+      saddleTrim: 0xc8a35a,
     };
 
     const specs: Array<{
@@ -1882,31 +1949,24 @@ export class WinterFaunaSystem {
       0,
     );
 
+    // Merge stitched leather traces + antique brass hitch rings into ONE unified static mesh!
+    const traceMergedB = new SculptBucket();
+    traceMergedB.absorb(traceLeatherB, _identityMat, 0, PBR_LEATHER, 0x46191e);
+    traceMergedB.absorb(traceBrassB, _identityMat, 0, PBR_ANTIQUE_BRASS, 0xc8a35a);
+
     const traceMesh = this.createTrackedMesh(
-      traceLeatherB,
-      this.leatherMat,
+      traceMergedB,
+      this.unifiedFaunaMat,
       'Reindeer_HarnessTraces',
-      false,
+      true,
       false,
       true,
-    );
-    const traceRingMesh = this.createTrackedMesh(
-      traceBrassB,
-      this.shaders.materials.brushedBrass,
-      'Reindeer_HarnessBrassRings',
-      false,
-      false,
       true,
     );
     if (traceMesh) {
       traceMesh.updateMatrix();
       traceMesh.matrixAutoUpdate = false;
       this.group.add(traceMesh);
-    }
-    if (traceRingMesh) {
-      traceRingMesh.updateMatrix();
-      traceRingMesh.matrixAutoUpdate = false;
-      this.group.add(traceRingMesh);
     }
   }
 
@@ -2036,16 +2096,123 @@ export class WinterFaunaSystem {
   ): ReindeerActor {
     const root = new THREE.Group();
     root.name = `Reindeer_${name}`;
-    root.position.set(x, y, z);
-    root.rotation.y = baseYaw;
     this.group.add(root);
 
-    // --- 1. Continuous Sculpted Torso (Barrel Chest, Withers, Sloped Haunches, Draped Saddle) ---
-    const bodyPivot = new THREE.Group();
+    // Build 18-bone articulation skeleton at origin rest pose (ALL sub-parts merge into 1 SkinnedMesh!)
+    const rootBone = new THREE.Bone();
+    rootBone.name = `Reindeer_${name}_RootBone`;
+
+    const bodyPivot = new THREE.Bone();
     bodyPivot.name = `Reindeer_${name}_BodyPivot`;
     bodyPivot.position.set(0, 0.96, 0);
-    root.add(bodyPivot);
+    rootBone.add(bodyPivot);
 
+    // Leaf ribcage bone so breathing scale expands barrel without distorting neck/head/tail
+    const torsoBone = new THREE.Bone();
+    torsoBone.name = `Reindeer_${name}_TorsoBone`;
+    bodyPivot.add(torsoBone);
+
+    const tailPivot = new THREE.Bone();
+    tailPivot.name = `Reindeer_${name}_TailPivot`;
+    tailPivot.position.set(0, 0.10, -0.505);
+    bodyPivot.add(tailPivot);
+
+    const neckPivot = new THREE.Bone();
+    neckPivot.name = `Reindeer_${name}_NeckPivot`;
+    neckPivot.position.set(0, 0.09, 0.31);
+    bodyPivot.add(neckPivot);
+
+    const collarPivot = new THREE.Bone();
+    collarPivot.name = `Reindeer_${name}_CollarPivot`;
+    collarPivot.position.set(0, 0.075, 0.050);
+    neckPivot.add(collarPivot);
+
+    const headPivot = new THREE.Bone();
+    headPivot.name = `Reindeer_${name}_HeadPivot`;
+    headPivot.position.set(0, 0.415, 0.200);
+    neckPivot.add(headPivot);
+
+    const eyelidPivot = new THREE.Bone();
+    eyelidPivot.name = `Reindeer_${name}_Eyelids`;
+    eyelidPivot.position.set(0, 0.046, 0.098);
+    headPivot.add(eyelidPivot);
+
+    const earL = new THREE.Bone();
+    earL.name = `Reindeer_${name}_EarL`;
+    earL.position.set(0.072, 0.094, -0.012);
+    headPivot.add(earL);
+
+    const earR = new THREE.Bone();
+    earR.name = `Reindeer_${name}_EarR`;
+    earR.position.set(-0.072, 0.094, -0.012);
+    headPivot.add(earR);
+
+    const frontLegL = new THREE.Bone();
+    frontLegL.name = `Reindeer_${name}_FrontLegL`;
+    frontLegL.position.set(0.114, 0.82, 0.285);
+    rootBone.add(frontLegL);
+
+    const frontShinL = new THREE.Bone();
+    frontShinL.name = `Reindeer_${name}_FrontShinL`;
+    frontShinL.position.set(0, -0.37, 0.004);
+    frontLegL.add(frontShinL);
+
+    const frontFetlockL = new THREE.Bone();
+    frontFetlockL.name = `Reindeer_${name}_FrontFetlockL`;
+    frontFetlockL.position.set(0, -0.33, 0.002);
+    frontShinL.add(frontFetlockL);
+
+    const frontLegR = new THREE.Bone();
+    frontLegR.name = `Reindeer_${name}_FrontLegR`;
+    frontLegR.position.set(-0.114, 0.82, 0.285);
+    rootBone.add(frontLegR);
+
+    const frontShinR = new THREE.Bone();
+    frontShinR.name = `Reindeer_${name}_FrontShinR`;
+    frontShinR.position.set(0, -0.37, 0.004);
+    frontLegR.add(frontShinR);
+
+    const frontFetlockR = new THREE.Bone();
+    frontFetlockR.name = `Reindeer_${name}_FrontFetlockR`;
+    frontFetlockR.position.set(0, -0.33, 0.002);
+    frontShinR.add(frontFetlockR);
+
+    const hindLegL = new THREE.Bone();
+    hindLegL.name = `Reindeer_${name}_HindLegL`;
+    hindLegL.position.set(0.118, 0.84, -0.315);
+    rootBone.add(hindLegL);
+
+    const hindLegR = new THREE.Bone();
+    hindLegR.name = `Reindeer_${name}_HindLegR`;
+    hindLegR.position.set(-0.118, 0.84, -0.315);
+    rootBone.add(hindLegR);
+
+    const bones: THREE.Bone[] = [
+      rootBone,      // 0
+      bodyPivot,     // 1
+      torsoBone,     // 2
+      tailPivot,     // 3
+      neckPivot,     // 4
+      collarPivot,   // 5
+      headPivot,     // 6
+      eyelidPivot,   // 7
+      earL,          // 8
+      earR,          // 9
+      frontLegL,     // 10
+      frontShinL,    // 11
+      frontFetlockL, // 12
+      frontLegR,     // 13
+      frontShinR,    // 14
+      frontFetlockR, // 15
+      hindLegL,      // 16
+      hindLegR,      // 17
+    ];
+
+    // Compute exact origin rest-pose matrices for baking all sub-buckets into 1 skinned buffer
+    rootBone.updateMatrixWorld(true);
+    const skinnedBucket = new SculptBucket();
+
+    // --- 1. Continuous Sculpted Torso (Barrel Chest, Withers, Sloped Haunches, Draped Saddle) ---
     const torsoFurB = new SculptBucket();
     const torsoBrassB = new SculptBucket();
     const torsoLeatherB = new SculptBucket();
@@ -2242,47 +2409,23 @@ export class WinterFaunaSystem {
     const saddleGeo = buildDrapedSaddleBlanket(pal.saddleColor, pal.saddleTrim);
     torsoFurB.add(saddleGeo, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
 
-    // Burgundy leather belly girth & breeching harness straps wrapping cleanly around barrel
+    // Burgundy stitched leather belly girth & breeching harness straps wrapping cleanly around barrel
     torsoLeatherB.add(this.prims.torusThin, 0, 0.004, -0.04, 0.194, 0.206, 0.14, 0, 0, 0);
     torsoLeatherB.add(this.prims.torusThin, 0, 0.025, -0.34, 0.178, 0.192, 0.12, 0.18, 0, 0);
-    // Brass saddle-pad rosette buckles on both flanks
+    // Antique brass saddle-pad rosette buckles + subtle harness rivets on both flanks
     torsoBrassB.add(this.prims.torusThick, 0.196, 0.004, -0.04, 0.021, 0.021, 0.012, 0, Math.PI * 0.5, 0);
     torsoBrassB.add(this.prims.torusThick, -0.196, 0.004, -0.04, 0.021, 0.021, 0.012, 0, Math.PI * 0.5, 0);
+    for (const side of [-1, 1]) {
+      torsoBrassB.add(this.prims.sphere8, side * 0.188, 0.056, -0.04, 0.0065, 0.0065, 0.0065);
+      torsoBrassB.add(this.prims.sphere8, side * 0.192, -0.048, -0.04, 0.0065, 0.0065, 0.0065);
+      torsoBrassB.add(this.prims.sphere8, side * 0.174, 0.048, -0.34, 0.0065, 0.0065, 0.0065);
+    }
 
-    const torsoMesh = this.createTrackedMesh(
-      torsoFurB,
-      this.furVertexMat,
-      `Reindeer_${name}_Torso`,
-      true,
-      true, // main reindeer body casts soft shadow!
-      true,
-    )!;
-    bodyPivot.add(torsoMesh);
-
-    const torsoLeatherMesh = this.createTrackedMesh(
-      torsoLeatherB,
-      this.leatherMat,
-      `Reindeer_${name}_Girth`,
-      false,
-      false,
-      true,
-    );
-    const torsoBrassMesh = this.createTrackedMesh(
-      torsoBrassB,
-      this.shaders.materials.brushedBrass,
-      `Reindeer_${name}_SaddleStuds`,
-      false,
-      false,
-      true,
-    );
-    if (torsoLeatherMesh) bodyPivot.add(torsoLeatherMesh);
-    if (torsoBrassMesh) bodyPivot.add(torsoBrassMesh);
+    skinnedBucket.absorb(torsoFurB, torsoBone.matrixWorld, 2, PBR_FUR);
+    skinnedBucket.absorb(torsoLeatherB, torsoBone.matrixWorld, 2, PBR_LEATHER, 0x46191e);
+    skinnedBucket.absorb(torsoBrassB, torsoBone.matrixWorld, 2, PBR_ANTIQUE_BRASS, 0xc8a35a);
 
     // --- 2. Articulated Sculpted Fluffy White-Tipped Caribou Tail ---
-    const tailPivot = new THREE.Group();
-    tailPivot.name = `Reindeer_${name}_TailPivot`;
-    tailPivot.position.set(0, 0.10, -0.505);
-    bodyPivot.add(tailPivot);
     {
       const tailB = new SculptBucket();
       const tailLoft = buildAnatomicalLoft(
@@ -2300,38 +2443,16 @@ export class WinterFaunaSystem {
         1.4,
       );
       tailB.add(tailLoft, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
-      const tailMesh = this.createTrackedMesh(
-        tailB,
-        this.furVertexMat,
-        `Reindeer_${name}_Tail`,
-        true,
-        false,
-        true,
-      );
-      if (tailMesh) tailPivot.add(tailMesh);
+      skinnedBucket.absorb(tailB, tailPivot.matrixWorld, 3, PBR_FUR);
     }
 
     // --- 3. Four Anatomical Articulated Legs (3-Joint Front Legs + Contoured Hind Legs) ---
-    const frontLeft = this.buildFrontLeg(name, 'L', 0.114, 0.82, 0.285, pal);
-    const frontRight = this.buildFrontLeg(name, 'R', -0.114, 0.82, 0.285, pal);
-    root.add(frontLeft.upper);
-    root.add(frontRight.upper);
-
-    const hindLegL = this.buildHindLeg(name, 'L', 0.118, 0.84, -0.315, pal);
-    const hindLegR = this.buildHindLeg(name, 'R', -0.118, 0.84, -0.315, pal);
-    root.add(hindLegL);
-    root.add(hindLegR);
+    this.buildFrontLegSkinned(skinnedBucket, frontLegL, 10, frontShinL, 11, frontFetlockL, 12, pal);
+    this.buildFrontLegSkinned(skinnedBucket, frontLegR, 13, frontShinR, 14, frontFetlockR, 15, pal);
+    this.buildHindLegSkinned(skinnedBucket, hindLegL, 16, pal);
+    this.buildHindLegSkinned(skinnedBucket, hindLegR, 17, pal);
 
     // --- 4. Seamless Gracefully Arched Neck + Articulated Velvet Collar & Turned Brass Bells ---
-    const neckPivot = new THREE.Group();
-    neckPivot.name = `Reindeer_${name}_NeckPivot`;
-    neckPivot.position.set(0, 0.09, 0.31);
-    bodyPivot.add(neckPivot);
-
-    const collarPivot = new THREE.Group();
-    collarPivot.name = `Reindeer_${name}_CollarPivot`;
-    collarPivot.position.set(0, 0.075, 0.050);
-    neckPivot.add(collarPivot);
     {
       const neckFurB = new SculptBucket();
       const collarVelvetB = new SculptBucket();
@@ -2515,51 +2636,15 @@ export class WinterFaunaSystem {
       }
       bellGeo.dispose();
 
-      const neckMesh = this.createTrackedMesh(
-        neckFurB,
-        this.furVertexMat,
-        `Reindeer_${name}_Neck`,
-        true,
-        false,
-        true,
-      );
-      const collarMesh = this.createTrackedMesh(
-        collarVelvetB,
-        this.harnessVelvetMat,
-        `Reindeer_${name}_Collar`,
-        false,
-        false,
-        true,
-      );
-      const collarStrapMesh = this.createTrackedMesh(
-        collarLeatherB,
-        this.leatherMat,
-        `Reindeer_${name}_CollarStrap`,
-        false,
-        false,
-        true,
-      );
-      const bellsMesh = this.createTrackedMesh(
-        collarBrassB,
-        this.shaders.materials.brushedBrass,
-        `Reindeer_${name}_JingleBells`,
-        false,
-        false,
-        true,
-      );
-      if (neckMesh) neckPivot.add(neckMesh);
-      if (collarMesh) collarPivot.add(collarMesh);
-      if (collarStrapMesh) collarPivot.add(collarStrapMesh);
-      if (bellsMesh) collarPivot.add(bellsMesh);
+      skinnedBucket.absorb(neckFurB, neckPivot.matrixWorld, 4, PBR_FUR);
+      skinnedBucket.absorb(collarVelvetB, collarPivot.matrixWorld, 5, PBR_VELVET_COLLAR, 0x8c1420);
+      skinnedBucket.absorb(collarLeatherB, collarPivot.matrixWorld, 5, PBR_LEATHER, 0x46191e);
+      skinnedBucket.absorb(collarBrassB, collarPivot.matrixWorld, 5, PBR_ANTIQUE_BRASS, 0xc8a35a);
     }
 
     // --- 5. Refined Sculpted Head (Continuous Loft, Brow Ridges, Nostrils, Concave Ears, Antlers) ---
-    const headPivot = new THREE.Group();
-    headPivot.name = `Reindeer_${name}_HeadPivot`;
-    headPivot.position.set(0, 0.415, 0.200);
-    neckPivot.add(headPivot);
-
     const headFurB = new SculptBucket();
+    const headAntlerB = new SculptBucket();
     const headSmoothB = new SculptBucket();
     const headEyeB = new SculptBucket();
     const headLeatherB = new SculptBucket();
@@ -2703,37 +2788,68 @@ export class WinterFaunaSystem {
     );
     headSmoothB.add(smileCurve, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
 
-    // Elegant burgundy leather holiday halter headstall + tiny cheek brass rings
+    // Elegant stitched burgundy leather holiday halter headstall + cheek brass rings & brow studs
     headLeatherB.add(this.prims.torusThin, 0, -0.006, 0.194, 0.056, 0.052, 0.08, 0.18, 0, 0);
     headLeatherB.add(this.prims.torusThin, 0, 0.056, 0.042, 0.095, 0.094, 0.08, 1.15, 0, 0);
     headBrassB.add(this.prims.torusThin, 0.057, -0.005, 0.185, 0.014, 0.014, 0.014, 0, Math.PI * 0.5, 0);
     headBrassB.add(this.prims.torusThin, -0.057, -0.005, 0.185, 0.014, 0.014, 0.014, 0, Math.PI * 0.5, 0);
+    headBrassB.add(this.prims.sphere8, 0, 0.036, 0.198, 0.006, 0.006, 0.005);
 
-    // Sculpted Branching Ivory-Wood Antlers (main beam + 3 tines per side!)
-    this.addBranchingAntlers(headSmoothB, pal, isRudolph ? 1.0 : 0.94);
+    // Sculpted Branching Fuzzy Velvet Antlers (main beam + 3 tines per side!)
+    this.addBranchingAntlers(headAntlerB, pal, isRudolph ? 1.0 : 0.94);
 
-    // Dasher's velvety dark deer nose (Rudolph gets his iconic glowing ruby nose mesh below!)
+    // Dasher's velvety dark deer nose (Rudolph gets his warm lantern-lit rosy nose mesh below!)
     if (!isRudolph) {
-      headSmoothB.add(this.prims.sphere12, 0, -0.010, 0.285, 0.028, 0.023, 0.023, 0, 0, 0, 0x2a1c17);
+      headSmoothB.add(this.prims.sphere12, 0, -0.010, 0.285, 0.028, 0.023, 0.023, 0, 0, 0, 0x261a15);
     }
 
-    const headParts: Array<THREE.Mesh | null> = [
-      this.createTrackedMesh(headFurB, this.furVertexMat, `Reindeer_${name}_HeadFur`, true, false, true),
-      this.createTrackedMesh(headSmoothB, this.smoothVertexMat, `Reindeer_${name}_Antlers`, true, false, true),
-      this.createTrackedMesh(headEyeB, this.eyeGlossMat, `Reindeer_${name}_Eyes`, false, false, false),
-      this.createTrackedMesh(headLeatherB, this.leatherMat, `Reindeer_${name}_Halter`, false, false, true),
-      this.createTrackedMesh(headBrassB, this.shaders.materials.brushedBrass, `Reindeer_${name}_HalterRings`, false, false, true),
-    ];
-    for (let i = 0; i < headParts.length; i++) {
-      const m = headParts[i];
-      if (m) headPivot.add(m);
+    skinnedBucket.absorb(headFurB, headPivot.matrixWorld, 6, PBR_FUR);
+    skinnedBucket.absorb(headAntlerB, headPivot.matrixWorld, 6, PBR_VELVET_ANTLER);
+    skinnedBucket.absorb(headSmoothB, headPivot.matrixWorld, 6, PBR_HOOF_HORN);
+    skinnedBucket.absorb(headEyeB, headPivot.matrixWorld, 6, PBR_EYE_GLOSS, 0x110c0e);
+    skinnedBucket.absorb(headLeatherB, headPivot.matrixWorld, 6, PBR_LEATHER, 0x46191e);
+    skinnedBucket.absorb(headBrassB, headPivot.matrixWorld, 6, PBR_ANTIQUE_BRASS, 0xc8a35a);
+
+    // Blinking eyelids baked on eyelidBone (scaled to 0.001 when open, smooth blink curve when blinking!)
+    {
+      const lidB = new SculptBucket();
+      lidB.add(this.prims.sphere8, 0.069, 0, 0, 0.0225, 0.022, 0.0205, 0, 0, 0, pal.coatWarm);
+      lidB.add(this.prims.sphere8, -0.069, 0, 0, 0.0225, 0.022, 0.0205, 0, 0, 0, pal.coatWarm);
+      skinnedBucket.absorb(lidB, eyelidPivot.matrixWorld, 7, PBR_FUR);
     }
 
-    // Rudolph's Iconic Glowing Ruby Nose + subtle warm rosy snout light
+    // Articulated Twitching Left & Right Concave Ears baked onto earL (8) & earR (9)
+    this.buildReindeerEarSkinned(skinnedBucket, earL, 8, pal);
+    this.buildReindeerEarSkinned(skinnedBucket, earR, 9, pal);
+
+    // Build ONE unified SkinnedMesh for the entire reindeer (1 draw call + 1 shadow caster!)
+    const skinnedGeo = skinnedBucket.build(true, true, true)!;
+    this.ownedGeometries.push(skinnedGeo);
+    const skinnedMesh = new THREE.SkinnedMesh(skinnedGeo, this.unifiedFaunaMat);
+    skinnedMesh.name = `Reindeer_${name}_SkinnedMesh`;
+    skinnedMesh.castShadow = true; // preserves exact 2 reindeer shadow casters!
+    skinnedMesh.receiveShadow = true;
+    skinnedMesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.95, 0), 1.9);
+    skinnedMesh.frustumCulled = true;
+
+    skinnedMesh.add(rootBone);
+    root.add(skinnedMesh);
+    root.updateMatrixWorld(true);
+
+    const skeleton = new THREE.Skeleton(bones);
+    skinnedMesh.bind(skeleton);
+    this.ownedSkeletons.push(skeleton);
+
+    // Apply initial resting poses AFTER skeleton bind
+    eyelidPivot.scale.set(0.001, 0.001, 0.001);
+    earL.rotation.set(-0.18, 0.25, -0.68);
+    earR.rotation.set(-0.18, -0.25, 0.68);
+
+    // Rudolph's subtle warm lantern-lit rosy winter nose + gentle local muzzle warmth (no neon blowout!)
     let rudolphLight: THREE.PointLight | null = null;
     if (isRudolph) {
       const noseB = new SculptBucket();
-      noseB.add(this.prims.sphere12, 0, -0.008, 0.289, 0.036, 0.033, 0.034);
+      noseB.add(this.prims.sphere12, 0, -0.008, 0.289, 0.034, 0.031, 0.032);
       const noseMesh = this.createTrackedMesh(
         noseB,
         this.rudolphNoseMat,
@@ -2744,39 +2860,16 @@ export class WinterFaunaSystem {
       );
       if (noseMesh) headPivot.add(noseMesh);
 
-      rudolphLight = new THREE.PointLight(0xff3e2a, 0.42, 2.2, 2.1);
+      rudolphLight = new THREE.PointLight(0xff5a3a, 0.16, 1.55, 2.2);
       rudolphLight.name = 'Reindeer_Rudolph_NoseLight';
       rudolphLight.position.set(0, -0.006, 0.34);
       rudolphLight.castShadow = false;
       headPivot.add(rudolphLight);
     }
 
-    // Blinking eyelids (hidden ~96% of frames -> near-zero draw overhead!)
-    const eyelidPivot = new THREE.Group();
-    eyelidPivot.name = `Reindeer_${name}_Eyelids`;
-    eyelidPivot.position.set(0, 0.046, 0.098);
-    eyelidPivot.visible = false;
-    headPivot.add(eyelidPivot);
-    {
-      const lidB = new SculptBucket();
-      lidB.add(this.prims.sphere8, 0.069, 0, 0, 0.0225, 0.022, 0.0205, 0, 0, 0, pal.coatWarm);
-      lidB.add(this.prims.sphere8, -0.069, 0, 0, 0.0225, 0.022, 0.0205, 0, 0, 0, pal.coatWarm);
-      const lidMesh = this.createTrackedMesh(
-        lidB,
-        this.furVertexMat,
-        `Reindeer_${name}_EyelidMesh`,
-        true,
-        false,
-        false,
-      );
-      if (lidMesh) eyelidPivot.add(lidMesh);
-    }
-
-    // Articulated Twitching Left & Right Concave Ears
-    const earL = this.buildReindeerEar(name, 'L', 1, pal);
-    const earR = this.buildReindeerEar(name, 'R', -1, pal);
-    headPivot.add(earL);
-    headPivot.add(earR);
+    // Place reindeer into world after origin-space bind
+    root.position.set(x, y, z);
+    root.rotation.y = baseYaw;
 
     return {
       id,
@@ -2785,7 +2878,7 @@ export class WinterFaunaSystem {
       pawLeftOnly,
       root,
       bodyPivot,
-      torsoMesh,
+      torsoMesh: torsoBone,
       neckPivot,
       collarPivot,
       headPivot,
@@ -2793,12 +2886,12 @@ export class WinterFaunaSystem {
       earL,
       earR,
       tailPivot,
-      frontLegL: frontLeft.upper,
-      frontShinL: frontLeft.lower,
-      frontFetlockL: frontLeft.fetlock,
-      frontLegR: frontRight.upper,
-      frontShinR: frontRight.lower,
-      frontFetlockR: frontRight.fetlock,
+      frontLegL,
+      frontShinL,
+      frontFetlockL,
+      frontLegR,
+      frontShinR,
+      frontFetlockR,
       hindLegL,
       hindLegR,
       rudolphLight,
@@ -2836,17 +2929,12 @@ export class WinterFaunaSystem {
     };
   }
 
-  private buildReindeerEar(
-    name: string,
-    sideLabel: 'L' | 'R',
-    sideSign: 1 | -1,
+  private buildReindeerEarSkinned(
+    skinnedBucket: SculptBucket,
+    earBone: THREE.Bone,
+    boneIndex: number,
     pal: ReindeerCoatPalette,
-  ): THREE.Group {
-    const ear = new THREE.Group();
-    ear.name = `Reindeer_${name}_Ear${sideLabel}`;
-    ear.position.set(sideSign * 0.072, 0.094, -0.012);
-    ear.rotation.set(-0.18, sideSign * 0.25, -sideSign * 0.68);
-
+  ): void {
     const earB = new SculptBucket();
     // True 3D cupped leaf ear with soft warm pinkish-cream inner-ear concavity & outer chestnut shell
     const earShell = buildCuppedEarGeometry(pal);
@@ -2865,17 +2953,7 @@ export class WinterFaunaSystem {
       true,
     );
     earB.add(tuftGeo, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
-
-    const mesh = this.createTrackedMesh(
-      earB,
-      this.furVertexMat,
-      `Reindeer_${name}_EarMesh${sideLabel}`,
-      true,
-      false,
-      true,
-    );
-    if (mesh) ear.add(mesh);
-    return ear;
+    skinnedBucket.absorb(earB, earBone.matrixWorld, boneIndex, PBR_FUR);
   }
 
   private addBranchingAntlers(
@@ -2974,18 +3052,16 @@ export class WinterFaunaSystem {
     }
   }
 
-  private buildFrontLeg(
-    name: string,
-    sideLabel: 'L' | 'R',
-    x: number,
-    y: number,
-    z: number,
+  private buildFrontLegSkinned(
+    skinnedBucket: SculptBucket,
+    upperBone: THREE.Bone,
+    upperIdx: number,
+    lowerBone: THREE.Bone,
+    lowerIdx: number,
+    fetlockBone: THREE.Bone,
+    fetlockIdx: number,
     pal: ReindeerCoatPalette,
-  ): { upper: THREE.Group; lower: THREE.Group; fetlock: THREE.Group } {
-    const upper = new THREE.Group();
-    upper.name = `Reindeer_${name}_FrontLeg${sideLabel}`;
-    upper.position.set(x, y, z);
-
+  ): void {
     // Joint 1: Muscular shoulder + contoured forearm tapering gracefully to carpal knee at y = -0.37
     // (Note: downward loft T=(0,-1,0) => U=(0,0,+1) front of leg, -U=(0,0,-1) rear elbow/tendon)
     const upperB = new SculptBucket();
@@ -3007,22 +3083,9 @@ export class WinterFaunaSystem {
       2.0,
     );
     upperB.add(upperLoft, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
-    const upperMesh = this.createTrackedMesh(
-      upperB,
-      this.furVertexMat,
-      `Reindeer_${name}_FrontUpper${sideLabel}`,
-      true,
-      false,
-      true,
-    );
-    if (upperMesh) upper.add(upperMesh);
+    skinnedBucket.absorb(upperB, upperBone.matrixWorld, upperIdx, PBR_FUR);
 
     // Joint 2: Articulated carpal knee -> slender anatomical cannon bone -> contoured fetlock at y = -0.33
-    const lower = new THREE.Group();
-    lower.name = `Reindeer_${name}_FrontShin${sideLabel}`;
-    lower.position.set(0, -0.37, 0.004);
-    upper.add(lower);
-
     const lowerFurB = new SculptBucket();
     const lowerLoft = buildAnatomicalLoft(
       [
@@ -3056,23 +3119,9 @@ export class WinterFaunaSystem {
       true,
     );
     lowerFurB.add(fetlockTuft, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0xffffff, true);
-
-    const lowerFurMesh = this.createTrackedMesh(
-      lowerFurB,
-      this.furVertexMat,
-      `Reindeer_${name}_FrontLower${sideLabel}`,
-      true,
-      false,
-      true,
-    );
-    if (lowerFurMesh) lower.add(lowerFurMesh);
+    skinnedBucket.absorb(lowerFurB, lowerBone.matrixWorld, lowerIdx, PBR_FUR);
 
     // Joint 3: Articulated Fetlock / Sloped Pastern / Coronet / Split Cloven Hooves (sole flat at y = -0.12 => world y = 0.0)
-    const fetlock = new THREE.Group();
-    fetlock.name = `Reindeer_${name}_FrontFetlock${sideLabel}`;
-    fetlock.position.set(0, -0.33, 0.002);
-    lower.add(fetlock);
-
     const pasternFurB = new SculptBucket();
     const hoofB = new SculptBucket();
 
@@ -3100,40 +3149,16 @@ export class WinterFaunaSystem {
     hoofB.add(this.prims.cone8, -0.013, -0.032, -0.024, 0.007, 0.022, 0.008, -2.55, 0, 0, pal.hoofDark);
     hoofB.add(this.prims.cone8, 0.013, -0.032, -0.024, 0.007, 0.022, 0.008, -2.55, 0, 0, pal.hoofDark);
 
-    const pasternMesh = this.createTrackedMesh(
-      pasternFurB,
-      this.furVertexMat,
-      `Reindeer_${name}_FrontPastern${sideLabel}`,
-      true,
-      false,
-      true,
-    );
-    const hoofMesh = this.createTrackedMesh(
-      hoofB,
-      this.smoothVertexMat,
-      `Reindeer_${name}_FrontHoof${sideLabel}`,
-      true,
-      false,
-      true,
-    );
-    if (pasternMesh) fetlock.add(pasternMesh);
-    if (hoofMesh) fetlock.add(hoofMesh);
-
-    return { upper, lower, fetlock };
+    skinnedBucket.absorb(pasternFurB, fetlockBone.matrixWorld, fetlockIdx, PBR_FUR);
+    skinnedBucket.absorb(hoofB, fetlockBone.matrixWorld, fetlockIdx, PBR_HOOF_HORN);
   }
 
-  private buildHindLeg(
-    name: string,
-    sideLabel: 'L' | 'R',
-    x: number,
-    y: number,
-    z: number,
+  private buildHindLegSkinned(
+    skinnedBucket: SculptBucket,
+    legBone: THREE.Bone,
+    legIdx: number,
     pal: ReindeerCoatPalette,
-  ): THREE.Group {
-    const leg = new THREE.Group();
-    leg.name = `Reindeer_${name}_HindLeg${sideLabel}`;
-    leg.position.set(x, y, z);
-
+  ): void {
     const furB = new SculptBucket();
     const hoofB = new SculptBucket();
 
@@ -3181,26 +3206,8 @@ export class WinterFaunaSystem {
     hoofB.add(this.prims.cone8, -0.013, -0.752, -0.040, 0.007, 0.022, 0.008, -2.55, 0, 0, pal.hoofDark);
     hoofB.add(this.prims.cone8, 0.013, -0.752, -0.040, 0.007, 0.022, 0.008, -2.55, 0, 0, pal.hoofDark);
 
-    const furMesh = this.createTrackedMesh(
-      furB,
-      this.furVertexMat,
-      `Reindeer_${name}_HindFur${sideLabel}`,
-      true,
-      false,
-      true,
-    );
-    const hoofMesh = this.createTrackedMesh(
-      hoofB,
-      this.smoothVertexMat,
-      `Reindeer_${name}_HindHoof${sideLabel}`,
-      true,
-      false,
-      true,
-    );
-    if (furMesh) leg.add(furMesh);
-    if (hoofMesh) leg.add(hoofMesh);
-
-    return leg;
+    skinnedBucket.absorb(furB, legBone.matrixWorld, legIdx, PBR_FUR);
+    skinnedBucket.absorb(hoofB, legBone.matrixWorld, legIdx, PBR_HOOF_HORN);
   }
 
   // -------------------------------------------------------------------------
@@ -3258,11 +3265,15 @@ export class WinterFaunaSystem {
     berryB.add(this.prims.sphere8, 0.022, 0.578, 0.122, 0.013, 0.013, 0.013);
     berryB.add(this.prims.sphere8, -0.018, 0.576, 0.122, 0.013, 0.013, 0.013);
 
+    // Consolidate cedar bollard + evergreen pine sprig + holly berries into 1 unified mesh + 1 snow cap!
+    const perchBaseB = new SculptBucket();
+    perchBaseB.absorb(barkB, _identityMat, 0, PBR_WOOD_PINE, 0x4b3424);
+    perchBaseB.absorb(pineB, _identityMat, 0, PBR_WOOD_PINE, 0x1e4028);
+    perchBaseB.absorb(berryB, _identityMat, 0, PBR_HOOF_HORN, 0x9c1622);
+
     const parts: Array<THREE.Mesh | null> = [
-      this.createTrackedMesh(barkB, this.shaders.materials.firBark, 'RobinPerch_CedarPost', false, false, true),
+      this.createTrackedMesh(perchBaseB, this.unifiedFaunaMat, 'RobinPerch_Base', true, false, true, true),
       this.createTrackedMesh(snowB, this.shaders.materials.snow, 'RobinPerch_SnowCap', false, false, true),
-      this.createTrackedMesh(pineB, this.shaders.materials.firNeedles, 'RobinPerch_PineSprig', false, false, true),
-      this.createTrackedMesh(berryB, this.harnessVelvetMat, 'RobinPerch_HollyBerries', false, false, true),
     ];
     for (let i = 0; i < parts.length; i++) {
       const m = parts[i];
@@ -3299,13 +3310,41 @@ export class WinterFaunaSystem {
   ): RobinActor {
     const root = new THREE.Group();
     root.name = `WinterRobin_${name}`;
-    root.position.set(x, y, z);
-    root.rotation.y = baseYaw;
     this.group.add(root);
 
-    const bodyPivot = new THREE.Group();
+    // 5-bone avian skeleton so every robin renders in ONE single SkinnedMesh draw call!
+    const bodyPivot = new THREE.Bone();
     bodyPivot.name = `WinterRobin_${name}_BodyPivot`;
-    root.add(bodyPivot);
+
+    const tailPivot = new THREE.Bone();
+    tailPivot.name = `WinterRobin_${name}_TailPivot`;
+    tailPivot.position.set(0, 0.088, -0.068);
+    bodyPivot.add(tailPivot);
+
+    const wingL = new THREE.Bone();
+    wingL.name = `WinterRobin_${name}_WingL`;
+    wingL.position.set(0.052, 0.104, 0.002);
+    bodyPivot.add(wingL);
+
+    const wingR = new THREE.Bone();
+    wingR.name = `WinterRobin_${name}_WingR`;
+    wingR.position.set(-0.052, 0.104, 0.002);
+    bodyPivot.add(wingR);
+
+    const headPivot = new THREE.Bone();
+    headPivot.name = `WinterRobin_${name}_HeadPivot`;
+    headPivot.position.set(0, 0.146, 0.024);
+    bodyPivot.add(headPivot);
+
+    const bones: THREE.Bone[] = [
+      bodyPivot, // 0
+      tailPivot, // 1
+      wingL,     // 2
+      wingR,     // 3
+      headPivot, // 4
+    ];
+    bodyPivot.updateMatrixWorld(true);
+    const skinnedBucket = new SculptBucket();
 
     // Rich festive European Robin plumage colors
     const backBrown = 0x6c5138;
@@ -3348,59 +3387,23 @@ export class WinterFaunaSystem {
       legB.add(this.prims.box, lx + side * 0.006, 0.003, 0.014, 0.004, 0.004, 0.024, 0, side * 0.55, 0, beakCharcoal);
       legB.add(this.prims.box, lx, 0.003, -0.012, 0.0045, 0.004, 0.018, 0, 0, 0, beakCharcoal);
     }
+    skinnedBucket.absorb(bodyB, bodyPivot.matrixWorld, 0, PBR_FUR);
+    skinnedBucket.absorb(legB, bodyPivot.matrixWorld, 0, PBR_HOOF_HORN);
 
-    const bodyMesh = this.createTrackedMesh(
-      bodyB,
-      this.furVertexMat,
-      `WinterRobin_${name}_Body`,
-      true,
-      false,
-      true,
-    );
-    const legMesh = this.createTrackedMesh(
-      legB,
-      this.smoothVertexMat,
-      `WinterRobin_${name}_Legs`,
-      true,
-      false,
-      true,
-    );
-    if (bodyMesh) bodyPivot.add(bodyMesh);
-    if (legMesh) bodyPivot.add(legMesh);
-
-    // 2. Perky Upturned Fanned Tail Pivot
-    const tailPivot = new THREE.Group();
-    tailPivot.name = `WinterRobin_${name}_TailPivot`;
-    tailPivot.position.set(0, 0.088, -0.068);
-    tailPivot.rotation.x = 0.36;
-    bodyPivot.add(tailPivot);
+    // 2. Perky Upturned Fanned Tail baked onto tailPivot (bone 1)
     {
       const tailB = new SculptBucket();
       tailB.add(this.prims.box, 0, 0.004, -0.046, 0.028, 0.008, 0.092, 0, 0, 0, backDark);
       tailB.add(this.prims.box, 0.013, 0.003, -0.043, 0.014, 0.007, 0.084, 0, -0.16, 0, backBrown);
       tailB.add(this.prims.box, -0.013, 0.003, -0.043, 0.014, 0.007, 0.084, 0, 0.16, 0, backBrown);
-      const tailMesh = this.createTrackedMesh(
-        tailB,
-        this.furVertexMat,
-        `WinterRobin_${name}_Tail`,
-        true,
-        false,
-        true,
-      );
-      if (tailMesh) tailPivot.add(tailMesh);
+      skinnedBucket.absorb(tailB, tailPivot.matrixWorld, 1, PBR_FUR);
     }
 
-    // 3. Articulated Left & Right Wings (for crisp wing-tucks & flutter arcs!)
-    const wingL = this.buildRobinWing(name, 'L', 1, backDark, wingBarBuff);
-    const wingR = this.buildRobinWing(name, 'R', -1, backDark, wingBarBuff);
-    bodyPivot.add(wingL);
-    bodyPivot.add(wingR);
+    // 3. Articulated Left & Right Wings baked onto wingL (bone 2) & wingR (bone 3)
+    this.buildRobinWingSkinned(skinnedBucket, wingL, 2, 1, backDark, wingBarBuff);
+    this.buildRobinWingSkinned(skinnedBucket, wingR, 3, -1, backDark, wingBarBuff);
 
-    // 4. Playful Tilting Head Pivot (crisp glossy eyes, red face bib, tiny pointed beak!)
-    const headPivot = new THREE.Group();
-    headPivot.name = `WinterRobin_${name}_HeadPivot`;
-    headPivot.position.set(0, 0.146, 0.024);
-    bodyPivot.add(headPivot);
+    // 4. Playful Tilting Head Pivot baked onto headPivot (bone 4)
     {
       const hFurB = new SculptBucket();
       const hBeakB = new SculptBucket();
@@ -3418,13 +3421,32 @@ export class WinterFaunaSystem {
       // Tiny sharp dark-charcoal robin beak
       hBeakB.add(this.prims.cone8, 0, 0.010, 0.056, 0.009, 0.032, 0.008, Math.PI * 0.54, 0, 0, beakCharcoal);
 
-      const mHead = this.createTrackedMesh(hFurB, this.furVertexMat, `WinterRobin_${name}_Head`, true, false, true);
-      const mBeak = this.createTrackedMesh(hBeakB, this.smoothVertexMat, `WinterRobin_${name}_Beak`, true, false, true);
-      const mEyes = this.createTrackedMesh(hEyeB, this.eyeGlossMat, `WinterRobin_${name}_Eyes`, false, false, false);
-      if (mHead) headPivot.add(mHead);
-      if (mBeak) headPivot.add(mBeak);
-      if (mEyes) headPivot.add(mEyes);
+      skinnedBucket.absorb(hFurB, headPivot.matrixWorld, 4, PBR_FUR);
+      skinnedBucket.absorb(hBeakB, headPivot.matrixWorld, 4, PBR_HOOF_HORN);
+      skinnedBucket.absorb(hEyeB, headPivot.matrixWorld, 4, PBR_EYE_GLOSS, 0x110c0e);
     }
+
+    const robinGeo = skinnedBucket.build(true, true, true)!;
+    this.ownedGeometries.push(robinGeo);
+    const robinMesh = new THREE.SkinnedMesh(robinGeo, this.unifiedFaunaMat);
+    robinMesh.name = `WinterRobin_${name}_SkinnedMesh`;
+    robinMesh.castShadow = false;
+    robinMesh.receiveShadow = true;
+    robinMesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.12, 0), 0.42);
+    robinMesh.frustumCulled = true;
+
+    robinMesh.add(bodyPivot);
+    root.add(robinMesh);
+    root.updateMatrixWorld(true);
+
+    const skeleton = new THREE.Skeleton(bones);
+    robinMesh.bind(skeleton);
+    this.ownedSkeletons.push(skeleton);
+
+    // Apply resting upturned tail angle AFTER bind, then place robin at perch world coordinates
+    tailPivot.rotation.x = 0.36;
+    root.position.set(x, y, z);
+    root.rotation.y = baseYaw;
 
     return {
       name,
@@ -3472,33 +3494,20 @@ export class WinterFaunaSystem {
     };
   }
 
-  private buildRobinWing(
-    name: string,
-    sideLabel: 'L' | 'R',
+  private buildRobinWingSkinned(
+    skinnedBucket: SculptBucket,
+    wingBone: THREE.Bone,
+    boneIndex: number,
     sideSign: 1 | -1,
     wingDark: number,
     wingBar: number,
-  ): THREE.Group {
-    const wing = new THREE.Group();
-    wing.name = `WinterRobin_${name}_Wing${sideLabel}`;
-    wing.position.set(sideSign * 0.052, 0.104, 0.002);
-
+  ): void {
     const wB = new SculptBucket();
     // Contoured folded wing teardrop + tapered primary flight feather tip + warm buff wing-bar stripe
     wB.add(this.prims.sphere8, sideSign * 0.006, -0.005, -0.020, 0.014, 0.031, 0.054, -0.22, sideSign * 0.12, 0, wingDark);
     wB.add(this.prims.cone8, sideSign * 0.004, -0.018, -0.068, 0.011, 0.044, 0.018, -1.78, sideSign * 0.08, 0, 0x3f2d1e);
     wB.add(this.prims.box, sideSign * 0.012, 0.003, -0.012, 0.0055, 0.0065, 0.032, -0.20, sideSign * 0.12, 0, wingBar);
-
-    const mesh = this.createTrackedMesh(
-      wB,
-      this.furVertexMat,
-      `WinterRobin_${name}_WingMesh${sideLabel}`,
-      true,
-      false,
-      true,
-    );
-    if (mesh) wing.add(mesh);
-    return wing;
+    skinnedBucket.absorb(wB, wingBone.matrixWorld, boneIndex, PBR_FUR);
   }
 
   // -------------------------------------------------------------------------
@@ -3805,11 +3814,15 @@ export class WinterFaunaSystem {
     for (let i = 0; i < this.reindeer.length; i++) {
       const r = this.reindeer[i];
 
-      // 1. Calm two-harmonic organic breathing (ribcage swell + subtle chest rise)
+      // 1. Calm two-harmonic organic ribcage breathing (leaf torsoBone swell without distorting neck/head/tail)
       const breath =
         Math.sin(elapsed * 1.45 + r.phase) * 0.72 +
         Math.sin(elapsed * 2.9 + r.phase * 1.6) * 0.28;
-      r.torsoMesh.scale.set(1 + breath * 0.018, 1 + breath * 0.014, 1);
+      r.torsoMesh.scale.set(
+        1 + breath * 0.022,
+        1 + breath * 0.016,
+        1 + breath * 0.008,
+      );
 
       // 2. Joyful 2.8s petting celebration envelope
       let petEnv = 0;
@@ -4062,14 +4075,21 @@ export class WinterFaunaSystem {
       r.collarPivot.rotation.z = r.collarRoll;
       r.collarPivot.rotation.y = r.collarRoll * 0.42;
 
-      // 6. Natural eye blinking
+      // 6. Smooth bone-driven eye blinking (organic rapid shut & open, zero pop!)
       r.blinkTimer -= dt;
       if (r.blinkTimer <= 0) {
         r.blinkTimer = 2.6 + this.rng() * 3.4;
       }
-      r.eyelidPivot.visible = r.blinkTimer < 0.13;
+      if (r.blinkTimer < 0.14) {
+        const blinkEnv = Math.sin((r.blinkTimer / 0.14) * Math.PI);
+        const lidScaleXZ = 0.94 + 0.08 * blinkEnv;
+        const lidScaleY = 0.001 + blinkEnv * 1.03;
+        r.eyelidPivot.scale.set(lidScaleXZ, lidScaleY, lidScaleXZ);
+      } else {
+        r.eyelidPivot.scale.set(0.001, 0.001, 0.001);
+      }
 
-      // 7. Independent twitching left & right concave ears + head-shake ear-flop
+      // 7. Independent twitching left & right concave ears + attentive visitor swivel + head-shake ear-flop
       if (r.earTwitchL > 0) {
         r.earTwitchL = Math.max(0, r.earTwitchL - dt);
       } else {
@@ -4091,11 +4111,18 @@ export class WinterFaunaSystem {
       const flickL = r.earTwitchL > 0 ? Math.sin((r.earTwitchL / 0.28) * Math.PI) : 0;
       const flickR = r.earTwitchR > 0 ? Math.sin((r.earTwitchR / 0.28) * Math.PI) : 0;
       const petEarPerk = petEnv * (0.22 + Math.sin(petP * Math.PI * 10.0) * 0.10);
+      const earListenSwivel = distSq < HEAD_TRACK_RADIUS_SQ ? r.headYaw * 0.24 : 0;
 
-      r.earL.rotation.z = -0.68 - flickL * 0.34 + petEarPerk - shakeEarFlop;
-      r.earL.rotation.x = -0.18 + flickL * 0.22 + petEarPerk * 0.5 + Math.abs(shakeEarFlop) * 0.24;
-      r.earR.rotation.z = 0.68 + flickR * 0.34 - petEarPerk - shakeEarFlop;
-      r.earR.rotation.x = -0.18 + flickR * 0.22 + petEarPerk * 0.5 + Math.abs(shakeEarFlop) * 0.24;
+      r.earL.rotation.set(
+        -0.18 + flickL * 0.22 + petEarPerk * 0.5 + Math.abs(shakeEarFlop) * 0.24,
+        0.25 + earListenSwivel + flickL * 0.14,
+        -0.68 - flickL * 0.34 + petEarPerk - shakeEarFlop,
+      );
+      r.earR.rotation.set(
+        -0.18 + flickR * 0.22 + petEarPerk * 0.5 + Math.abs(shakeEarFlop) * 0.24,
+        -0.25 + earListenSwivel - flickR * 0.14,
+        0.68 + flickR * 0.34 - petEarPerk - shakeEarFlop,
+      );
 
       // 8. Wagging white-tipped tail (calm flicks + energetic joyful pet wag)
       if (r.tailFlickTimer > 0) {
@@ -4133,18 +4160,18 @@ export class WinterFaunaSystem {
       r.bodyPivot.rotation.x = bodyPitchX;
       r.bodyPivot.rotation.z = bodyRollZ;
 
-      // 9. Rudolph's nose warm rosy PointLight synchronized with TSL pulse
+      // 9. Rudolph's nose subtle warm lantern-lit rosy PointLight synchronized with gentle pulse
       if (r.rudolphLight) {
-        const pulse = 0.86 + 0.14 * Math.sin(elapsed * 2.35);
-        r.rudolphLight.intensity = (0.40 + rudolphBoostTarget * 0.28) * pulse;
+        const pulse = 0.91 + 0.09 * Math.sin(elapsed * 2.1);
+        r.rudolphLight.intensity = (0.16 + rudolphBoostTarget * 0.14) * pulse;
       }
 
-      // 10. Periodic cold-air nostril breath wisps when player is nearby
+      // 10. Periodic cold-air nostril breath wisps synchronized to ribcage exhale when player is nearby
       if (distSq < BREATH_VISIBLE_DIST_SQ) {
         r.breathTimer -= dt;
-        if (r.breathTimer <= 0) {
-          r.breathTimer = 2.5 + this.rng() * 1.6;
-          this.emitReindeerNostrilBreath(r, 0.24);
+        if (r.breathTimer <= 0 && (breath < -0.35 || r.breathTimer < -1.2)) {
+          r.breathTimer = 2.4 + this.rng() * 1.5;
+          this.emitReindeerNostrilBreath(r, 0.26);
         }
       }
     }

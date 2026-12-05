@@ -1,23 +1,26 @@
 #!/usr/bin/env python3
 """
-Wintermarkt 1898 — Stylized Sculpted & Rigged 3D Character Pipeline
-===================================================================
+Wintermarkt 1898 — Realistic 1898 European Sculpted & Rigged Character Pipeline
+===============================================================================
 Blender 5.2.2 LTS procedural character sculpting, analytical smooth skinning,
 and Draco-compressed glTF 2.0 binary (`public/models/characters.glb`) generator.
 
-Generates all 4 fully rigged `SkinnedMesh` character archetypes in one GLB:
-  1. `Arch_Santa`      (~1.84m, Father Christmas in crimson velvet belted coat,
-                        continuous shearling collar->placket->hem trim, layered
-                        beard/mustache, spectacles, 2-bone drooping cap + holly)
-  2. `Arch_Lady`       (~1.66m, 1898 Victorian promenade coat-bodice, sloped
-                        shoulder capelet, full pleated skirt, chignon bun,
-                        2-bone scarf, switchable Hat_Bonnet & Hat_FurCap)
-  3. `Arch_Gentleman`  (~1.77m, tailored Ulster greatcoat with lapels & brocade
-                        waistcoat, 2-bone scarf, 6 switchable hats, skinned
-                        FacialHair_Beard & Apron_Artisan)
-  4. `Arch_Child`      (~1.24m, adorable 1:5.3 Alpine winter child in toggle
-                        duffle coat with resting hood, fur trim, bouncy curls,
-                        2-bone scarf, switchable Hat_Beanie & Hat_FurCap)
+Generates all 4 fully rigged `SkinnedMesh` character archetypes in one GLB
+(~42k–44k total tris across all 4 bodies + switchable hats/apron/beard):
+  1. `Arch_Santa`      (~1.84m, 1:7.4 Father Christmas in crimson velvet belted
+                        coat, continuous shearling collar->placket->hem trim,
+                        billowing snow-white beard/mustache, brass spectacles,
+                        2-bone drooping velvet cap + holly)
+  2. `Arch_Lady`       (~1.66m, 1:7.35 1898 Victorian promenade bodice, fur-
+                        trimmed velvet pelerine, full pleated skirt, chignon
+                        bun, 2-bone knotted scarf, Hat_Bonnet & Hat_FurCap)
+  3. `Arch_Gentleman`  (~1.76m, 1:7.3 tailored Ulster greatcoat with folded
+                        notched lapels, hip pocket flaps & brocade waistcoat,
+                        2-bone scarf, 6 switchable hats, FacialHair_Beard &
+                        Apron_Artisan)
+  4. `Arch_Child`      (~1.22m, 1:5.85 Alpine winter child in toggle duffle
+                        coat with leather-tab horn toggles & resting hood,
+                        tousled hair, 2-bone scarf, Hat_Beanie & Hat_FurCap)
 
 Coordinate Convention:
   - Blender: facing -Y, up +Z, left +X, boot soles planted at z = 0.000
@@ -179,6 +182,67 @@ def generate_box_uvs(mesh: bpy.types.Mesh, scale: float = 2.0) -> None:
             uv_layer[loop_idx].uv = (u, w)
 
 
+def generate_cylindrical_head_uvs(mesh: bpy.types.Mesh, center: Vector, scale: float = 3.0) -> None:
+    """Seam-free front-face cylindrical UVs (seam cleanly at back +Y) for crisp micro-pore skin normals."""
+    if not mesh.uv_layers:
+        mesh.uv_layers.new(name="UVMap")
+    uv_layer = mesh.uv_layers.active.data
+    verts = mesh.vertices
+    for poly in mesh.polygons:
+        # Unwrap azimuth around -Y (front = 0, back = +/-pi) cleanly per face to prevent wraparound stretch
+        angs: List[float] = []
+        v_coords: List[float] = []
+        for loop_idx in poly.loop_indices:
+            p = verts[mesh.loops[loop_idx].vertex_index].co - center
+            ang = math.atan2(p.x, -p.y)  # 0 at front (-Y), +/-pi at back (+Y)
+            angs.append(ang)
+            v_coords.append(p.z)
+        if max(angs) - min(angs) > math.pi:
+            angs = [a + 2.0 * math.pi if a < 0.0 else a for a in angs]
+        for loop_idx, ang, z_rel in zip(poly.loop_indices, angs, v_coords):
+            # ~0.10m average head radius -> arc-length in meters scaled isotropically
+            uv_layer[loop_idx].uv = (ang * 0.10 * scale, z_rel * scale)
+
+
+def assign_quad_grid_uvs(
+    bm: bmesh.types.BMesh,
+    faces_grid: List[List[bmesh.types.BMFace]],
+    grid: Sequence[Sequence[bmesh.types.BMVert]],
+    closed_u: bool,
+    uv_scale: float = 2.0,
+) -> None:
+    """Assign isotropic arc-length UVs along a lofted/panel quad grid (zero 45-deg seam or cloth stretch)."""
+    uv_layer = bm.loops.layers.uv.verify()
+    n_rows = len(grid)
+    n_u = len(grid[0])
+    u_steps = n_u if closed_u else (n_u - 1)
+
+    # Cumulative vertical arc-length V per row (meters)
+    v_arc = [0.0] * n_rows
+    for r in range(1, n_rows):
+        avg_d = sum((grid[r][u].co - grid[r - 1][u].co).length for u in range(n_u)) / max(1, n_u)
+        v_arc[r] = v_arc[r - 1] + avg_d
+
+    # Cumulative horizontal arc-length U per row (meters), using average row perimeter for clean quad alignment
+    u_arc: List[List[float]] = []
+    for r in range(n_rows):
+        row_u = [0.0]
+        for u in range(u_steps):
+            un = (u + 1) % n_u
+            row_u.append(row_u[-1] + (grid[r][un].co - grid[r][u].co).length)
+        u_arc.append(row_u)
+
+    for r, f_row in enumerate(faces_grid):
+        for u, face in enumerate(f_row):
+            u0_a, u1_a = u_arc[r][u] * uv_scale, u_arc[r][u + 1] * uv_scale
+            u0_b, u1_b = u_arc[r + 1][u] * uv_scale, u_arc[r + 1][u + 1] * uv_scale
+            va, vb = v_arc[r] * uv_scale, v_arc[r + 1] * uv_scale
+            # Face vertex winding: (grid[r][u], grid[r+1][u], grid[r+1][un], grid[r][un])
+            corners = ((u0_a, va), (u0_b, vb), (u1_b, vb), (u1_a, va))
+            for loop, uv_val in zip(face.loops, corners):
+                loop[uv_layer].uv = uv_val
+
+
 def apply_subsurf_to_mesh(obj: bpy.types.Object, levels: int = 1) -> None:
     if levels <= 0:
         return
@@ -211,11 +275,15 @@ def create_mesh_object(
     collection: bpy.types.Collection,
     subsurf: int = 0,
     uv_scale: float = 2.2,
+    preserve_uvs: bool = False,
 ) -> bpy.types.Object:
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    has_bm_uv = bool(bm.loops.layers.uv)
     mesh = bpy.data.meshes.new(name)
     bm.to_mesh(mesh)
     bm.free()
+    if mesh.uv_layers:
+        mesh.uv_layers[0].name = "UVMap"
     obj = bpy.data.objects.new(name, mesh)
     collection.objects.link(obj)
     if mat is not None:
@@ -223,7 +291,8 @@ def create_mesh_object(
     set_smooth_shading(mesh)
     if subsurf > 0:
         apply_subsurf_to_mesh(obj, levels=subsurf)
-    generate_box_uvs(obj.data, scale=uv_scale)
+    if not (preserve_uvs and has_bm_uv and len(obj.data.uv_layers) > 0):
+        generate_box_uvs(obj.data, scale=uv_scale)
     set_smooth_shading(obj.data)
     return obj
 
@@ -427,14 +496,17 @@ class HeadSpec:
     iris_rgb_inner: Tuple[float, float, float]
     iris_rgb_outer: Tuple[float, float, float]
     lash_wing: float = 0.0
-    brow_thickness: float = 0.0052
-    brow_arch: float = 0.0045
+    brow_thickness: float = 0.0044
+    brow_arch: float = 0.0040
     brow_mat: str = "Mat_Hair"
+    jaw_squareness: float = 0.45
+    stubble_tint: float = 0.0
+    eyelid_rest_deg: float = 17.5
 
 
 # =============================================================================
-# 1. SCULPTED PIXAR / KLAUS STYLIZED HUMAN HEAD
-#    Warm Curved Smile + Concentric Lip Loops + Subsurf Level 2 (~4.8k tris!)
+# 1. REALISTIC 1898 EUROPEAN SCULPTED HUMAN HEAD
+#    Anatomical 20x15 Face-Loop Cage + Subsurf L1 (~2.9k tris, Crisp Features!)
 # =============================================================================
 
 def build_sculpted_head_and_face(
@@ -449,43 +521,57 @@ def build_sculpted_head_and_face(
 
     eye_z = cz + spec.eye_z_offset
     eye_x = spec.eye_sep
-    # Seat eyeballs naturally INSIDE orbital socket so corneas never bulge in side profile!
-    eye_y = -(ry * 0.805)
+    # Seat eyeballs realistically inside the orbital socket behind the brow & malar rim
+    eye_y = -(ry * 0.822)
     eye_center_l = Vector((+eye_x, eye_y, eye_z))
     eye_center_r = Vector((-eye_x, eye_y, eye_z))
 
     nose_tip_z = eye_z - spec.nose_len
+    subnasale_z = nose_tip_z - 0.0072 * (rz / 0.118)
     mouth_z = cz + spec.mouth_z_offset
-    chin_z = cz - rz * (0.93 + spec.chin_drop)
+    chin_z = cz - rz * (0.94 + spec.chin_drop)
     jaw_pivot = Vector((0.0, -ry * 0.14, cz - rz * 0.28))
 
     # -------------------------------------------------------------------------
-    # A. LEAN CLEAN ALL-QUAD ANATOMICAL HEAD CAGE (14x10) -> SUBSURF LEVEL 2!
-    #    140 base quads + concentric Pixar lip loop + mouth cavity -> ~5k tris!
+    # A. ANATOMICAL 20x15 QUAD HEAD CAGE -> SUBSURF LEVEL 1 (~2,900 tris!)
+    #    Landmark-locked facial loops across brow, eyes, nose, lips & jaw!
     # -------------------------------------------------------------------------
     bm = bmesh.new()
 
-    # 14 symmetric azimuth columns (10 concentrated across front face, 4 cleanly across back!)
-    half_angles_deg = [0.0, 12.0, 25.0, 40.0, 58.0, 86.0, 132.0, 180.0]
+    half_angles_deg = [0.0, 9.0, 21.0, 29.5, 39.5, 52.0, 68.0, 89.0, 120.0, 150.0, 180.0]
     phis: List[float] = [math.radians(d) for d in half_angles_deg] + [
         math.radians(-d) for d in reversed(half_angles_deg[1:-1])
     ]
-    nu = len(phis)  # 14 columns
+    nu = len(phis)  # 20 columns
+
+    # Lock every horizontal facial loop directly to this archetype's exact anatomical landmarks!
+    zf_eye = clamp((eye_z - cz) / rz, -0.10, 0.14)
+    zf_nose = clamp((nose_tip_z - cz) / rz, -0.40, -0.18)
+    zf_subn = clamp((subnasale_z - cz) / rz, -0.46, zf_nose - 0.045)
+    zf_mouth = clamp((mouth_z - cz) / rz, -0.66, zf_subn - 0.11)
+    zf_ulip = min(zf_subn - 0.030, zf_mouth + 0.068)
+    zf_llip = max(-0.84, zf_mouth - 0.076)
 
     row_z_fracs = [
-        0.92,   # 0 crown ring
-        0.64,   # 1 forehead
-        0.30,   # 2 brow ridge
-        0.04,   # 3 eye socket center
-        -0.19,  # 4 lower eye rim / upper cheek / nose bridge
-        -0.37,  # 5 nose tip / cheekbone apple
-        -0.54,  # 6 upper lip boundary
-        -0.75,  # 7 lower lip boundary
-        -0.95,  # 8 chin & jawline
-        -1.14,  # 9 under-chin submental shelf
-        -1.66,  # 10 neck base
+        0.92,                               # 0  crown ring
+        0.65,                               # 1  upper forehead / hairline
+        0.39,                               # 2  mid forehead / frontal eminence
+        zf_eye + 0.165,                     # 3  supraorbital brow ridge / glabella
+        zf_eye + 0.068,                     # 4  upper orbital crease
+        zf_eye,                             # 5  exact eye midline / recessed orbit
+        lerp(zf_eye, zf_nose, 0.48),        # 6  lower orbital rim / mid nasal dorsum
+        zf_nose,                            # 7  exact nasal tip & cheekbone apex
+        zf_subn,                            # 8  exact subnasale / nostril base
+        zf_ulip,                            # 9  exact upper lip vermilion border
+        zf_llip,                            # 10 exact lower lip vermilion border
+        lerp(zf_llip, -0.95, 0.50),         # 11 labiomental fold / lower cheek
+        -0.95,                              # 12 chin (mentum) & mandibular jawline (gonion)
+        -1.12,                              # 13 submental under-chin shelf / throat
+        -1.66,                              # 14 neck base
     ]
     nv = len(row_z_fracs)
+
+    eye_phi = math.atan2(spec.eye_sep, ry * 0.90)
 
     def eval_cage_pt(phi: float, r_idx: int) -> Vector:
         zf = row_z_fracs[r_idx]
@@ -494,97 +580,125 @@ def build_sculpted_head_and_face(
         front = max(0.0, c_phi)
         back = max(0.0, -c_phi)
         abs_phi = abs(phi)
+        side_sign = 1.0 if s_phi >= 0.0 else -1.0
 
-        if r_idx <= 8:
+        if r_idx <= 12:
             z = cz + zf * rz
-            if r_idx == 8:
-                z -= spec.chin_drop * rz * (front ** 1.6)
-                z += rz * 0.24 * (back ** 1.3)
-            elif r_idx == 7:
-                z += rz * 0.12 * (back ** 1.4)
+            # Real human skull rises smoothly from chin back to mandibular angle (gonion) & occipital base
+            if r_idx == 12:
+                z -= spec.chin_drop * rz * (front ** 1.7)
+                z += rz * 0.14 * smoothstep(0.55, 1.35, abs_phi)
+                z += rz * 0.24 * (back ** 1.25)
+            elif r_idx == 11:
+                z += rz * 0.08 * smoothstep(0.65, 1.45, abs_phi)
+                z += rz * 0.15 * (back ** 1.35)
+            elif r_idx == 10:
+                z += rz * 0.07 * (back ** 1.4)
 
             t_sph = clamp(zf, -0.97, 0.97)
-            rad_env = math.sqrt(max(0.11, 1.0 - t_sph * t_sph * 0.87))
-            cranium_boost = 1.0 + 0.065 * gauss(zf - 0.34, 0.34)
-            back_occip = 1.0 + 0.09 * back * gauss(zf - 0.10, 0.45)
+            rad_env = math.sqrt(max(0.12, 1.0 - t_sph * t_sph * 0.86))
 
-            below_eye = smoothstep(0.06, -0.95, zf)
-            jaw_w = lerp(1.0, spec.jaw_width, below_eye)
-            chin_narrow = 1.0 - (1.0 - spec.chin_taper) * below_eye * (front ** 1.6) * 0.22
+            parietal_boost = 1.0 + 0.052 * gauss(zf - 0.36, 0.34) * (0.45 + 0.55 * smoothstep(0.5, 1.5, abs_phi))
+            occip_boost = 1.0 + 0.105 * back * gauss(zf - 0.06, 0.44)
+            temple_hollow = -0.042 * gauss(abs_phi - 0.92, 0.28) * gauss(zf - 0.22, 0.26)
 
-            x_rad = rx * rad_env * cranium_boost * jaw_w * chin_narrow
-            y_rad = ry * rad_env * cranium_boost * back_occip
-            y_rad *= 1.0 - 0.045 * (front ** 2.2) * gauss(zf - 0.08, 0.55)
-            y_rad *= lerp(1.0, 0.90, below_eye * front)
-            y_rad *= lerp(1.0, 0.60, smoothstep(-0.45, -0.95, zf) * back)
+            below_eye = smoothstep(0.04, -0.95, zf)
+            gonion_w = 1.0 + 0.085 * spec.jaw_squareness * gauss(abs_phi - 1.08, 0.34) * gauss(zf + 0.72, 0.28)
+            jaw_w = lerp(1.0, spec.jaw_width, below_eye) * gonion_w
+            chin_narrow = 1.0 - (1.0 - spec.chin_taper) * (below_eye ** 1.25) * (front ** 1.8) * 0.24
+
+            x_rad = rx * rad_env * (parietal_boost + temple_hollow) * jaw_w * chin_narrow
+            y_rad = ry * rad_env * parietal_boost * occip_boost
+            y_rad *= 1.0 - 0.050 * (front ** 2.4) * gauss(zf - 0.04, 0.52)
+            y_rad *= lerp(1.0, 0.91, below_eye * front)
+            y_rad *= lerp(1.0, 0.58, smoothstep(-0.42, -0.95, zf) * back)
 
             x = s_phi * x_rad
             y = -c_phi * y_rad
 
+            # 1. Forehead & Supraorbital Brow Ridge
             if r_idx == 2:
-                brow_b = spec.brow_strength * 1.30 * gauss(abs_phi - 0.28, 0.36) * front
+                y -= 0.0028 * gauss(abs_phi, 0.52) * front
+            if r_idx == 3:
+                brow_b = spec.brow_strength * (0.72 * gauss(abs_phi, 0.18) + 1.15 * gauss(abs_phi - 0.34, 0.26)) * front
                 y -= brow_b
-                z += brow_b * 0.22
+                z += brow_b * 0.16
 
-            if r_idx in (3, 4):
-                eye_phi = math.atan2(spec.eye_sep, ry * 0.88)
-                w_eye = gauss(abs_phi - eye_phi, 0.22) * (1.0 if r_idx == 3 else 0.38)
-                y += 0.0175 * w_eye
-                w_br = gauss(abs_phi, 0.15) * (0.65 if r_idx == 3 else 1.08)
-                y -= spec.nose_proj * 0.65 * w_br
+            # 2. Recessed Orbital Sockets (rows 4, 5, 6) + Crisp Narrow Nasal Bridge
+            if r_idx in (4, 5, 6):
+                sock_w = {4: 0.56, 5: 1.00, 6: 0.42}[r_idx]
+                w_eye = gauss(abs_phi - eye_phi, 0.18) * sock_w
+                y += 0.0150 * w_eye
+                br_w = {4: 0.34, 5: 0.52, 6: 0.88}[r_idx]
+                w_br = gauss(abs_phi, 0.095) * br_w
+                y -= spec.nose_proj * w_br
 
-            if r_idx == 5:
-                w_tip = gauss(abs_phi, 0.15)
-                y -= spec.nose_proj * 1.65 * w_tip
-                z += spec.nose_upturn * w_tip
-                w_ala = gauss(abs_phi - 0.23, 0.10)
-                y -= spec.nose_proj * 0.70 * w_ala
-                # Warm Duchenne smiling cheekbone apples!
-                w_cheek = gauss(abs_phi - 0.54, 0.28)
-                y -= spec.cheek_fullness * 1.35 * w_cheek
-                x += math.copysign(spec.cheek_fullness * 0.90 * w_cheek, s_phi) if abs_phi > 0.05 else 0.0
-                z += spec.cheek_fullness * 0.42 * w_cheek
+            # 3. Sculpted Nose Tip (row 7) & Clean Subnasale Step-In (row 8)
+            if r_idx == 7:
+                w_tip = gauss(abs_phi, 0.105)
+                y -= spec.nose_proj * 1.24 * w_tip
+                z += spec.nose_upturn * 0.72 * w_tip
+                w_ala = gauss(abs_phi - 0.185, 0.068)
+                y -= spec.nose_proj * 0.36 * w_ala
+                w_zyg = gauss(abs_phi - 0.62, 0.26)
+                y -= spec.cheek_fullness * 1.05 * w_zyg
+                x += side_sign * spec.cheek_fullness * 0.75 * w_zyg if abs_phi > 0.06 else 0.0
+                z += spec.cheek_fullness * 0.24 * w_zyg
 
-            if r_idx == 4:
-                w_ch_hi = gauss(abs_phi - 0.56, 0.28)
-                y -= spec.cheek_fullness * 0.88 * w_ch_hi
-                x += math.copysign(spec.cheek_fullness * 0.58 * w_ch_hi, s_phi) if abs_phi > 0.05 else 0.0
-
-            if r_idx in (6, 7):
-                w_muz = gauss(abs_phi, 0.36)
-                y -= (0.0075 + spec.lip_fullness * 0.65) * w_muz
-                w_ch_lo = gauss(abs_phi - 0.62, 0.28)
-                y -= spec.cheek_fullness * 0.52 * w_ch_lo
-                x += math.copysign(spec.cheek_fullness * 0.38 * w_ch_lo, s_phi) if abs_phi > 0.05 else 0.0
+            if r_idx == 6:
+                w_mal = gauss(abs_phi - 0.58, 0.26)
+                y -= spec.cheek_fullness * 0.64 * w_mal
+                x += side_sign * spec.cheek_fullness * 0.45 * w_mal if abs_phi > 0.06 else 0.0
 
             if r_idx == 8:
-                w_ch = gauss(abs_phi, 0.32)
-                y -= (0.0085 + spec.lip_fullness * 0.45) * w_ch
+                w_subn = gauss(abs_phi, 0.12)
+                y += 0.0022 * w_subn
+                w_chm = gauss(abs_phi - 0.64, 0.26)
+                y -= spec.cheek_fullness * 0.68 * w_chm
+                x += side_sign * spec.cheek_fullness * 0.46 * w_chm if abs_phi > 0.06 else 0.0
 
-        elif r_idx == 9:
-            z = lerp(chin_z - rz * 0.07, cz - rz * 0.92, smoothstep(0.3, 1.5, abs_phi))
-            neck_rx, neck_ry = rx * 0.45, ry * 0.42
-            x_rad = lerp(neck_rx * 1.08, rx * spec.jaw_width * 0.62, front * 0.62)
-            y_rad = lerp(neck_ry * 1.08, ry * 0.54, front * 0.70)
+            # 4. Dental Barrel / Mouth Region (rows 9, 10) + Labiomental Fold (row 11) + Chin (row 12)
+            if r_idx == 9:
+                w_muz = gauss(abs_phi, 0.34)
+                y -= (0.0070 + spec.lip_fullness * 0.54) * w_muz
+            elif r_idx == 10:
+                w_muz = gauss(abs_phi, 0.30)
+                y -= (0.0048 + spec.lip_fullness * 0.46) * w_muz
+            elif r_idx == 11:
+                w_sulc = gauss(abs_phi, 0.22)
+                y += 0.0038 * w_sulc
+                w_jowl = gauss(abs_phi - 0.74, 0.28)
+                x += side_sign * spec.cheek_fullness * 0.25 * w_jowl if abs_phi > 0.06 else 0.0
+            elif r_idx == 12:
+                w_ch = gauss(abs_phi, 0.26)
+                y -= (0.0068 + spec.jaw_squareness * 0.0040) * w_ch
+                if abs_phi > 0.05:
+                    x += side_sign * 0.0034 * spec.jaw_squareness * gauss(abs_phi - 0.24, 0.16)
+
+        elif r_idx == 13:
+            z = lerp(chin_z - rz * 0.06, cz - rz * 0.88, smoothstep(0.32, 1.48, abs_phi))
+            neck_rx, neck_ry = rx * 0.46, ry * 0.43
+            x_rad = lerp(neck_rx * 1.06, rx * spec.jaw_width * 0.60, front * 0.58)
+            y_rad = lerp(neck_ry * 1.06, ry * 0.50, front * 0.64)
             x = s_phi * x_rad
-            y = -c_phi * y_rad + ry * 0.11
+            y = -c_phi * y_rad + ry * 0.15
         else:
-            z = spec.neck_z - 0.038
-            x = s_phi * (rx * 0.55)
-            y = -c_phi * (ry * 0.51) + ry * 0.11
+            z = spec.neck_z - 0.036
+            x = s_phi * (rx * 0.54)
+            y = -c_phi * (ry * 0.49) + ry * 0.15
 
         return Vector((x, y, z))
 
     grid = [[bm.verts.new(eval_cage_pt(phis[u_i], r_i)) for u_i in range(nu)] for r_i in range(nv)]
 
     mouth_faces: List[bmesh.types.BMFace] = []
-    # Mouth spans central 4 columns across row 6 -> row 7: cols (nu-2, nu-1, 0, 1)
+    # Mouth spans central 4 columns (-16.5°..+16.5°) across landmark-locked row 9 -> row 10!
     mouth_col_set = {nu - 2, nu - 1, 0, 1}
     for r_i in range(nv - 1):
         for u_i in range(nu):
             un = (u_i + 1) % nu
             f = bm.faces.new((grid[r_i][u_i], grid[r_i + 1][u_i], grid[r_i + 1][un], grid[r_i][un]))
-            if r_i == 6 and u_i in mouth_col_set:
+            if r_i == 9 and u_i in mouth_col_set:
                 mouth_faces.append(f)
 
     # Close top crown cleanly
@@ -593,7 +707,7 @@ def build_sculpted_head_and_face(
     for u_i in range(nu):
         un = (u_i + 1) % nu
         bm.faces.new((crown_inner[u_i], crown_ring[u_i], crown_ring[un], crown_inner[un]))
-    v_top = bm.verts.new(Vector((0.0, 0.0, cz + rz * 1.028)))
+    v_top = bm.verts.new(Vector((0.0, 0.0, cz + rz * 1.024)))
     for u_i in range(nu):
         bm.faces.new((v_top, crown_inner[u_i], crown_inner[(u_i + 1) % nu]))
 
@@ -604,202 +718,260 @@ def build_sculpted_head_and_face(
         bm.faces.new((neck_ring[u_i], v_bot, neck_ring[(u_i + 1) % nu]))
 
     # -------------------------------------------------------------------------
-    # WARM STORYBOOK CLOSED-LIP SMILE + RECESSED OPENABLE MOUTH CAVITY!
+    # NATURALISTIC HUMAN LIPS + SEALED OPENABLE MOUTH CAVITY (ZERO CORNER ARTIFACTS!)
     # -------------------------------------------------------------------------
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
 
-    # Helper: joyful curved smile arc height (sweeps sweetly UP at corners!)
     def smile_z_at(x_val: float) -> float:
-        nx_f = clamp(abs(x_val) / max(0.01, spec.mouth_width), 0.0, 1.35)
-        return mouth_z + spec.smile_lift * 1.65 * (nx_f * nx_f)
+        nx_f = clamp(abs(x_val) / max(0.01, spec.mouth_width), 0.0, 1.30)
+        return mouth_z + spec.smile_lift * 1.10 * (nx_f * nx_f)
 
-    # Ring 1: Outer lip vermilion cushion loop (curves upward into warm smile corners!)
+    # Ring 1: Gentle organic vermilion cushion loop (NO harsh protruding box ledge!)
     bmesh.ops.inset_region(
-        bm, faces=mouth_faces, thickness=0.0062, depth=0.0055, use_boundary=True, use_even_offset=True
+        bm, faces=mouth_faces, thickness=0.0028, depth=0.0009, use_boundary=True, use_even_offset=True
     )
-    # Curve outer mouth corners gently upward & slightly tucked inward into smile dimples!
-    outer_ring_verts = set()
-    for f in mouth_faces:
-        for e in f.edges:
-            for lf in e.link_faces:
-                for v in lf.verts:
-                    outer_ring_verts.add(v)
-    for v in outer_ring_verts:
-        nx_f = abs(v.co.x) / max(0.01, spec.mouth_width)
-        if nx_f > 0.65:
-            # Lift smile corners warmly!
-            lift = spec.smile_lift * 1.45 * smoothstep(0.60, 1.25, nx_f)
-            v.co.z += lift
+    # Softly lift ONLY outer smile corners & tuck them gently back along cheek curvature!
+    ring1_verts = {v for f in mouth_faces for v in f.verts}
+    for v in ring1_verts:
+        nx_f = clamp(abs(v.co.x) / max(0.01, spec.mouth_width), 0.0, 1.25)
+        if nx_f > 0.55:
+            t_c = smoothstep(0.55, 1.05, nx_f)
+            v.co.z += spec.smile_lift * 0.65 * t_c
+            v.co.y += 0.0024 * t_c
 
-    # Ring 2: Inner lip roll-in rim — pinched cleanly closed into a sweet smiling seam!
+    # Ring 2: Inner lip roll-in seam pinched cleanly closed into an almond smile line!
     bmesh.ops.inset_region(
-        bm, faces=mouth_faces, thickness=0.0040, depth=-0.0032, use_boundary=True, use_even_offset=True
+        bm, faces=mouth_faces, thickness=0.0020, depth=-0.0017, use_boundary=True, use_even_offset=True
     )
-
     inner_mouth_verts = {v for f in mouth_faces for v in f.verts}
     for v in inner_mouth_verts:
         nx_f = clamp(abs(v.co.x) / max(0.01, spec.mouth_width), 0.0, 1.25)
         sz = smile_z_at(v.co.x)
-        # Taper lip opening smoothly to ZERO at corners (almond smile shape `<===>`, ZERO boxy slot!)
-        corner_pinch = 1.0 - smoothstep(0.45, 0.98, nx_f)
-        dz_sign = 1.0 if v.co.z >= sz else -1.0
-        # Tiny 0.6mm closed-lip contact line at rest!
-        v.co.z = sz + dz_sign * 0.0006 * corner_pinch
-        v.co.y += 0.0028 + 0.0035 * (nx_f * nx_f)
+        corner_pinch = 1.0 - smoothstep(0.38, 0.96, nx_f)
+        is_upper = v.co.z >= sz
+        v.co.z = sz + (0.0005 if is_upper else -0.0005) * corner_pinch
+        v.co.y += 0.0018 + 0.0024 * (nx_f * nx_f)
 
-    # Extrude sealed recessed inner mouth pocket inward along +Y (opens warmly when Jaw rotates!)
+    # Single lean recessed inner mouth pocket — tag strictly interior cavity verts via deform layer!
+    deform_layer = bm.verts.layers.deform.verify()
     ext1 = bmesh.ops.extrude_face_region(bm, geom=mouth_faces)
     ext1_verts = [e for e in ext1["geom"] if isinstance(e, bmesh.types.BMVert)]
-    ext1_faces = [e for e in ext1["geom"] if isinstance(e, bmesh.types.BMFace)]
     for v in ext1_verts:
         sz = smile_z_at(v.co.x)
-        v.co.x *= 0.86
-        v.co.y += 0.015
-        v.co.z = sz + (0.0045 if v.co.z >= sz else -0.0045)
+        is_upper = v.co.z >= sz
+        v.co.x *= 0.80
+        v.co.y += 0.022
+        v.co.z = sz + (0.0052 if is_upper else -0.0052)
+        v[deform_layer][0] = 1.0
 
-    ext2 = bmesh.ops.extrude_face_region(bm, geom=ext1_faces)
-    ext2_verts = [e for e in ext2["geom"] if isinstance(e, bmesh.types.BMVert)]
-    for v in ext2_verts:
-        sz = smile_z_at(v.co.x)
-        v.co.x *= 0.72
-        v.co.y += 0.018
-        v.co.z = sz + (0.0065 if v.co.z >= sz else -0.0065)
+    # Create head object with temporary "_cavity" vertex group so Catmull-Clark Subsurf interpolates it cleanly!
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    head_mesh_raw = bpy.data.meshes.new(f"{prefix}_HeadMesh")
+    bm.to_mesh(head_mesh_raw)
+    bm.free()
+    head_obj = bpy.data.objects.new(f"{prefix}_HeadMesh", head_mesh_raw)
+    col.objects.link(head_obj)
+    head_mesh_raw.materials.append(mats["Mat_Skin"])
+    head_obj.vertex_groups.new(name="_cavity")
+    set_smooth_shading(head_mesh_raw)
+    apply_subsurf_to_mesh(head_obj, levels=1)
 
-    # Apply TRUE Catmull-Clark Subdivision Surface Level 2!
-    head_obj = create_mesh_object(f"{prefix}_HeadMesh", bm, mats["Mat_Skin"], col, subsurf=2, uv_scale=3.0)
-
-    # -------------------------------------------------------------------------
-    # STAGE 2: FINE PIXAR ANATOMICAL SCULPT POLISH ON SUBSURF L2 VERTICES
-    # -------------------------------------------------------------------------
+    # Read exact interpolated cavity weights (1.0 strictly inside mouth pocket, 0.0 on all exterior skin!)
     hmesh = head_obj.data
-    nose_tip_pos = Vector((0.0, -(ry * 1.03 + spec.nose_proj), nose_tip_z))
-
+    cavity_vg_idx = head_obj.vertex_groups["_cavity"].index
+    cavity_weights: List[float] = []
     for v in hmesh.vertices:
+        cw = 0.0
+        for g in v.groups:
+            if g.group == cavity_vg_idx:
+                cw = g.weight
+                break
+        cavity_weights.append(cw)
+    head_obj.vertex_groups.clear()
+
+    # -------------------------------------------------------------------------
+    # STAGE 2: HIGH-PRECISION ANATOMICAL SCULPT POLISH ON SUBSURF L1 VERTICES
+    # -------------------------------------------------------------------------
+    nose_tip_pos = Vector((0.0, -(ry * 0.98 + spec.nose_proj), nose_tip_z))
+
+    for vi, v in enumerate(hmesh.vertices):
         p = v.co.copy()
         sz_cur = smile_z_at(p.x)
-        in_cavity = abs(p.x) < spec.mouth_width * 1.15 and abs(p.z - sz_cur) < 0.022 and p.y > -(ry * 0.79)
+        in_cavity = cavity_weights[vi] > 0.20
         if p.y < 0.0 and not in_cavity:
-            # 1. Precision orbital socket + smiling soft lower eyelid cushion!
-            for ec in (eye_center_l, eye_center_r):
+            # 1. Precision Anatomical Orbital Socket + Hugged Lower Eyelid Rim + Tear Trough
+            for sx, ec in ((+1.0, eye_center_l), (-1.0, eye_center_r)):
                 dv = p - ec
                 d_xz = math.hypot(dv.x, dv.z)
-                if d_xz < spec.eye_radius * 1.38 and p.y < ec.y + spec.eye_radius * 0.85:
-                    w_sock = gauss2(dv.x, dv.z, spec.eye_radius * 0.85, spec.eye_radius * 0.72)
-                    target_y = ec.y + spec.eye_radius * 0.28
+                if d_xz < spec.eye_radius * 1.65 and p.y < ec.y + spec.eye_radius * 0.80:
+                    w_sock = gauss2(dv.x, dv.z, spec.eye_radius * 0.88, spec.eye_radius * 0.72)
+                    target_y = ec.y + spec.eye_radius * 0.24
                     if p.y < target_y:
-                        p.y = lerp(p.y, target_y, w_sock * 0.85)
-                    # Warm gentle smiling lower lid rim hugging eyeball bottom cleanly!
-                    w_lowlid = gauss2(dv.x, dv.z + spec.eye_radius * 0.80, spec.eye_radius * 0.88, spec.eye_radius * 0.28)
-                    p.y -= 0.0062 * w_lowlid
-                    p.z += 0.0026 * w_lowlid
+                        p.y = lerp(p.y, target_y, w_sock * 0.90)
+                    w_upfold = gauss2(dv.x, dv.z - spec.eye_radius * 0.88, spec.eye_radius * 0.96, spec.eye_radius * 0.30)
+                    p.y -= 0.0038 * w_upfold
+                    arch_z = -spec.eye_radius * (0.56 - 0.18 * clamp((dv.x / (spec.eye_radius * 1.05)) ** 2, 0.0, 1.0))
+                    w_lowlid = gauss2(dv.x, dv.z - arch_z, spec.eye_radius * 0.92, spec.eye_radius * 0.25)
+                    lid_target_y = ec.y - spec.eye_radius * 0.86
+                    if p.y > lid_target_y:
+                        p.y = lerp(p.y, lid_target_y, w_lowlid * 0.65)
+                    p.y -= 0.0022 * w_lowlid
+                    p.z += 0.0012 * w_lowlid
 
-            # 2. Appealing Sculpted Storybook Nose (Sleek Bridge + Soft Rounded Tip + Delicate Wings!)
-            w_ntip = gauss2(p.x, p.z - nose_tip_z, spec.nose_width * 0.56, spec.nose_width * 0.50)
-            p.y -= spec.nose_proj * 0.36 * w_ntip
-            p.z += spec.nose_upturn * 0.40 * w_ntip
-
-            if nose_tip_z < p.z < eye_z + 0.015:
+            # 2. Refined Human Nasal Anatomy (Crisp Narrow Bridge, Sculpted Tip, Tucked Alae!)
+            if nose_tip_z - 0.004 < p.z < eye_z + 0.010:
                 t_b = clamp((p.z - nose_tip_z) / max(0.01, (eye_z - nose_tip_z)), 0.0, 1.0)
-                w_br = gauss(p.x, spec.nose_width * lerp(0.46, 0.32, t_b)) * math.sin(t_b * math.pi)
-                p.y -= spec.nose_proj * 0.26 * w_br
+                bridge_sigma = spec.nose_width * lerp(0.42, 0.28, t_b)
+                dorsal_profile = math.sin(clamp(t_b * 0.94 + 0.06, 0.0, 1.0) * math.pi)
+                w_br = gauss(p.x, bridge_sigma) * dorsal_profile
+                p.y -= spec.nose_proj * 0.40 * w_br
 
-            # Subtle delicate nostril wings
+            w_ntip = gauss2(p.x, p.z - nose_tip_z, spec.nose_width * 0.43, spec.nose_width * 0.36)
+            p.y -= spec.nose_proj * 0.50 * w_ntip
+            p.z += spec.nose_upturn * 0.55 * w_ntip
+
+            w_under = gauss2(p.x, p.z - subnasale_z, spec.nose_width * 0.52, 0.0040)
+            p.y += spec.nose_proj * 0.22 * w_under
+
             for sx in (-1.0, 1.0):
-                ala_x = sx * spec.nose_width * 0.64
-                w_ala = gauss2(p.x - ala_x, p.z - (nose_tip_z - 0.0018), spec.nose_width * 0.34, spec.nose_width * 0.26)
-                p.y -= spec.nose_proj * 0.14 * w_ala
+                ala_x = sx * spec.nose_width * 0.62
+                w_ala = gauss2(p.x - ala_x, p.z - (nose_tip_z - 0.0024), spec.nose_width * 0.25, spec.nose_width * 0.20)
+                p.y -= spec.nose_proj * 0.24 * w_ala
                 p.x += sx * spec.nose_width * 0.09 * w_ala
+                w_crease = gauss2(p.x - sx * spec.nose_width * 0.85, p.z - (nose_tip_z - 0.0010), 0.0028, 0.0042)
+                p.y += 0.0021 * w_crease
 
-            # 3. Sculpted Smiling Lips (Warm Natural Cushion Tapering Softly into Gentle Smile Corners!)
+            # 3. Naturalistic Human Lips (Smooth Cupid's Bow, Philtrum, Soft Lower Lip Pillow!)
             nx_m = clamp(abs(p.x) / max(0.01, spec.mouth_width), 0.0, 1.3)
-            lip_taper = (1.0 - smoothstep(0.55, 1.06, nx_m)) ** 0.72
-            # Soft philtrum groove
-            w_phil = gauss2(p.x, p.z - (mouth_z + 0.013), 0.0042, 0.0058)
-            p.y += 0.0014 * w_phil
-            # Upper lip vermilion crest + gentle Cupid's bow
-            w_ulip = gauss(p.z - (sz_cur + 0.0044), 0.0038) * lip_taper
-            cupid = 1.0 - 0.14 * gauss(p.x, 0.0042) + 0.16 * gauss(abs(p.x) - 0.0085, 0.0052)
-            p.y -= spec.lip_fullness * 0.48 * w_ulip * cupid
-            # Lower lip full warm pillow
-            w_llip = gauss(p.z - (sz_cur - 0.0050), 0.0048) * (1.0 - smoothstep(0.46, 0.96, nx_m))
-            p.y -= spec.lip_fullness * 0.56 * w_llip
-            # Soft joyful smile lift at corners (gentle, never pinched!)
+            lip_taper_u = (1.0 - smoothstep(0.46, 1.02, nx_m)) ** 0.82
+            lip_taper_l = (1.0 - smoothstep(0.36, 0.92, nx_m)) ** 0.86
+
+            w_phil = gauss2(p.x, p.z - (mouth_z + 0.0105), 0.0032, 0.0046)
+            p.y += 0.0015 * w_phil
             for sx in (-1.0, 1.0):
-                w_corn = gauss2(p.x - sx * spec.mouth_width * 0.96, p.z - sz_cur, 0.0095, 0.0075)
-                p.z += spec.smile_lift * 0.42 * w_corn
-                p.y += 0.0018 * w_corn
+                w_pcol = gauss2(p.x - sx * 0.0052, p.z - (mouth_z + 0.010), 0.0024, 0.0045)
+                p.y -= 0.0008 * w_pcol
+
+            cupid_z = 0.0008 * gauss(abs(p.x) - 0.0058, 0.0036) - 0.0006 * gauss(p.x, 0.0030)
+            w_ulip = gauss(p.z - (sz_cur + 0.0038 + cupid_z), 0.0032) * lip_taper_u
+            cupid_proj = 1.0 + 0.14 * gauss(p.x, 0.0038) + 0.10 * gauss(abs(p.x) - 0.0060, 0.0038)
+            p.y -= spec.lip_fullness * 0.44 * w_ulip * cupid_proj
+
+            w_llip = gauss(p.z - (sz_cur - 0.0044), 0.0038) * lip_taper_l
+            p.y -= spec.lip_fullness * 0.48 * w_llip
+
+            for sx in (-1.0, 1.0):
+                w_corn = gauss2(p.x - sx * spec.mouth_width * 0.96, p.z - sz_cur, 0.0078, 0.0058)
+                p.z += spec.smile_lift * 0.30 * w_corn
+                p.y += 0.0020 * w_corn
+
+            for sx in (-1.0, 1.0):
+                t_nl = clamp((nose_tip_z - p.z) / max(0.01, (nose_tip_z - mouth_z + 0.010)), 0.0, 1.0)
+                if 0.05 < t_nl < 0.95:
+                    nl_x = sx * lerp(spec.nose_width * 0.85, spec.mouth_width * 1.16, t_nl)
+                    w_nl = gauss(p.x - nl_x, 0.0052) * math.sin(t_nl * math.pi)
+                    p.y += 0.0012 * w_nl
 
         v.co = p
 
     hmesh.update()
+    generate_cylindrical_head_uvs(hmesh, Vector((0.0, 0.0, cz)), scale=3.2)
     set_smooth_shading(hmesh)
 
     # -------------------------------------------------------------------------
-    # STAGE 3: PAINTERLY VERTEX-COLOR AIRBRUSH ON `Mat_Skin` ("Color")
+    # STAGE 3: NATURALISTIC 1898 PORTRAIT VERTEX-COLOR SHADING ON `Mat_Skin`
     # -------------------------------------------------------------------------
     ca = ensure_color_attribute(hmesh, (1.0, 1.0, 1.0, 1.0))
 
     col_neutral = (1.00, 0.99, 0.98, 1.0)
-    col_blush = rgb_srgb(1.00, 0.72, 0.68)
-    col_nose_rosy = rgb_srgb(1.00, 0.77, 0.73)
-    col_lip_upper = rgb_srgb(0.76, 0.36, 0.38)
-    col_lip_lower = rgb_srgb(0.85, 0.44, 0.44)
-    col_lip_crease = rgb_srgb(0.54, 0.22, 0.23)
-    col_mouth_inner = rgb_srgb(0.36, 0.11, 0.13)
-    col_ao_warm = rgb_srgb(0.78, 0.65, 0.61)
+    col_forehead_warm = rgb_srgb(1.00, 0.96, 0.90)
+    col_blush = rgb_srgb(0.96, 0.74, 0.70)
+    col_nose_rosy = rgb_srgb(0.96, 0.78, 0.74)
+    col_lip_upper = rgb_srgb(0.72, 0.40, 0.41)
+    col_lip_lower = rgb_srgb(0.83, 0.51, 0.50)
+    col_lip_crease = rgb_srgb(0.50, 0.24, 0.24)
+    col_mouth_inner = rgb_srgb(0.28, 0.09, 0.11)
+    col_ao_warm = rgb_srgb(0.74, 0.61, 0.57)
+    col_nostril_ao = rgb_srgb(0.54, 0.40, 0.38)
+    col_stubble = rgb_srgb(0.80, 0.78, 0.77)
 
     v_colors: List[Tuple[float, float, float, float]] = []
-    for v in hmesh.vertices:
+    for vi, v in enumerate(hmesh.vertices):
         p = v.co
         c = col_neutral
         sz_cur = smile_z_at(p.x)
 
-        # Deep inner mouth cavity ONLY!
-        in_cavity = abs(p.x) < spec.mouth_width * 1.05 and abs(p.z - sz_cur) < 0.020 and p.y > -(ry * 0.80)
-        if in_cavity:
-            depth_t = smoothstep(-(ry * 0.84), -(ry * 0.66), p.y)
+        cw = cavity_weights[vi]
+        if cw > 0.35:
+            depth_t = smoothstep(0.35, 0.92, cw)
             c = mix_rgba(col_lip_upper, col_mouth_inner, depth_t)
             v_colors.append(c)
             continue
 
         if p.y < ry * 0.25:
-            # 1. Soft rosy winter cheek glow across cheekbone apples
+            # 0. Subtle warm golden forehead + subtle temple/cheekbone sculptural contour
+            w_fh = smoothstep(eye_z + 0.008, eye_z + 0.055, p.z) * smoothstep(0.0, -ry * 0.65, p.y)
+            c = mix_rgba(c, col_forehead_warm, w_fh * 0.32)
+
+            # Soft sculptural shading along sides of nasal bridge & temples for 3D portrait readability
             for sx in (-1.0, 1.0):
-                w_blush = gauss2(p.x - sx * rx * 0.52, p.z - (nose_tip_z - 0.002), rx * 0.35, rz * 0.22)
-                w_blush *= smoothstep(0.05, -ry * 0.55, p.y)
-                c = mix_rgba(c, col_blush, w_blush * spec.blush_strength)
+                if nose_tip_z - 0.002 < p.z < eye_z + 0.006:
+                    w_nside = gauss(p.x - sx * spec.nose_width * 0.62, 0.0048) * smoothstep(-ry * 0.65, -ry * 0.92, p.y)
+                    c = mix_rgba(c, col_ao_warm, w_nside * 0.16)
+                w_hollow = gauss2(p.x - sx * rx * 0.68, p.z - (mouth_z + 0.006), rx * 0.24, rz * 0.22) * smoothstep(0.05, -ry * 0.55, p.y)
+                c = mix_rgba(c, col_ao_warm, w_hollow * 0.15)
 
-            # 2. Subtle warm winter-chill rosy nose tip
-            w_nrosy = gauss2(p.x, p.z - nose_tip_z, spec.nose_width * 0.85, spec.nose_width * 0.75)
-            w_nrosy *= smoothstep(-ry * 0.72, -ry * 1.00, p.y)
-            c = mix_rgba(c, col_nose_rosy, w_nrosy * spec.blush_strength * 0.65)
+            # 1. Natural winter-air rosy flush across cheekbones
+            for sx in (-1.0, 1.0):
+                w_blush = gauss2(p.x - sx * rx * 0.52, p.z - (nose_tip_z + 0.002), rx * 0.32, rz * 0.20)
+                w_blush *= smoothstep(0.02, -ry * 0.55, p.y)
+                c = mix_rgba(c, col_blush, w_blush * spec.blush_strength * 0.80)
 
-            # 3. Clean warm sculpted smiling lips hugging the curved smile arch!
-            if p.y < -(ry * 0.78):
+            # 2. Delicate cold-air warmth on nose tip
+            w_nrosy = gauss2(p.x, p.z - nose_tip_z, spec.nose_width * 0.68, spec.nose_width * 0.62)
+            w_nrosy *= smoothstep(-ry * 0.78, -ry * 1.00, p.y)
+            c = mix_rgba(c, col_nose_rosy, w_nrosy * spec.blush_strength * 0.44)
+
+            # 3. Realistic nostril underside occlusion
+            for sx in (-1.0, 1.0):
+                w_nost = gauss2(p.x - sx * spec.nose_width * 0.35, p.z - (subnasale_z + 0.0018), spec.nose_width * 0.22, 0.0025)
+                w_nost *= smoothstep(-ry * 0.78, -ry * 0.96, p.y)
+                c = mix_rgba(c, col_nostril_ao, w_nost * 0.54)
+
+            # 4. Natural sculpted lip vermilion (smooth fade at corners — ZERO dark vertical slashes!)
+            if p.y < -(ry * 0.65):
                 nx_m = clamp(abs(p.x) / max(0.01, spec.mouth_width), 0.0, 1.3)
-                lip_x_u = smoothstep(1.04, 0.48, nx_m)
-                lip_x_l = smoothstep(0.94, 0.40, nx_m)
-                w_ulip = gauss(p.z - (sz_cur + 0.0046), 0.0044) * lip_x_u
-                w_llip = gauss(p.z - (sz_cur - 0.0052), 0.0054) * lip_x_l
+                lip_x_u = smoothstep(1.04, 0.42, nx_m)
+                lip_x_l = smoothstep(0.95, 0.36, nx_m)
+                cupid_c = 0.0008 * gauss(abs(p.x) - 0.0058, 0.0036) - 0.0006 * gauss(p.x, 0.0030)
+                w_ulip = gauss(p.z - (sz_cur + 0.0038 + cupid_c), 0.0034) * lip_x_u
+                w_llip = gauss(p.z - (sz_cur - 0.0045), 0.0042) * lip_x_l
                 c = mix_rgba(c, col_lip_upper, w_ulip * spec.lip_rosiness)
-                c = mix_rgba(c, col_lip_lower, w_llip * spec.lip_rosiness * 0.94)
-                # Subtle warm smile line between closed lips!
-                w_seam = gauss(p.z - sz_cur, 0.0018) * smoothstep(1.06, 0.62, nx_m)
-                c = mix_rgba(c, col_lip_crease, w_seam * 0.34)
+                c = mix_rgba(c, col_lip_lower, w_llip * spec.lip_rosiness * 0.90)
+                w_seam = gauss(p.z - sz_cur, 0.0016) * smoothstep(1.02, 0.52, nx_m)
+                c = mix_rgba(c, col_lip_crease, w_seam * 0.45)
 
-            # 4. Soft warm orbital eye-socket AO
+            # 5. Subtle male jaw/chin undertone
+            if spec.stubble_tint > 0.0:
+                w_stub = smoothstep(nose_tip_z - 0.004, mouth_z - 0.008, p.z) * smoothstep(chin_z - 0.025, chin_z + 0.005, p.z)
+                w_stub *= smoothstep(rx * 0.92, rx * 0.55, abs(p.x)) * smoothstep(0.0, -ry * 0.50, p.y)
+                c = mix_rgba(c, col_stubble, w_stub * spec.stubble_tint)
+
+            # 6. Soft anatomical orbital socket & inner-canthus occlusion
             for ec in (eye_center_l, eye_center_r):
-                d_sock = math.hypot((p.x - ec.x) / (spec.eye_radius * 1.15), (p.z - (ec.z + 0.005)) / (spec.eye_radius * 0.92))
-                w_eye_ao = gauss(d_sock, 0.70) * smoothstep(-ry * 0.58, -ry * 0.84, p.y)
+                d_sock = math.hypot((p.x - ec.x) / (spec.eye_radius * 1.24), (p.z - (ec.z + 0.004)) / (spec.eye_radius * 0.98))
+                w_eye_ao = gauss(d_sock, 0.68) * smoothstep(-ry * 0.58, -ry * 0.84, p.y)
                 c = mix_rgba(c, col_ao_warm, w_eye_ao * 0.38)
 
-            # 5. Delicate shadow strictly UNDERNEATH the nose tip
-            w_unose = gauss2(p.x, p.z - (nose_tip_z - 0.0105), spec.nose_width * 0.55, 0.0030)
-            c = mix_rgba(c, col_ao_warm, w_unose * 0.26)
+            # 7. Subtle under-nose & labiomental shadow
+            w_unose = gauss2(p.x, p.z - (subnasale_z - 0.002), spec.nose_width * 0.58, 0.0032)
+            c = mix_rgba(c, col_ao_warm, w_unose * 0.28)
+            w_lm = gauss2(p.x, p.z - (mouth_z - 0.013), spec.mouth_width * 0.60, 0.0038)
+            c = mix_rgba(c, col_ao_warm, w_lm * 0.22)
 
-        # Gentle under-chin & neck shadow
+        # Gentle under-chin & neck AO
         w_chin_ao = smoothstep(chin_z + 0.008, chin_z - 0.032, p.z) * smoothstep(spec.neck_z - 0.01, chin_z - 0.014, p.z)
-        c = mix_rgba(c, col_ao_warm, w_chin_ao * 0.42)
+        c = mix_rgba(c, col_ao_warm, w_chin_ao * 0.46)
         v_colors.append(c)
 
     for poly in hmesh.polygons:
@@ -809,65 +981,72 @@ def build_sculpted_head_and_face(
     parts.append((head_obj, "HEAD"))
 
     # -------------------------------------------------------------------------
-    # B. CONTOURED EARS (Lean Smooth Analytical Mesh — ~200 tris total!)
+    # B. ANATOMICAL EARS (Natural Helix/Concha/Lobe, Lean ~144 tris total!)
     # -------------------------------------------------------------------------
-    ear_z = eye_z - spec.nose_len * 0.46
-    ear_y = ry * 0.06
+    ear_z = eye_z - spec.nose_len * 0.42
+    ear_y = ry * 0.08
     ear_x_base = rx * 0.94
 
     for side, sx in (("L", +1.0), ("R", -1.0)):
         bm_e = bmesh.new()
-        ear_h, ear_d, ear_w = rz * 0.245, ry * 0.135, rx * 0.125
-        bmesh.ops.create_uvsphere(bm_e, u_segments=10, v_segments=7, radius=1.0)
+        ear_h, ear_d, ear_w = rz * 0.245, ry * 0.130, rx * 0.115
+        bmesh.ops.create_uvsphere(bm_e, u_segments=8, v_segments=6, radius=1.0)
         for v in bm_e.verts:
             ux, uy, uz = v.co.x, v.co.y, v.co.z
-            lobe_taper = lerp(0.76, 1.06, smoothstep(-1.0, 0.6, uz))
+            lobe_taper = lerp(0.72, 1.08, smoothstep(-1.0, 0.6, uz))
             px, py, pz = ux * ear_w, uy * ear_d * lobe_taper, uz * ear_h
             if sx * ux > 0.0:
-                concha = gauss2(uy + 0.12, uz - 0.05, 0.55, 0.55)
-                px -= sx * ear_w * 0.60 * concha
-                px += sx * ear_w * 0.26 * smoothstep(0.45, 0.92, math.hypot(uy, uz))
-            py += 0.005 * (uz + 0.4)
-            px += sx * 0.004 * smoothstep(-0.3, 0.9, uy)
+                concha = gauss2(uy + 0.10, uz - 0.04, 0.54, 0.54)
+                px -= sx * ear_w * 0.62 * concha
+                px += sx * ear_w * 0.28 * smoothstep(0.45, 0.92, math.hypot(uy, uz))
+            py += 0.0055 * (uz + 0.35)
+            px += sx * 0.0035 * smoothstep(-0.3, 0.9, uy)
             v.co = Vector((sx * ear_x_base + px, ear_y + py, ear_z + pz))
         ear_obj = create_mesh_object(f"{prefix}_Ear_{side}", bm_e, mats["Mat_Skin"], col, subsurf=0, uv_scale=4.0)
         ca_e = ensure_color_attribute(ear_obj.data, col_neutral)
         for poly in ear_obj.data.polygons:
             for li in poly.loop_indices:
                 vp = ear_obj.data.vertices[ear_obj.data.loops[li].vertex_index].co
-                d_con = math.hypot((vp.y - (ear_y - 0.002)) / (ear_d * 0.6), (vp.z - ear_z) / (ear_h * 0.55))
-                ce = mix_rgba(col_neutral, col_ao_warm, gauss(d_con, 0.72) * 0.52)
-                ce = mix_rgba(ce, col_blush, smoothstep(ear_z, ear_z - ear_h, vp.z) * spec.blush_strength * 0.48)
+                d_con = math.hypot((vp.y - (ear_y - 0.002)) / (ear_d * 0.58), (vp.z - ear_z) / (ear_h * 0.54))
+                ce = mix_rgba(col_neutral, col_ao_warm, gauss(d_con, 0.72) * 0.56)
+                ce = mix_rgba(ce, col_blush, smoothstep(ear_z, ear_z - ear_h, vp.z) * spec.blush_strength * 0.40)
                 ca_e.data[li].color = ce
         parts.append((ear_obj, "HEAD"))
 
     # -------------------------------------------------------------------------
-    # C. GLOSSY SPARKLING EYEBALLS (`Mat_Eyes`: Sclera + Iris + Limbal + Pupil!)
+    # C. REALISTIC HUMAN EYEBALLS (`Mat_Eyes`: Natural Sclera-to-Iris Ratio!)
+    #    ~29 deg iris half-angle, ~12 deg pupil, fibrous stroma + rich limbus!
     # -------------------------------------------------------------------------
-    col_sclera = rgb_srgb(0.97, 0.95, 0.92)
-    col_sclera_ao = rgb_srgb(0.76, 0.72, 0.74)
+    col_sclera = rgb_srgb(0.95, 0.93, 0.90)
+    col_sclera_corner = rgb_srgb(0.84, 0.71, 0.69)
+    col_sclera_ao = rgb_srgb(0.71, 0.66, 0.67)
     col_iris_in = rgb_srgb(*spec.iris_rgb_inner)
     col_iris_out = rgb_srgb(*spec.iris_rgb_outer)
-    col_limbal = rgb_srgb(
-        spec.iris_rgb_outer[0] * 0.28,
-        spec.iris_rgb_outer[1] * 0.28,
-        spec.iris_rgb_outer[2] * 0.32,
+    col_collarette = rgb_srgb(
+        clamp(spec.iris_rgb_inner[0] * 1.18 + 0.08, 0.0, 0.95),
+        clamp(spec.iris_rgb_inner[1] * 1.08 + 0.04, 0.0, 0.95),
+        clamp(spec.iris_rgb_inner[2] * 0.85, 0.0, 0.95),
     )
-    col_pupil = rgb_srgb(0.014, 0.016, 0.026)
+    col_limbal = rgb_srgb(
+        spec.iris_rgb_outer[0] * 0.18,
+        spec.iris_rgb_outer[1] * 0.18,
+        spec.iris_rgb_outer[2] * 0.22,
+    )
+    col_pupil = rgb_srgb(0.010, 0.012, 0.018)
 
     for side, sx, ec in (("L", +1.0, eye_center_l), ("R", -1.0, eye_center_r)):
         bm_eye = bmesh.new()
-        n_seg = 14
-        rot_gaze = Matrix.Rotation(sx * math.radians(2.8), 4, "Z")
-        thetas_deg = [0.0, 10.5, 17.5, 25.0, 32.0, 37.0, 41.5, 58.0, 86.0, 128.0]
+        n_seg = 12
+        rot_gaze = Matrix.Rotation(sx * math.radians(2.2), 4, "Z")
+        thetas_deg = [0.0, 7.6, 12.0, 15.8, 22.0, 27.2, 30.2, 33.2, 56.0, 92.0, 128.0]
         rings: List[List[bmesh.types.BMVert]] = []
-        pole_front = bm_eye.verts.new(ec + (rot_gaze @ Vector((0.0, -spec.eye_radius * 1.03, 0.0))))
+        pole_front = bm_eye.verts.new(ec + (rot_gaze @ Vector((0.0, -spec.eye_radius * 1.028, 0.0))))
         for td in thetas_deg[1:]:
             th = math.radians(td)
             r_sin = math.sin(th) * spec.eye_radius
             y_cos = -math.cos(th) * spec.eye_radius
-            if td < 40.0:
-                y_cos -= 0.0008 * math.cos(th * 2.2)
+            if td < 32.0:
+                y_cos -= 0.0006 * math.cos(th * 2.7)
             ring = [
                 bm_eye.verts.new(ec + (rot_gaze @ Vector((math.cos(2.0 * math.pi * s / n_seg) * r_sin, y_cos, math.sin(2.0 * math.pi * s / n_seg) * r_sin))))
                 for s in range(n_seg)
@@ -892,41 +1071,46 @@ def build_sculpted_head_and_face(
                 vp = eye_obj.data.vertices[eye_obj.data.loops[li].vertex_index].co
                 lp = inv_gaze @ (vp - ec)
                 ang = math.degrees(math.atan2(math.hypot(lp.x, lp.z), -lp.y))
-                if ang < 17.0:
+                az_rad = math.atan2(lp.z, lp.x)
+                fibers = 0.5 + 0.5 * (0.60 * math.sin(az_rad * 6.0 + 0.4) + 0.40 * math.cos(az_rad * 10.0 - 0.7))
+                if ang < 12.2:
                     ce = col_pupil
-                elif ang < 19.5:
-                    ce = mix_rgba(col_pupil, col_iris_in, smoothstep(17.0, 19.5, ang))
-                elif ang < 33.5:
-                    ce = mix_rgba(col_iris_in, col_iris_out, smoothstep(19.5, 33.5, ang))
+                elif ang < 15.2:
+                    ce = mix_rgba(col_pupil, col_collarette, smoothstep(12.2, 15.2, ang))
+                elif ang < 26.8:
+                    t_ir = smoothstep(15.2, 26.8, ang)
+                    base_ir = mix_rgba(col_iris_in, col_iris_out, clamp(t_ir + (fibers - 0.5) * 0.30, 0.0, 1.0))
                     if lp.z > 0.0:
-                        ce = mix_rgba(ce, col_limbal, clamp(lp.z / spec.eye_radius * 0.45, 0.0, 0.36))
+                        base_ir = mix_rgba(base_ir, col_limbal, clamp(lp.z / spec.eye_radius * 0.64, 0.0, 0.46))
                     else:
-                        ce = mix_rgba(ce, (1.0, 0.96, 0.85, 1.0), clamp(-lp.z / spec.eye_radius * 0.44, 0.0, 0.34))
-                elif ang < 38.5:
-                    ce = mix_rgba(col_iris_out, col_limbal, smoothstep(33.5, 36.8, ang))
-                elif ang < 41.5:
-                    ce = mix_rgba(col_limbal, col_sclera, smoothstep(38.5, 41.5, ang))
+                        base_ir = mix_rgba(base_ir, (0.98, 0.94, 0.84, 1.0), clamp(-lp.z / spec.eye_radius * 0.34, 0.0, 0.24))
+                    ce = base_ir
+                elif ang < 30.2:
+                    ce = mix_rgba(col_iris_out, col_limbal, smoothstep(26.2, 29.4, ang))
+                elif ang < 33.4:
+                    ce = mix_rgba(col_limbal, col_sclera, smoothstep(30.2, 33.4, ang))
                 else:
-                    ao_t = smoothstep(54.0, 95.0, ang) * 0.62
-                    top_ao = smoothstep(0.0, spec.eye_radius * 0.78, lp.z) * 0.22
-                    ce = mix_rgba(col_sclera, col_sclera_ao, clamp(ao_t + top_ao, 0.0, 0.74))
+                    corner_t = smoothstep(42.0, 82.0, ang) * 0.44
+                    ao_t = smoothstep(52.0, 96.0, ang) * 0.52
+                    top_ao = smoothstep(0.0, spec.eye_radius * 0.72, lp.z) * 0.30
+                    ce = mix_rgba(col_sclera, col_sclera_corner, corner_t)
+                    ce = mix_rgba(ce, col_sclera_ao, clamp(ao_t + top_ao, 0.0, 0.72))
                 ca_eye.data[li].color = ce
         parts.append((eye_obj, "HEAD"))
 
     # -------------------------------------------------------------------------
-    # D. BRIGHT ALERT CURVED UPPER EYELID SHELLS (Smooth Analytical Sphere Shell!)
-    #    Centered EXACTLY at eyeball center -> rotating +X lowers cleanly!
+    # D. SLEEK ANATOMICAL UPPER EYELID SHELLS (Thin Realistic Fold & Blink!)
+    #    Centered at eyeball center -> +0.76 rad (~43.5 deg) closes smoothly!
     # -------------------------------------------------------------------------
-    col_lash = rgb_srgb(0.15, 0.10, 0.08)
+    col_lash = rgb_srgb(0.11, 0.07, 0.06)
     for side, sx, ec in (("L", +1.0, eye_center_l), ("R", -1.0, eye_center_r)):
         bm_lid = bmesh.new()
-        r_in = spec.eye_radius + 0.0014
-        r_out = spec.eye_radius + 0.0040
-        n_az, n_el = 11, 5
-        az_min, az_max = math.radians(-62.0), math.radians(+62.0)
-        # Relaxed soulful upper eyelid resting cleanly over top ~15% of iris (never startled!)
-        el_rest_bottom = math.radians(21.0)
-        el_top = math.radians(118.0)
+        r_in = spec.eye_radius + 0.0007
+        r_out = spec.eye_radius + 0.0020
+        n_az, n_el = 9, 4
+        az_min, az_max = math.radians(-58.0), math.radians(+58.0)
+        el_rest_bottom = math.radians(spec.eyelid_rest_deg)
+        el_top = math.radians(106.0)
 
         outer_grid, inner_grid = [], []
         for j in range(n_el):
@@ -935,18 +1119,19 @@ def build_sculpted_head_and_face(
             for i in range(n_az):
                 uf = i / (n_az - 1)
                 az = lerp(az_min, az_max, uf)
-                arch_drop = math.radians(19.0) * ((2.0 * uf - 1.0) ** 2)
-                outer_t = smoothstep(0.55, 1.0, uf if sx > 0 else (1.0 - uf))
-                wing_lift = spec.lash_wing * math.radians(7.0) * outer_t
+                u_centered = (2.0 * uf - 1.0) + (0.10 if sx > 0 else -0.10)
+                arch_drop = math.radians(21.0) * (u_centered ** 2)
+                outer_t = smoothstep(0.62, 1.0, uf if sx > 0 else (1.0 - uf))
+                wing_lift = spec.lash_wing * math.radians(4.5) * outer_t
                 el_bot = el_rest_bottom - arch_drop + wing_lift
                 el = lerp(el_bot, el_top, tf)
 
-                lash_flare = 0.0014 * (1.0 - smoothstep(0.0, 0.28, tf))
-                if outer_t > 0.2 and j == 0:
-                    lash_flare += spec.lash_wing * 0.0020 * outer_t
+                lash_flare = 0.0006 * (1.0 - smoothstep(0.0, 0.25, tf))
+                if outer_t > 0.25 and j == 0:
+                    lash_flare += spec.lash_wing * 0.0009 * outer_t
 
                 dir_v = Vector((math.sin(az) * math.cos(el), -math.cos(az) * math.cos(el), math.sin(el)))
-                ro = r_in + (r_out - r_in) * lerp(1.0, 0.45, smoothstep(0.4, 1.0, tf)) + lash_flare
+                ro = r_in + (r_out - r_in) * lerp(1.0, 0.35, smoothstep(0.35, 1.0, tf)) + lash_flare
                 row_o.append(bm_lid.verts.new(ec + dir_v * ro))
                 row_i.append(bm_lid.verts.new(ec + dir_v * r_in))
             outer_grid.append(row_o)
@@ -971,42 +1156,48 @@ def build_sculpted_head_and_face(
                 dv = vp - ec
                 el_deg = math.degrees(math.asin(clamp(dv.z / max(1e-5, dv.length), -1.0, 1.0)))
                 az_deg = math.degrees(math.atan2(dv.x, -dv.y))
-                rim_target = 21.0 - 18.5 * ((az_deg / 62.0) ** 2)
-                w_lash = smoothstep(rim_target + 8.5, rim_target + 1.5, el_deg)
-                w_crease = gauss(el_deg - 56.0, 12.0) * 0.25
+                u_norm = clamp(az_deg / 58.0, -1.0, 1.0) + (0.10 if sx > 0 else -0.10)
+                rim_target = spec.eyelid_rest_deg - 21.0 * (u_norm ** 2)
+                w_lash = smoothstep(rim_target + 7.5, rim_target + 1.0, el_deg)
+                w_crease = gauss(el_deg - (spec.eyelid_rest_deg + 32.0), 10.0) * 0.36
                 cl = mix_rgba(col_neutral, col_ao_warm, w_crease)
-                cl = mix_rgba(cl, col_lash, w_lash * 0.92)
+                cl = mix_rgba(cl, col_lash, w_lash * (0.90 if spec.lash_wing > 0.2 else 0.78))
                 ca_lid.data[li].color = cl
         parts.append((lid_obj, f"EYELID_{side}"))
 
     # -------------------------------------------------------------------------
-    # E. WARM FRIENDLY SCULPTED 3D ARCHED EYEBROWS (Relaxed Cheerful Arch!)
+    # E. SLEEK ANATOMICAL EYEBROWS (Flat Contoured Ribbon Hugging Brow Bone!)
     # -------------------------------------------------------------------------
     brow_mat = mats[spec.brow_mat]
     for side, sx, ec in (("L", +1.0, eye_center_l), ("R", -1.0, eye_center_r)):
         bm_b = bmesh.new()
-        n_seg = 9
+        n_seg = 8
         brow_rings = []
-        brow_base_z = ec.z + spec.eye_radius * 1.44
+        brow_base_z = ec.z + spec.eye_radius * 1.48
         for i in range(n_seg):
             t = i / (n_seg - 1)
-            bx = sx * lerp(spec.eye_sep * 0.36, spec.eye_sep * 1.58, t)
-            # Cheerful, relaxed warm arch (slightly higher in middle & outer arch — NEVER worried/flat!)
-            arch = spec.brow_arch * 1.25 * math.sin(math.pi * (t ** 0.72))
-            bz = brow_base_z + arch - 0.0012 * (t ** 2)
-            by = -(ry * 0.968) + 0.017 * ((bx / rx) ** 2) - spec.brow_strength * 0.45
-            rad_z = spec.brow_thickness * lerp(0.86, 0.32, smoothstep(0.55, 1.0, t)) * (0.65 + 0.35 * math.sin(math.pi * clamp(t * 1.1, 0.0, 1.0)))
-            rad_y = rad_z * 0.72
-            if i == 0 or i == n_seg - 1:
-                rad_z *= 0.42
-                rad_y *= 0.42
+            bx = sx * lerp(spec.eye_sep * 0.36, spec.eye_sep * 1.56, t)
+            # Authentic human brow arch: rises subtly to lateral third (~t=0.65), tapers cleanly to temple
+            arch = spec.brow_arch * math.sin(math.pi * (t ** 0.80))
+            bz = brow_base_z + arch - 0.0022 * (t ** 2.2)
+            # Hug tightly against supraorbital bone curvature (ZERO floating caterpillars!)
+            by = -(ry * 0.962) + 0.022 * ((bx / rx) ** 2) - spec.brow_strength * 0.70
+            rad_z = spec.brow_thickness * lerp(0.95, 0.28, smoothstep(0.45, 1.0, t)) * (0.60 + 0.40 * math.sin(math.pi * clamp(t * 1.08, 0.0, 1.0)))
+            # Flattened ribbon profile along Y so brows sit cleanly on skin!
+            rad_y = rad_z * 0.44
+            if i == 0:
+                rad_z *= 0.65
+                rad_y *= 0.55
+            elif i == n_seg - 1:
+                rad_z *= 0.30
+                rad_y *= 0.35
             brow_rings.append([
-                bm_b.verts.new(Vector((bx, by + math.cos(2.0 * math.pi * k / 6) * rad_y, bz + math.sin(2.0 * math.pi * k / 6) * rad_z)))
-                for k in range(6)
+                bm_b.verts.new(Vector((bx, by + math.cos(2.0 * math.pi * k / 5) * rad_y, bz + math.sin(2.0 * math.pi * k / 5) * rad_z)))
+                for k in range(5)
             ])
         for i in range(n_seg - 1):
-            for k in range(6):
-                kn = (k + 1) % 6
+            for k in range(5):
+                kn = (k + 1) % 5
                 if sx > 0:
                     bm_b.faces.new((brow_rings[i][k], brow_rings[i + 1][k], brow_rings[i + 1][kn], brow_rings[i][kn]))
                 else:
@@ -1019,10 +1210,10 @@ def build_sculpted_head_and_face(
         "eye_l": eye_center_l,
         "eye_r": eye_center_r,
         "jaw_pivot": jaw_pivot,
-        "mouth_center": Vector((0.0, -(ry * 0.92), mouth_z)),
+        "mouth_center": Vector((0.0, -(ry * 0.90), mouth_z)),
         "nose_tip": nose_tip_pos,
-        "chin": Vector((0.0, -(ry * 0.86), chin_z)),
-        "crown": Vector((0.0, 0.0, cz + rz * 1.028)),
+        "chin": Vector((0.0, -(ry * 0.85), chin_z)),
+        "crown": Vector((0.0, 0.0, cz + rz * 1.024)),
         "head_center": Vector((0.0, 0.0, cz)),
     }
     return parts, landmarks
@@ -1040,6 +1231,7 @@ def build_tube_strand(
     twist_rate: float = 0.0,
     cap_start: bool = True,
     cap_end: bool = True,
+    uv_scale: float = 0.0,
 ) -> None:
     """Sweep elliptical tube along pts using a twist-free Parallel Transport (Bishop) frame."""
     assert len(pts) >= 2 and len(pts) == len(radii)
@@ -1088,14 +1280,29 @@ def build_tube_strand(
         ]
         rings.append(ring)
 
+    faces_grid: List[List[bmesh.types.BMFace]] = []
     for i in range(len(rings) - 1):
+        f_row: List[bmesh.types.BMFace] = []
         for k in range(n_sides):
             kn = (k + 1) % n_sides
-            bm.faces.new((rings[i][k], rings[i + 1][k], rings[i + 1][kn], rings[i][kn]))
+            f_row.append(bm.faces.new((rings[i][k], rings[i + 1][k], rings[i + 1][kn], rings[i][kn])))
+        faces_grid.append(f_row)
+
+    if uv_scale > 0.0:
+        assign_quad_grid_uvs(bm, faces_grid, rings, closed_u=True, uv_scale=uv_scale)
+
     if cap_start:
-        bm.faces.new(list(reversed(rings[0])))
+        f_s = bm.faces.new(list(reversed(rings[0])))
+        if uv_scale > 0.0:
+            uv_layer = bm.loops.layers.uv.verify()
+            for lp in f_s.loops:
+                lp[uv_layer].uv = (lp.vert.co.x * uv_scale, lp.vert.co.y * uv_scale)
     if cap_end:
-        bm.faces.new(list(rings[-1]))
+        f_e = bm.faces.new(list(rings[-1]))
+        if uv_scale > 0.0:
+            uv_layer = bm.loops.layers.uv.verify()
+            for lp in f_e.loops:
+                lp[uv_layer].uv = (lp.vert.co.x * uv_scale, lp.vert.co.y * uv_scale)
 
 
 def build_lofted_shell(
@@ -1124,26 +1331,36 @@ def build_lofted_shell(
             d.z = 0.0
             dir_in = -d.normalized() if d.length > 1e-5 else Vector((0, 0, 0))
             lip_row.append(bm.verts.new(v.co + dir_in * (turn_under_bottom * 0.45) + Vector((0, 0, -0.004))))
-            inner_row.append(bm.verts.new(v.co + dir_in * turn_under_bottom + Vector((0, 0, 0.028))))
+            inner_row.append(bm.verts.new(v.co + dir_in * turn_under_bottom + Vector((0, 0, 0.024))))
         grid.append(lip_row)
         grid.append(inner_row)
 
     u_count = n_u if closed_u else (n_u - 1)
+    faces_grid: List[List[bmesh.types.BMFace]] = []
     for v_i in range(len(grid) - 1):
+        f_row: List[bmesh.types.BMFace] = []
         for u_i in range(u_count):
             u_n = (u_i + 1) % n_u
-            bm.faces.new((grid[v_i][u_i], grid[v_i + 1][u_i], grid[v_i + 1][u_n], grid[v_i][u_n]))
+            f_row.append(bm.faces.new((grid[v_i][u_i], grid[v_i + 1][u_i], grid[v_i + 1][u_n], grid[v_i][u_n])))
+        faces_grid.append(f_row)
+
+    assign_quad_grid_uvs(bm, faces_grid, grid, closed_u=closed_u, uv_scale=uv_scale)
+    uv_layer = bm.loops.layers.uv.verify()
 
     if cap_top and closed_u:
         vt = bm.verts.new(sum((v.co for v in grid[0]), Vector((0, 0, 0))) / n_u)
         for u_i in range(n_u):
-            bm.faces.new((vt, grid[0][u_i], grid[0][(u_i + 1) % n_u]))
+            ft = bm.faces.new((vt, grid[0][u_i], grid[0][(u_i + 1) % n_u]))
+            for lp in ft.loops:
+                lp[uv_layer].uv = (lp.vert.co.x * uv_scale, lp.vert.co.y * uv_scale)
     if cap_bottom and closed_u:
         vb = bm.verts.new(sum((v.co for v in grid[-1]), Vector((0, 0, 0))) / n_u)
         for u_i in range(n_u):
-            bm.faces.new((grid[-1][u_i], vb, grid[-1][(u_i + 1) % n_u]))
+            fb = bm.faces.new((grid[-1][u_i], vb, grid[-1][(u_i + 1) % n_u]))
+            for lp in fb.loops:
+                lp[uv_layer].uv = (lp.vert.co.x * uv_scale, lp.vert.co.y * uv_scale)
 
-    return create_mesh_object(name, bm, mat, col, subsurf=subsurf, uv_scale=uv_scale)
+    return create_mesh_object(name, bm, mat, col, subsurf=subsurf, uv_scale=uv_scale, preserve_uvs=True)
 
 
 def build_thick_curved_panel(
@@ -1156,6 +1373,7 @@ def build_thick_curved_panel(
     col: bpy.types.Collection,
     subsurf: int = 0,
     uv_scale: float = 2.2,
+    inward_dir_fn: Optional[Callable[[Vector], Vector]] = None,
 ) -> bpy.types.Object:
     bm = bmesh.new()
     outer_grid, inner_grid = [], []
@@ -1163,24 +1381,49 @@ def build_thick_curved_panel(
         o_row, i_row = [], []
         for u_i in range(n_u):
             p = pt_fn(u_i, v_i)
-            rad = Vector((p.x, p.y, 0.0))
-            in_dir = -rad.normalized() if rad.length > 1e-5 else Vector((0.0, 1.0, 0.0))
+            if inward_dir_fn is not None:
+                in_dir = inward_dir_fn(p)
+            else:
+                rad = Vector((p.x, p.y, 0.0))
+                in_dir = -rad.normalized() if rad.length > 1e-5 else Vector((0.0, 1.0, 0.0))
             o_row.append(bm.verts.new(p))
             i_row.append(bm.verts.new(p + in_dir * thickness))
         outer_grid.append(o_row)
         inner_grid.append(i_row)
 
-    for v_i in range(n_v - 1):
-        for u_i in range(n_u - 1):
-            bm.faces.new((outer_grid[v_i][u_i], outer_grid[v_i + 1][u_i], outer_grid[v_i + 1][u_i + 1], outer_grid[v_i][u_i + 1]))
-            bm.faces.new((inner_grid[v_i][u_i], inner_grid[v_i][u_i + 1], inner_grid[v_i + 1][u_i + 1], inner_grid[v_i + 1][u_i]))
-        bm.faces.new((outer_grid[v_i][0], inner_grid[v_i][0], inner_grid[v_i + 1][0], outer_grid[v_i + 1][0]))
-        bm.faces.new((outer_grid[v_i][-1], outer_grid[v_i + 1][-1], inner_grid[v_i + 1][-1], inner_grid[v_i][-1]))
-    for u_i in range(n_u - 1):
-        bm.faces.new((outer_grid[0][u_i], outer_grid[0][u_i + 1], inner_grid[0][u_i + 1], inner_grid[0][u_i]))
-        bm.faces.new((outer_grid[-1][u_i], inner_grid[-1][u_i], inner_grid[-1][u_i + 1], outer_grid[-1][u_i + 1]))
+    outer_faces: List[List[bmesh.types.BMFace]] = []
+    inner_faces: List[List[bmesh.types.BMFace]] = []
+    edge_faces: List[bmesh.types.BMFace] = []
 
-    return create_mesh_object(name, bm, mat, col, subsurf=subsurf, uv_scale=uv_scale)
+    for v_i in range(n_v - 1):
+        of_row, if_row = [], []
+        for u_i in range(n_u - 1):
+            of_row.append(bm.faces.new((outer_grid[v_i][u_i], outer_grid[v_i + 1][u_i], outer_grid[v_i + 1][u_i + 1], outer_grid[v_i][u_i + 1])))
+            if_row.append(bm.faces.new((inner_grid[v_i][u_i], inner_grid[v_i][u_i + 1], inner_grid[v_i + 1][u_i + 1], inner_grid[v_i + 1][u_i])))
+        outer_faces.append(of_row)
+        inner_faces.append(if_row)
+        edge_faces.append(bm.faces.new((outer_grid[v_i][0], inner_grid[v_i][0], inner_grid[v_i + 1][0], outer_grid[v_i + 1][0])))
+        edge_faces.append(bm.faces.new((outer_grid[v_i][-1], outer_grid[v_i + 1][-1], inner_grid[v_i + 1][-1], inner_grid[v_i][-1])))
+    for u_i in range(n_u - 1):
+        edge_faces.append(bm.faces.new((outer_grid[0][u_i], outer_grid[0][u_i + 1], inner_grid[0][u_i + 1], inner_grid[0][u_i])))
+        edge_faces.append(bm.faces.new((outer_grid[-1][u_i], inner_grid[-1][u_i], inner_grid[-1][u_i + 1], outer_grid[-1][u_i + 1])))
+
+    assign_quad_grid_uvs(bm, outer_faces, outer_grid, closed_u=False, uv_scale=uv_scale)
+    uv_layer = bm.loops.layers.uv.verify()
+    # Mirror clean UVs onto inner panel face and perimeter thickness edges
+    for v_i, if_row in enumerate(inner_faces):
+        for u_i, f_in in enumerate(if_row):
+            f_out = outer_faces[v_i][u_i]
+            out_uvs = [lp[uv_layer].uv.copy() for lp in f_out.loops]
+            # inner winding reverses u/v diagonals: match corners cleanly
+            in_uvs = (out_uvs[0], out_uvs[3], out_uvs[2], out_uvs[1])
+            for lp, uv_val in zip(f_in.loops, in_uvs):
+                lp[uv_layer].uv = uv_val
+    for f_e in edge_faces:
+        for lp in f_e.loops:
+            lp[uv_layer].uv = ((lp.vert.co.x + lp.vert.co.y) * uv_scale, lp.vert.co.z * uv_scale)
+
+    return create_mesh_object(name, bm, mat, col, subsurf=subsurf, uv_scale=uv_scale, preserve_uvs=True)
 
 
 def build_continuous_sleeve(
@@ -1194,37 +1437,42 @@ def build_continuous_sleeve(
     side_sign: float,
     mat: bpy.types.Material,
     col: bpy.types.Collection,
+    puff_upper: float = 1.0,
 ) -> bpy.types.Object:
-    """Smoothly tailored organic sleeve tucked flush into sloped coat shoulder contour (ZERO step block!)."""
+    """Smoothly tailored organic sleeve tucked flush into sloped coat shoulder contour (ZERO step block or raised-arm crease!)."""
     bm = bmesh.new()
-    # Taper inner anchor gently down & inward inside coat torso so shoulder seam stays silky-flush
-    inner_anchor = shoulder_pt + Vector((-side_sign * 0.056, 0.0, -0.026))
-    deltoid_top = shoulder_pt + Vector((-side_sign * 0.014, 0.0, -0.012))
+    inner_anchor = shoulder_pt + Vector((-side_sign * 0.062, 0.0, -0.18 * r_shoulder))
+    deltoid_top = shoulder_pt + Vector((-side_sign * 0.018, 0.0, -0.26 * r_shoulder))
 
+    arm_dir = (wrist_pt - elbow_pt).normalized()
     spine_pts = [
         inner_anchor,
         deltoid_top,
-        lerp_vec(shoulder_pt, elbow_pt, 0.14),
-        lerp_vec(shoulder_pt, elbow_pt, 0.42),
-        lerp_vec(shoulder_pt, elbow_pt, 0.74),
+        lerp_vec(shoulder_pt, elbow_pt, 0.08) + Vector((0.0, 0.0, -0.18 * r_shoulder)),
+        lerp_vec(shoulder_pt, elbow_pt, 0.22),
+        lerp_vec(shoulder_pt, elbow_pt, 0.48),
+        lerp_vec(shoulder_pt, elbow_pt, 0.76),
         elbow_pt,
-        lerp_vec(elbow_pt, wrist_pt, 0.34),
-        lerp_vec(elbow_pt, wrist_pt, 0.68),
-        wrist_pt,
+        lerp_vec(elbow_pt, wrist_pt, 0.36),
+        lerp_vec(elbow_pt, wrist_pt, 0.70),
+        wrist_pt - arm_dir * 0.006,
+        wrist_pt - arm_dir * 0.002,
     ]
     radii_list = [
         (r_shoulder * 0.72, r_shoulder * 0.74),
-        (r_shoulder * 0.90, r_shoulder * 0.94),
-        (r_shoulder * 0.95, r_shoulder * 0.96),
-        (lerp(r_shoulder, r_elbow, 0.42), lerp(r_shoulder, r_elbow, 0.42)),
+        (r_shoulder * 0.88 * puff_upper, r_shoulder * 0.90 * puff_upper),
+        (r_shoulder * 0.96 * puff_upper, r_shoulder * 0.96 * puff_upper),
+        (r_shoulder * 0.95 * puff_upper, r_shoulder * 0.95 * puff_upper),
+        (lerp(r_shoulder * lerp(1.0, puff_upper, 0.45), r_elbow, 0.48), lerp(r_shoulder * lerp(1.0, puff_upper, 0.45), r_elbow, 0.48)),
         (lerp(r_shoulder, r_elbow, 0.76), lerp(r_shoulder, r_elbow, 0.76)),
         (r_elbow * 1.02, r_elbow * 0.98),
-        (lerp(r_elbow, r_wrist, 0.34), lerp(r_elbow, r_wrist, 0.34)),
-        (lerp(r_elbow, r_wrist, 0.68), lerp(r_elbow, r_wrist, 0.68)),
-        (r_wrist * 1.04, r_wrist * 1.04),
+        (lerp(r_elbow, r_wrist, 0.36), lerp(r_elbow, r_wrist, 0.36)),
+        (lerp(r_elbow, r_wrist, 0.70), lerp(r_elbow, r_wrist, 0.70)),
+        (r_wrist * 0.98, r_wrist * 0.98),
+        (r_wrist * 0.54, r_wrist * 0.54),
     ]
-    build_tube_strand(bm, spine_pts, radii_list, n_sides=12, cap_start=True, cap_end=True)
-    return create_mesh_object(name, bm, mat, col, subsurf=0, uv_scale=2.5)
+    build_tube_strand(bm, spine_pts, radii_list, n_sides=10, cap_start=True, cap_end=True, uv_scale=2.5)
+    return create_mesh_object(name, bm, mat, col, subsurf=0, uv_scale=2.5, preserve_uvs=True)
 
 
 def build_mitten_with_thumb(
@@ -1235,57 +1483,94 @@ def build_mitten_with_thumb(
     scale: float,
     mat: bpy.types.Material,
     col: bpy.types.Collection,
+    is_glove: bool = True,
 ) -> bpy.types.Object:
+    """Sleek tailored 1898 winter leather glove (or plump dome-tipped knit wool mitten) with anatomical thumb."""
     bm = bmesh.new()
     fwd = hand_dir.normalized()
-    palm_in = Vector((-side_sign * 0.82, -0.57, 0.0))
+    palm_in = Vector((-side_sign * 0.80, -0.60, 0.0))
     palm_in = (palm_in - fwd * palm_in.dot(fwd)).normalized()
     thumb_side = fwd.cross(palm_in).normalized()
     if thumb_side.y > 0.0:
         thumb_side = -thumb_side
 
-    pouch_len = 0.116 * scale
-    pouch_pts = [
-        wrist_pt - fwd * (0.014 * scale),
-        wrist_pt + fwd * (0.014 * scale),
-        wrist_pt + fwd * (0.048 * scale) + palm_in * (0.004 * scale),
-        wrist_pt + fwd * (0.082 * scale) + palm_in * (0.010 * scale),
-        wrist_pt + fwd * (0.106 * scale) + palm_in * (0.013 * scale),
-        wrist_pt + fwd * pouch_len + palm_in * (0.014 * scale),
-    ]
-    w_list = [0.028, 0.036, 0.041, 0.036, 0.026, 0.014]
-    t_list = [0.024, 0.025, 0.023, 0.019, 0.014, 0.008]
-    n_sides = 10
-    rings = [
-        [
-            bm.verts.new(p + thumb_side * (math.cos(2.0 * math.pi * k / n_sides) * rw * scale) + palm_in * (math.sin(2.0 * math.pi * k / n_sides) * rt * scale))
-            for k in range(n_sides)
+    # Keep palm center cleanly aligned with HAND_PALM_OFFSET_Y (~0.058 * scale along hand_dir!)
+    if is_glove:
+        # Tailored 1898 winter glove: slim wrist, structured knuckles, graceful rounded tapered fingers
+        pouch_len = 0.114 * scale
+        pouch_pts = [
+            wrist_pt - fwd * (0.014 * scale),
+            wrist_pt + fwd * (0.012 * scale),
+            wrist_pt + fwd * (0.044 * scale) + palm_in * (0.004 * scale),
+            wrist_pt + fwd * (0.072 * scale) + palm_in * (0.011 * scale),
+            wrist_pt + fwd * (0.098 * scale) + palm_in * (0.020 * scale),
+            wrist_pt + fwd * pouch_len + palm_in * (0.025 * scale),
         ]
-        for p, rw, rt in zip(pouch_pts, w_list, t_list)
-    ]
+        w_list = [0.026, 0.032, 0.036, 0.033, 0.026, 0.015]
+        t_list = [0.021, 0.019, 0.017, 0.014, 0.011, 0.007]
+    else:
+        # Cozy rounded Alpine knit wool mitten for Child: snug wrist, plump rounded hemispherical fingertip dome!
+        pouch_len = 0.104 * scale
+        pouch_pts = [
+            wrist_pt - fwd * (0.014 * scale),
+            wrist_pt + fwd * (0.012 * scale),
+            wrist_pt + fwd * (0.042 * scale) + palm_in * (0.004 * scale),
+            wrist_pt + fwd * (0.068 * scale) + palm_in * (0.009 * scale),
+            wrist_pt + fwd * (0.089 * scale) + palm_in * (0.014 * scale),
+            wrist_pt + fwd * pouch_len + palm_in * (0.017 * scale),
+        ]
+        w_list = [0.029, 0.036, 0.040, 0.038, 0.031, 0.019]
+        t_list = [0.025, 0.026, 0.025, 0.023, 0.019, 0.012]
+
+    n_sides = 10
+    rings: List[List[bmesh.types.BMVert]] = []
+    for r_idx, (p, rw, rt) in enumerate(zip(pouch_pts, w_list, t_list)):
+        row: List[bmesh.types.BMVert] = []
+        for k in range(n_sides):
+            ang = 2.0 * math.pi * k / n_sides
+            ca, sa = math.cos(ang), math.sin(ang)
+            # Subtle palmar cup hollow & slightly flatter dorsal knuckle plane on gloves
+            cup = -0.0018 * scale * max(0.0, sa) if (is_glove and r_idx in (2, 3)) else 0.0
+            pt = p + thumb_side * (ca * rw * scale) + palm_in * ((sa * rt * scale) + cup)
+            row.append(bm.verts.new(pt))
+        rings.append(row)
+
+    faces_grid: List[List[bmesh.types.BMFace]] = []
     for i in range(len(rings) - 1):
+        f_row = []
         for k in range(n_sides):
             kn = (k + 1) % n_sides
-            bm.faces.new((rings[i][k], rings[i + 1][k], rings[i + 1][kn], rings[i][kn]))
-    v_tip = bm.verts.new(pouch_pts[-1] + fwd * (0.008 * scale) + palm_in * (0.002 * scale))
-    for k in range(n_sides):
-        bm.faces.new((rings[-1][k], v_tip, rings[-1][(k + 1) % n_sides]))
-    bm.faces.new(list(reversed(rings[0])))
+            f_row.append(bm.faces.new((rings[i][k], rings[i + 1][k], rings[i + 1][kn], rings[i][kn])))
+        faces_grid.append(f_row)
+    assign_quad_grid_uvs(bm, faces_grid, rings, closed_u=True, uv_scale=4.0)
 
-    thumb_base = wrist_pt + fwd * (0.026 * scale) + thumb_side * (0.022 * scale) + palm_in * (0.006 * scale)
-    thumb_dir = (fwd * 0.62 + thumb_side * 0.72 + palm_in * 0.30).normalized()
-    thumb_pts = [
-        thumb_base - thumb_dir * (0.008 * scale),
-        thumb_base + thumb_dir * (0.020 * scale),
-        thumb_base + thumb_dir * (0.044 * scale) + palm_in * (0.005 * scale),
-        thumb_base + thumb_dir * (0.062 * scale) + palm_in * (0.009 * scale),
-    ]
+    tip_ext = 0.0042 if is_glove else 0.0035
+    v_tip = bm.verts.new(pouch_pts[-1] + fwd * (tip_ext * scale) + palm_in * (0.002 * scale))
+    uv_layer = bm.loops.layers.uv.verify()
+    for k in range(n_sides):
+        ft = bm.faces.new((rings[-1][k], v_tip, rings[-1][(k + 1) % n_sides]))
+        for lp in ft.loops:
+            lp[uv_layer].uv = (lp.vert.co.x * 4.0, lp.vert.co.z * 4.0)
+    f_cap = bm.faces.new(list(reversed(rings[0])))
+    for lp in f_cap.loops:
+        lp[uv_layer].uv = (lp.vert.co.x * 4.0, lp.vert.co.z * 4.0)
+
+    # Anatomical opposable thumb emerging from thenar pad, gently curled inward for natural prop grip!
+    thumb_base = wrist_pt + fwd * (0.022 * scale) + thumb_side * ((0.018 if is_glove else 0.021) * scale) + palm_in * (0.006 * scale)
+    thumb_dir_1 = (fwd * 0.72 + thumb_side * 0.54 + palm_in * 0.40).normalized()
+    thumb_dir_2 = (fwd * 0.84 + thumb_side * 0.22 + palm_in * 0.48).normalized()
+    t1 = thumb_base + thumb_dir_1 * (0.022 * scale)
+    t2 = t1 + thumb_dir_2 * (0.020 * scale)
+    t3 = t2 + (fwd * 0.88 + palm_in * 0.46).normalized() * ((0.016 if is_glove else 0.013) * scale)
+    thumb_pts = [thumb_base - thumb_dir_1 * (0.006 * scale), t1, t2, t3]
+    th_r = 0.0135 if is_glove else 0.0160
+    th_tip = 0.50 if is_glove else 0.66
     build_tube_strand(
         bm, thumb_pts,
-        [(0.017 * scale, 0.015 * scale), (0.016 * scale, 0.014 * scale), (0.013 * scale, 0.012 * scale), (0.007 * scale, 0.007 * scale)],
-        n_sides=8,
+        [(th_r * scale, th_r * 0.90 * scale), (th_r * 0.92 * scale, th_r * 0.86 * scale), (th_r * 0.82 * scale, th_r * 0.78 * scale), (th_r * th_tip * scale, th_r * (th_tip * 0.92) * scale)],
+        n_sides=7, uv_scale=4.0,
     )
-    return create_mesh_object(name, bm, mat, col, subsurf=0, uv_scale=4.0)
+    return create_mesh_object(name, bm, mat, col, subsurf=0, uv_scale=4.0, preserve_uvs=True)
 
 
 def build_victorian_boot(
@@ -1301,23 +1586,27 @@ def build_victorian_boot(
     add_cuff_mat: Optional[bpy.types.Material] = None,
     cuff_radius_boost: float = 1.24,
 ) -> List[bpy.types.Object]:
+    """Tailored 1898 Victorian lace-up heeled leather boot with sculpted vamp, welt lip, arch waist & stacked heel at z=0.000m."""
     objs: List[bpy.types.Object] = []
     bm = bmesh.new()
 
     n_u = 14
-    z_ankle = 0.115 * (foot_len / 0.24)
-    z_sole_top = 0.018 * (foot_len / 0.24)
-    shaft_r = foot_w * 0.80
+    sc_l = foot_len / 0.24
+    z_ankle = 0.112 * sc_l
+    z_sole_top = 0.016 * sc_l
+    shaft_r = foot_w * 0.78
 
+    # Refined profile with crisp ankle taper, sculpted vamp instep, projecting sole welt rim & arch cutout
     ring_specs = [
-        (shaft_top_z, shaft_r * 1.14, shaft_r * 1.16, shaft_r * 1.12, 0.0),
-        (lerp(shaft_top_z, z_ankle, 0.35), shaft_r * 1.04, shaft_r * 1.06, shaft_r * 1.04, 0.0),
-        (lerp(shaft_top_z, z_ankle, 0.72), shaft_r * 0.98, shaft_r * 1.02, shaft_r * 1.00, -foot_len * 0.02),
-        (z_ankle, shaft_r * 0.96, shaft_r * 1.14, shaft_r * 1.06, -foot_len * 0.05),
-        (z_ankle * 0.62, foot_w * 0.96, foot_len * 0.65, foot_len * 0.30, -foot_len * 0.10),
-        (z_sole_top * 2.1, foot_w * 1.02, foot_len * 0.76, foot_len * 0.30, -foot_len * 0.12),
-        (z_sole_top, foot_w * 1.04, foot_len * 0.78, foot_len * 0.30, -foot_len * 0.12),
-        (0.0, foot_w * 0.98, foot_len * 0.74, foot_len * 0.28, -foot_len * 0.12),
+        (shaft_top_z, shaft_r * 1.12, shaft_r * 1.14, shaft_r * 1.10, 0.0),
+        (lerp(shaft_top_z, z_ankle, 0.42), shaft_r * 1.00, shaft_r * 1.02, shaft_r * 1.00, 0.0),
+        (lerp(shaft_top_z, z_ankle, 0.78), shaft_r * 0.92, shaft_r * 0.96, shaft_r * 0.96, -foot_len * 0.015),
+        (z_ankle, shaft_r * 0.93, shaft_r * 1.16, shaft_r * 1.04, -foot_len * 0.045),
+        (z_ankle * 0.58, foot_w * 0.93, foot_len * 0.64, foot_len * 0.29, -foot_len * 0.095),
+        (z_sole_top * 2.15, foot_w * 0.96, foot_len * 0.75, foot_len * 0.29, -foot_len * 0.115),
+        # Projecting Victorian leather welt lip (+6% width & length step right above sole!)
+        (z_sole_top, foot_w * 1.04, foot_len * 0.79, foot_len * 0.30, -foot_len * 0.115),
+        (0.0, foot_w * 1.00, foot_len * 0.76, foot_len * 0.28, -foot_len * 0.115),
     ]
 
     grid: List[List[bmesh.types.BMVert]] = []
@@ -1327,46 +1616,65 @@ def build_victorian_boot(
             a = 2.0 * math.pi * u_i / n_u
             sa, ca = math.sin(a), math.cos(a)
             ry_use = ry_f if ca >= 0.0 else ry_b
-            toe_taper = 1.0 - 0.18 * (max(0.0, ca) ** 2.5) if r_i >= 4 else 1.0
-            px = ankle_x + sa * r_x * toe_taper
-            py = ankle_y + yc - ca * ry_use
+            # Refined almond-shaped Victorian leather toe-box taper (NOT wide rubber welly!)
+            toe_taper = 1.0 - 0.24 * (max(0.0, ca) ** 2.4) if r_i >= 4 else 1.0
+            # Subtle waist-arch narrowing between ball of foot & heel on lower sole rings
+            waist_pinch = 1.0 - 0.12 * gauss(ca + 0.18, 0.28) if r_i >= 5 else 1.0
+            # Subtle front lacing tongue / eyestay ridge up the vamp & ankle
+            lace_ridge = 0.0032 * sc_l * (max(0.0, ca) ** 8.0) if 1 <= r_i <= 4 else 0.0
+            px = ankle_x + sa * r_x * toe_taper * waist_pinch
+            py = ankle_y + yc - ca * ry_use - lace_ridge
             pz = z
             if r_i == len(ring_specs) - 1:
-                pz = heel_h * 0.55 * gauss(ca + 0.15, 0.28)
-                if ca > 0.75:
-                    pz += 0.005 * smoothstep(0.75, 1.0, ca)
-            elif r_i == 4 and ca > 0.2:
-                pz -= z_ankle * 0.18 * (ca ** 1.4)
+                # Clear recessed arch cutout between forefoot tread and stacked heel block!
+                pz = heel_h * 0.72 * gauss(ca + 0.18, 0.26)
+                if ca > 0.78:
+                    pz += 0.004 * smoothstep(0.78, 1.0, ca)
+            elif r_i == 4 and ca > 0.15:
+                # Sleek vamp instep downward slope toward toe box
+                pz -= z_ankle * 0.22 * (ca ** 1.35)
             row.append(bm.verts.new(Vector((px, py, pz))))
         grid.append(row)
 
+    faces_grid: List[List[bmesh.types.BMFace]] = []
     for r_i in range(len(grid) - 1):
+        f_row = []
         for u_i in range(n_u):
             un = (u_i + 1) % n_u
-            bm.faces.new((grid[r_i][u_i], grid[r_i + 1][u_i], grid[r_i + 1][un], grid[r_i][un]))
+            f_row.append(bm.faces.new((grid[r_i][u_i], grid[r_i + 1][u_i], grid[r_i + 1][un], grid[r_i][un])))
+        faces_grid.append(f_row)
+    assign_quad_grid_uvs(bm, faces_grid, grid, closed_u=True, uv_scale=3.5)
 
+    uv_layer = bm.loops.layers.uv.verify()
     vt = bm.verts.new(sum((v.co for v in grid[0]), Vector((0, 0, 0))) / n_u)
     vb_pos = sum((v.co for v in grid[-1]), Vector((0, 0, 0))) / n_u
-    vb_pos.z = heel_h * 0.35
+    vb_pos.z = heel_h * 0.48
     vb = bm.verts.new(vb_pos)
     for u_i in range(n_u):
         un = (u_i + 1) % n_u
-        bm.faces.new((vt, grid[0][u_i], grid[0][un]))
-        bm.faces.new((grid[-1][u_i], vb, grid[-1][un]))
+        ft = bm.faces.new((vt, grid[0][u_i], grid[0][un]))
+        fb = bm.faces.new((grid[-1][u_i], vb, grid[-1][un]))
+        for f_cap in (ft, fb):
+            for lp in f_cap.loops:
+                lp[uv_layer].uv = (lp.vert.co.x * 3.5, lp.vert.co.y * 3.5)
 
-    heel_y = ankle_y + foot_len * 0.10
-    heel_rx, heel_ry = foot_w * 0.68, foot_len * 0.17
+    # Distinct stacked leather heel block planted cleanly at z = 0.000m!
+    heel_y = ankle_y + foot_len * 0.095
+    heel_rx, heel_ry = foot_w * 0.66, foot_len * 0.165
     heel_rings = [
         [bm.verts.new(Vector((ankle_x + math.sin(2.0 * math.pi * k / 8) * heel_rx * sc, heel_y - math.cos(2.0 * math.pi * k / 8) * heel_ry * sc, hz))) for k in range(8)]
-        for hz, sc in ((heel_h + 0.012, 1.02), (0.0, 0.94))
+        for hz, sc in ((heel_h + 0.010, 1.03), (0.0, 0.92))
     ]
+    heel_faces: List[List[bmesh.types.BMFace]] = [[]]
     for k in range(8):
         kn = (k + 1) % 8
-        bm.faces.new((heel_rings[0][k], heel_rings[1][k], heel_rings[1][kn], heel_rings[0][kn]))
-    bm.faces.new(list(heel_rings[-1]))
-    bm.faces.new(list(reversed(heel_rings[0])))
+        heel_faces[0].append(bm.faces.new((heel_rings[0][k], heel_rings[1][k], heel_rings[1][kn], heel_rings[0][kn])))
+    assign_quad_grid_uvs(bm, heel_faces, heel_rings, closed_u=True, uv_scale=3.5)
+    for f_hcap in (bm.faces.new(list(heel_rings[-1])), bm.faces.new(list(reversed(heel_rings[0])))):
+        for lp in f_hcap.loops:
+            lp[uv_layer].uv = (lp.vert.co.x * 3.5, lp.vert.co.y * 3.5)
 
-    boot_obj = create_mesh_object(name, bm, mat, col, subsurf=0, uv_scale=3.5)
+    boot_obj = create_mesh_object(name, bm, mat, col, subsurf=0, uv_scale=3.5, preserve_uvs=True)
     min_z = min(v.co.z for v in boot_obj.data.vertices)
     if abs(min_z) > 1e-5:
         for v in boot_obj.data.vertices:
@@ -1377,10 +1685,10 @@ def build_victorian_boot(
     if add_cuff_mat is not None:
         cuff_obj = build_fur_ring(
             f"{name}_Cuff",
-            Vector((ankle_x, ankle_y, shaft_top_z - 0.014)),
+            Vector((ankle_x, ankle_y, shaft_top_z - 0.012)),
             shaft_r * cuff_radius_boost, shaft_r * (cuff_radius_boost + 0.02),
-            tube_r=0.022 * (foot_len / 0.24),
-            mat=add_cuff_mat, col=col, n_u=16, n_v=7, puff_amp=0.0045,
+            tube_r=0.020 * sc_l,
+            mat=add_cuff_mat, col=col, n_u=14, n_v=6, puff_amp=0.0038,
         )
         objs.append(cuff_obj)
 
@@ -1397,26 +1705,27 @@ def build_trouser_leg(
     r_ankle: float,
     mat: bpy.types.Material,
     col: bpy.types.Collection,
+    n_sides: int = 8,
 ) -> bpy.types.Object:
     bm = bmesh.new()
     pts = [
-        hip_pt + Vector((0.0, 0.0, 0.06)),
+        hip_pt + Vector((0.0, 0.0, 0.05)),
         hip_pt,
         lerp_vec(hip_pt, knee_pt, 0.50),
         knee_pt,
-        lerp_vec(knee_pt, ankle_pt, 0.45),
+        lerp_vec(knee_pt, ankle_pt, 0.48),
         ankle_pt,
     ]
     radii = [
-        (r_hip * 1.05, r_hip * 1.05),
+        (r_hip * 1.04, r_hip * 1.04),
         (r_hip, r_hip * 1.04),
         (lerp(r_hip, r_knee, 0.50), lerp(r_hip, r_knee, 0.50)),
         (r_knee, r_knee * 1.02),
-        (lerp(r_knee, r_ankle, 0.45), lerp(r_knee, r_ankle, 0.45)),
+        (lerp(r_knee, r_ankle, 0.48), lerp(r_knee, r_ankle, 0.48)),
         (r_ankle * 0.88, r_ankle * 0.88),
     ]
-    build_tube_strand(bm, pts, radii, n_sides=10, cap_start=True, cap_end=True)
-    return create_mesh_object(name, bm, mat, col, subsurf=0, uv_scale=2.2)
+    build_tube_strand(bm, pts, radii, n_sides=n_sides, cap_start=True, cap_end=True, uv_scale=2.2)
+    return create_mesh_object(name, bm, mat, col, subsurf=0, uv_scale=2.2, preserve_uvs=True)
 
 
 def build_fur_ring(
@@ -1427,18 +1736,18 @@ def build_fur_ring(
     tube_r: float,
     mat: bpy.types.Material,
     col: bpy.types.Collection,
-    n_u: int = 12,
-    n_v: int = 5,
-    puff_amp: float = 0.0055,
+    n_u: int = 16,
+    n_v: int = 6,
+    puff_amp: float = 0.0045,
     axis_rot: Optional[Matrix] = None,
     z_wave_fn: Optional[Callable[[float], float]] = None,
     z_scale: float = 1.15,
 ) -> bpy.types.Object:
+    """Lean smooth analytical plush fur/collar torus (no redundant 4x subsurf bloat, clean torus UVs!)."""
     bm = bmesh.new()
-    rings = []
-    # Cap base cage cleanly before Catmull-Clark Subsurf L1 so silhouettes are silky-plush & lean!
-    nu_use = max(10, min(14, int(n_u * 0.70)))
-    nv_use = max(5, min(6, n_v))
+    rings: List[List[bmesh.types.BMVert]] = []
+    nu_use = max(12, min(26, n_u))
+    nv_use = max(5, min(8, n_v))
     for i in range(nu_use):
         u = 2.0 * math.pi * i / nu_use
         cu, su = math.cos(u), math.sin(u)
@@ -1446,23 +1755,33 @@ def build_fur_ring(
         ring_c = Vector((su * rx, -cu * ry, dz_u))
         rad_dir = Vector((su, -cu, 0.0)).normalized()
         up_dir = Vector((0.0, 0.0, 1.0))
-        puff_u = 1.0 + (puff_amp / max(1e-4, tube_r)) * (0.65 * math.sin(u * 6.0) + 0.35 * math.cos(u * 10.0 + 0.8))
-        row = []
+        puff_u = 1.0 + (puff_amp / max(1e-4, tube_r)) * (0.62 * math.sin(u * 5.0) + 0.38 * math.cos(u * 9.0 + 0.7))
+        row: List[bmesh.types.BMVert] = []
         for j in range(nv_use):
             v = 2.0 * math.pi * j / nv_use
-            local_r = tube_r * puff_u * (1.0 + 0.08 * math.sin(u * 5.0 + v * 3.0))
+            local_r = tube_r * puff_u * (1.0 + 0.07 * math.sin(u * 5.0 + v * 3.0))
             pt = ring_c + rad_dir * (math.cos(v) * local_r) + up_dir * (math.sin(v) * local_r * z_scale)
             if axis_rot is not None:
                 pt = axis_rot @ pt
             row.append(bm.verts.new(center + pt))
         rings.append(row)
 
+    uv_layer = bm.loops.layers.uv.verify()
+    circ_u = math.pi * (rx + ry)
+    circ_v = 2.0 * math.pi * tube_r * (0.5 + 0.5 * z_scale)
+    uv_scale = 3.5
     for i in range(nu_use):
         inext = (i + 1) % nu_use
+        u0 = (i / nu_use) * circ_u * uv_scale
+        u1 = ((i + 1) / nu_use) * circ_u * uv_scale
         for j in range(nv_use):
             jn = (j + 1) % nv_use
-            bm.faces.new((rings[i][j], rings[inext][j], rings[inext][jn], rings[i][jn]))
-    return create_mesh_object(name, bm, mat, col, subsurf=1, uv_scale=3.5)
+            v0 = (j / nv_use) * circ_v * uv_scale
+            v1 = ((j + 1) / nv_use) * circ_v * uv_scale
+            f = bm.faces.new((rings[i][j], rings[inext][j], rings[inext][jn], rings[i][jn]))
+            for lp, uv_val in zip(f.loops, ((u0, v0), (u1, v0), (u1, v1), (u0, v1))):
+                lp[uv_layer].uv = uv_val
+    return create_mesh_object(name, bm, mat, col, subsurf=0, uv_scale=uv_scale, preserve_uvs=True)
 
 
 def build_draped_scarf(
@@ -1478,72 +1797,115 @@ def build_draped_scarf(
     mats: Dict[str, bpy.types.Material],
     col: bpy.types.Collection,
 ) -> Tuple[List[Tuple[bpy.types.Object, str]], Vector, Vector, Vector]:
+    """Knitted scarf with soft double neck wrap, sculpted front drape knot & contoured cloth tail (ZERO floating board!)."""
     parts: List[Tuple[bpy.types.Object, str]] = []
+    sc_r = collar_rx / 0.095
     wrap_lo = build_fur_ring(
         f"{prefix}_ScarfWrapLo", Vector((0.0, 0.010, neck_z + 0.002)),
-        rx=collar_rx * 0.90, ry=collar_ry * 0.88, tube_r=0.0175 * (collar_rx / 0.095),
-        mat=mats["Mat_Scarf"], col=col, n_u=18, n_v=7, puff_amp=0.0018, z_scale=1.35,
-        z_wave_fn=lambda u: -0.010 * math.cos(u) + 0.004 * math.sin(u * 2.0),
+        rx=collar_rx * 0.90, ry=collar_ry * 0.88, tube_r=0.017 * sc_r,
+        mat=mats["Mat_Scarf"], col=col, n_u=16, n_v=6, puff_amp=0.0018, z_scale=1.32,
+        z_wave_fn=lambda u: -0.011 * math.cos(u) + 0.004 * math.sin(u * 2.0),
     )
     parts.append((wrap_lo, "SCARF_NECK"))
 
     wrap_hi = build_fur_ring(
         f"{prefix}_ScarfWrapHi", Vector((0.0, 0.012, neck_z + 0.022)),
-        rx=collar_rx * 0.80, ry=collar_ry * 0.78, tube_r=0.0145 * (collar_rx / 0.095),
-        mat=mats["Mat_Scarf"], col=col, n_u=18, n_v=7, puff_amp=0.0015, z_scale=1.25,
+        rx=collar_rx * 0.80, ry=collar_ry * 0.78, tube_r=0.014 * sc_r,
+        mat=mats["Mat_Scarf"], col=col, n_u=16, n_v=6, puff_amp=0.0014, z_scale=1.22,
         z_wave_fn=lambda u: -0.006 * math.cos(u) - 0.004 * math.sin(u),
     )
     parts.append((wrap_hi, "SCARF_NECK"))
 
+    # Soft folded knitted throat knot-band wrapping seamlessly into the draped scarf tail (ZERO protruding tube step!)
+    bm_knot = bmesh.new()
+    knot_y = -collar_ry * 0.94
+    knot_z = neck_z - 0.002
+    sx_t = 1.0 if tail_x >= 0.0 else -1.0
+    knot_pts = [
+        Vector((-sx_t * 0.032 * sc_r, knot_y + 0.016, knot_z + 0.018)),
+        Vector((tail_x * 0.42, knot_y - 0.008, knot_z + 0.008)),
+        Vector((tail_x * 0.88, lerp(knot_y - 0.006, chest_y_front - 0.004, 0.50), knot_z - 0.008)),
+        Vector((tail_x * 0.96, chest_y_front - 0.006, knot_z - 0.022)),
+    ]
+    knot_rads = [
+        (0.011 * sc_r, 0.015 * sc_r),
+        (0.013 * sc_r, 0.024 * sc_r),
+        (0.010 * sc_r, tail_width * 0.36),
+        (0.006 * sc_r, tail_width * 0.34),
+    ]
+    build_tube_strand(bm_knot, knot_pts, knot_rads, n_sides=8, uv_scale=4.0)
+    knot_obj = create_mesh_object(f"{prefix}_ScarfKnot", bm_knot, mats["Mat_Scarf"], col, subsurf=0, uv_scale=4.0, preserve_uvs=True)
+    parts.append((knot_obj, "SCARF_NECK"))
+
+    # Organic softly draped cloth scarf tail emerging seamlessly from inside the knot & hugging chest contour!
     bm = bmesh.new()
     n_len, n_w = 10, 5
-    # Drape snugly against the front coat contour (zero forward board gap & zero coat clip!)
-    tail_pts = [
-        Vector((
-            tail_x + 0.010 * math.sin((i / (n_len - 1)) * 2.2) + 0.006 * (i / (n_len - 1)),
-            chest_y_front - 0.010 - 0.006 * math.sin((i / (n_len - 1)) * math.pi * 0.75) + 0.003 * (i / (n_len - 1)),
-            tail_top_z - tail_len * (i / (n_len - 1)),
-        ))
-        for i in range(n_len)
-    ]
+    tail_start_z = knot_z + 0.002
+    total_drop = max(0.14, tail_start_z - (tail_top_z - tail_len))
+    tail_pts: List[Vector] = []
+    for i in range(n_len):
+        t = i / (n_len - 1)
+        x_sway = tail_x * lerp(0.90, 1.04, smoothstep(0.0, 0.30, t)) + 0.010 * math.sin(t * 2.6) + 0.004 * (t ** 1.6)
+        y_throat = lerp(knot_y - 0.006, chest_y_front - 0.009, smoothstep(0.0, 0.25, t))
+        y_chest_swell = -0.009 * math.sin(t * math.pi * 0.85) + 0.004 * (t ** 1.8)
+        z_cur = tail_start_z - total_drop * t
+        tail_pts.append(Vector((x_sway, y_throat + y_chest_swell, z_cur)))
 
-    thick = 0.010 * (tail_width / 0.082)
+    thick = 0.0085 * (tail_width / 0.082)
     grid_front, grid_back = [], []
     for i, c_pt in enumerate(tail_pts):
         t = i / (n_len - 1)
-        hw = tail_width * 0.5 * lerp(0.84, 1.08, t)
+        hw = tail_width * 0.5 * lerp(0.62, 1.08, smoothstep(0.0, 0.82, t))
         rf, rb = [], []
         for j in range(n_w):
             u = (j / (n_w - 1)) * 2.0 - 1.0
-            dy_curve = 0.004 * (u * u)
+            pleat_fold = 0.0030 * math.cos(u * math.pi) * smoothstep(0.08, 0.88, t)
+            dy_curve = 0.0052 * (u * u) - pleat_fold
             rf.append(bm.verts.new(Vector((c_pt.x + u * hw, c_pt.y - thick * 0.5 + dy_curve, c_pt.z))))
             rb.append(bm.verts.new(Vector((c_pt.x + u * hw, c_pt.y + thick * 0.5 + dy_curve, c_pt.z))))
         grid_front.append(rf)
         grid_back.append(rb)
 
+    front_faces: List[List[bmesh.types.BMFace]] = []
+    back_faces: List[List[bmesh.types.BMFace]] = []
+    edge_faces: List[bmesh.types.BMFace] = []
     for i in range(n_len - 1):
+        ff_row, bf_row = [], []
         for j in range(n_w - 1):
-            bm.faces.new((grid_front[i][j], grid_front[i + 1][j], grid_front[i + 1][j + 1], grid_front[i][j + 1]))
-            bm.faces.new((grid_back[i][j], grid_back[i][j + 1], grid_back[i + 1][j + 1], grid_back[i + 1][j]))
-        bm.faces.new((grid_front[i][0], grid_back[i][0], grid_back[i + 1][0], grid_front[i + 1][0]))
-        bm.faces.new((grid_front[i][-1], grid_front[i + 1][-1], grid_back[i + 1][-1], grid_back[i][-1]))
+            ff_row.append(bm.faces.new((grid_front[i][j], grid_front[i + 1][j], grid_front[i + 1][j + 1], grid_front[i][j + 1])))
+            bf_row.append(bm.faces.new((grid_back[i][j], grid_back[i][j + 1], grid_back[i + 1][j + 1], grid_back[i + 1][j])))
+        front_faces.append(ff_row)
+        back_faces.append(bf_row)
+        edge_faces.append(bm.faces.new((grid_front[i][0], grid_back[i][0], grid_back[i + 1][0], grid_front[i + 1][0])))
+        edge_faces.append(bm.faces.new((grid_front[i][-1], grid_front[i + 1][-1], grid_back[i + 1][-1], grid_back[i][-1])))
     for j in range(n_w - 1):
-        bm.faces.new((grid_front[0][j], grid_front[0][j + 1], grid_back[0][j + 1], grid_back[0][j]))
-        bm.faces.new((grid_front[-1][j], grid_back[-1][j], grid_back[-1][j + 1], grid_front[-1][j + 1]))
+        edge_faces.append(bm.faces.new((grid_front[0][j], grid_front[0][j + 1], grid_back[0][j + 1], grid_back[0][j])))
+        edge_faces.append(bm.faces.new((grid_front[-1][j], grid_back[-1][j], grid_back[-1][j + 1], grid_front[-1][j + 1])))
+
+    assign_quad_grid_uvs(bm, front_faces, grid_front, closed_u=False, uv_scale=4.0)
+    uv_layer = bm.loops.layers.uv.verify()
+    for i, bf_row in enumerate(back_faces):
+        for j, fb in enumerate(bf_row):
+            out_uvs = [lp[uv_layer].uv.copy() for lp in front_faces[i][j].loops]
+            for lp, uv_val in zip(fb.loops, (out_uvs[0], out_uvs[3], out_uvs[2], out_uvs[1])):
+                lp[uv_layer].uv = uv_val
+    for fe in edge_faces:
+        for lp in fe.loops:
+            lp[uv_layer].uv = (lp.vert.co.x * 4.0, lp.vert.co.z * 4.0)
 
     end_c = tail_pts[-1]
-    hw_end = tail_width * 0.50
+    hw_end = tail_width * 0.52
     for f_i in range(5):
         fu = (f_i / 4.0) * 2.0 - 1.0
         fx = end_c.x + fu * hw_end
         build_tube_strand(
-            bm, [Vector((fx, end_c.y, end_c.z + 0.003)), Vector((fx + 0.003 * fu, end_c.y - 0.001, end_c.z - 0.028))],
-            [(0.0038, 0.0038), (0.0022, 0.0022)], n_sides=5,
+            bm, [Vector((fx, end_c.y + 0.002 * (fu * fu), end_c.z + 0.003)), Vector((fx + 0.004 * fu, end_c.y - 0.001, end_c.z - 0.025))],
+            [(0.0032, 0.0032), (0.0017, 0.0017)], n_sides=4, uv_scale=4.0,
         )
 
-    tail_obj = create_mesh_object(f"{prefix}_ScarfTail", bm, mats["Mat_Scarf"], col, subsurf=0, uv_scale=4.0)
+    tail_obj = create_mesh_object(f"{prefix}_ScarfTail", bm, mats["Mat_Scarf"], col, subsurf=0, uv_scale=4.0, preserve_uvs=True)
     parts.append((tail_obj, "SCARF_TAIL"))
-    return parts, tail_pts[0], tail_pts[len(tail_pts) // 2], tail_pts[-1] + Vector((0.0, 0.0, -0.022))
+    return parts, tail_pts[1], tail_pts[len(tail_pts) // 2], tail_pts[-1] + Vector((0.0, 0.0, -0.022))
 
 
 # =============================================================================
@@ -1555,56 +1917,78 @@ def build_hair_cap_base(
     spec: HeadSpec,
     mat: bpy.types.Material,
     col: bpy.types.Collection,
-    offset_scale: float = 1.055,
+    offset_scale: float = 1.045,
     front_hairline_z_frac: float = 0.44,
     back_nape_z_frac: float = -0.58,
     part_x: float = 0.0,
-    wave_amp: float = 0.004,
+    wave_amp: float = 0.0032,
+    temple_recess: float = 0.0,
+    side_puff: float = 0.0,
 ) -> bpy.types.Object:
+    """Silky-smooth spherical-cosine sculpted hair cap with realistic hairline & strand flow (ZERO crown facets!)."""
     bm = bmesh.new()
     cz = spec.head_center_z
     rx, ry, rz = spec.head_rx * offset_scale, spec.head_ry * offset_scale, spec.head_rz * offset_scale
-    nu, nv = 12, 6
+    nu, nv = 24, 10
 
-    grid = []
+    grid: List[List[bmesh.types.BMVert]] = []
     for vi in range(nv):
         tv = vi / (nv - 1)
-        row = []
+        row: List[bmesh.types.BMVert] = []
         for ui in range(nu):
             phi = 2.0 * math.pi * ui / nu
             sp, cp = math.sin(phi), math.cos(phi)
+            abs_phi = abs(math.atan2(sp, cp))
             front = max(0.0, cp)
-            side_t = smoothstep(0.32, 1.35, abs(math.atan2(sp, cp)))
+            side_t = smoothstep(0.36, 1.42, abs_phi)
             bottom_zf = lerp(front_hairline_z_frac, back_nape_z_frac, side_t)
-            if front > 0.3:
-                bottom_zf += 0.09 * gauss(sp - part_x, 0.24) * front
-            zf = lerp(0.96, bottom_zf, tv)
-            rad_env = math.sqrt(max(0.06, 1.0 - clamp(zf, -0.96, 0.96) ** 2 * 0.86))
-            strand_wave = wave_amp * math.sin(phi * 6.0 + tv * 2.5) * math.sin(tv * math.pi)
-            part_groove = -0.0045 * gauss(sp - part_x, 0.14) * smoothstep(0.08, 0.55, tv) * front
-            if vi == nv - 1:
-                r_mod = 0.935
-            elif vi == nv - 2:
-                r_mod = 1.032
-            else:
-                r_mod = 1.0 + 0.055 * math.sin(tv * math.pi)
+            if front > 0.25:
+                bottom_zf += 0.072 * gauss(sp - part_x, 0.22) * front
+                if temple_recess > 0.0:
+                    bottom_zf += temple_recess * gauss(abs_phi - 0.68, 0.24) * front
 
-            px = sp * (rx * rad_env * r_mod + strand_wave + part_groove)
+            # Use smooth polar-angle spacing from crown so top dome is 100% round (NEVER octagonal!)
+            th_top = 0.14
+            th_bot = math.acos(clamp(bottom_zf, -0.94, 0.94))
+            th = lerp(th_top, th_bot, tv)
+            zf = math.cos(th)
+            rad_env = math.sin(th) * (1.0 + 0.055 * (1.0 - zf * zf))
+
+            strand_wave = wave_amp * (0.65 * math.sin(phi * 8.0 + tv * 2.2) + 0.35 * math.cos(phi * 13.0 - tv * 1.8)) * math.sin(tv * math.pi)
+            part_groove = -0.0036 * gauss(sp - part_x, 0.13) * smoothstep(0.05, 0.55, tv) * front
+            puff_s = side_puff * gauss(abs_phi - 1.28, 0.55) * math.sin(tv * math.pi)
+
+            if vi == nv - 1:
+                r_mod = 0.942
+            elif vi == nv - 2:
+                r_mod = 1.016
+            else:
+                r_mod = 1.0 + 0.036 * math.sin(tv * math.pi)
+
+            px = sp * (rx * rad_env * r_mod + strand_wave + part_groove + puff_s)
             py = -cp * (ry * rad_env * r_mod + strand_wave + part_groove)
             if cp < 0.0:
-                py += (-cp) * 0.012 * math.sin(tv * math.pi)
-            pz = cz + zf * rz + 0.005 * (1.0 - tv)
+                py += (-cp) * 0.014 * math.sin(tv * math.pi)
+            pz = cz + zf * rz + 0.006 * (1.0 - tv)
             row.append(bm.verts.new(Vector((px, py, pz))))
         grid.append(row)
 
+    faces_grid: List[List[bmesh.types.BMFace]] = []
     for vi in range(nv - 1):
+        f_row = []
         for ui in range(nu):
             un = (ui + 1) % nu
-            bm.faces.new((grid[vi][ui], grid[vi + 1][ui], grid[vi + 1][un], grid[vi][un]))
-    vt = bm.verts.new(Vector((0.0, 0.0, cz + rz * 1.03)))
+            f_row.append(bm.faces.new((grid[vi][ui], grid[vi + 1][ui], grid[vi + 1][un], grid[vi][un])))
+        faces_grid.append(f_row)
+    assign_quad_grid_uvs(bm, faces_grid, grid, closed_u=True, uv_scale=3.8)
+
+    uv_layer = bm.loops.layers.uv.verify()
+    vt = bm.verts.new(Vector((0.0, 0.0, cz + rz * 1.012)))
     for ui in range(nu):
-        bm.faces.new((vt, grid[0][ui], grid[0][(ui + 1) % nu]))
-    return create_mesh_object(name, bm, mat, col, subsurf=1, uv_scale=3.5)
+        fc = bm.faces.new((vt, grid[0][ui], grid[0][(ui + 1) % nu]))
+        for lp in fc.loops:
+            lp[uv_layer].uv = (lp.vert.co.x * 3.8, lp.vert.co.y * 3.8)
+    return create_mesh_object(name, bm, mat, col, subsurf=0, uv_scale=3.8, preserve_uvs=True)
 
 
 def build_hair_lady(
@@ -1612,53 +1996,69 @@ def build_hair_lady(
     mats: Dict[str, bpy.types.Material],
     col: bpy.types.Collection,
 ) -> List[Tuple[bpy.types.Object, str]]:
+    """Refined 1898 Victorian center-parted Gibson waves & braided nape chignon bun (soft organic flow!)."""
     parts: List[Tuple[bpy.types.Object, str]] = []
     mat = mats["Mat_Hair"]
     cz, rx, ry, rz = spec.head_center_z, spec.head_rx, spec.head_ry, spec.head_rz
 
     parts.append((
-        build_hair_cap_base("Lady_HairCap", spec, mat, col, 1.06, 0.42, -0.60, part_x=0.0, wave_amp=0.0045),
+        build_hair_cap_base(
+            "Lady_HairCap", spec, mat, col,
+            offset_scale=1.046, front_hairline_z_frac=0.45, back_nape_z_frac=-0.56,
+            part_x=0.0, wave_amp=0.0026, side_puff=0.0085,
+        ),
         "HEAD",
     ))
 
     bm = bmesh.new()
     for sx in (-1.0, 1.0):
         pts_u = [
-            Vector((sx * 0.005, -ry * 0.78, cz + rz * 0.80)),
-            Vector((sx * rx * 0.44, -ry * 0.90, cz + rz * 0.56)),
-            Vector((sx * rx * 0.92, -ry * 0.46, cz + rz * 0.24)),
-            Vector((sx * rx * 1.01, +ry * 0.16, cz - rz * 0.04)),
-            Vector((sx * rx * 0.62, +ry * 0.88, cz - rz * 0.16)),
-            Vector((sx * rx * 0.14, +ry * 1.06, cz - rz * 0.14)),
+            Vector((sx * rx * 0.07, -ry * 0.72, cz + rz * 0.78)),
+            Vector((sx * rx * 0.44, -ry * 0.80, cz + rz * 0.56)),
+            Vector((sx * rx * 0.80, -ry * 0.54, cz + rz * 0.30)),
+            Vector((sx * rx * 1.00, -ry * 0.02, cz + rz * 0.06)),
+            Vector((sx * rx * 0.86, +ry * 0.64, cz - rz * 0.14)),
+            Vector((sx * rx * 0.42, +ry * 1.02, cz - rz * 0.22)),
+            Vector((sx * rx * 0.10, +ry * 1.12, cz - rz * 0.18)),
         ]
-        build_tube_strand(bm, pts_u, [(0.007, 0.012), (0.013, 0.022), (0.015, 0.024), (0.017, 0.024), (0.016, 0.021), (0.011, 0.012)], n_sides=8)
+        build_tube_strand(
+            bm, pts_u,
+            [(0.004, 0.008), (0.009, 0.015), (0.011, 0.018), (0.012, 0.019), (0.011, 0.017), (0.010, 0.015), (0.007, 0.010)],
+            n_sides=7, uv_scale=4.0,
+        )
 
+        # Lower soft temple wave tucking cleanly above the ear back into the nape chignon (ZERO jaw poke!)
         pts_l = [
-            Vector((sx * rx * 0.56, -ry * 0.74, cz + rz * 0.36)),
-            Vector((sx * rx * 0.98, -ry * 0.22, cz + rz * 0.02)),
-            Vector((sx * rx * 0.98, +ry * 0.32, cz - rz * 0.28)),
-            Vector((sx * rx * 0.58, +ry * 0.88, cz - rz * 0.34)),
-            Vector((sx * rx * 0.12, +ry * 1.04, cz - rz * 0.24)),
+            Vector((sx * rx * 0.58, -ry * 0.68, cz + rz * 0.36)),
+            Vector((sx * rx * 0.94, -ry * 0.28, cz + rz * 0.10)),
+            Vector((sx * rx * 0.98, +ry * 0.22, cz - rz * 0.12)),
+            Vector((sx * rx * 0.70, +ry * 0.78, cz - rz * 0.28)),
+            Vector((sx * rx * 0.26, +ry * 1.06, cz - rz * 0.28)),
+            Vector((sx * rx * 0.08, +ry * 1.12, cz - rz * 0.22)),
         ]
-        build_tube_strand(bm, pts_l, [(0.007, 0.012), (0.014, 0.020), (0.015, 0.020), (0.014, 0.018), (0.010, 0.011)], n_sides=7)
+        build_tube_strand(
+            bm, pts_l,
+            [(0.004, 0.007), (0.009, 0.014), (0.010, 0.015), (0.010, 0.014), (0.008, 0.012), (0.006, 0.009)],
+            n_sides=6, uv_scale=4.0,
+        )
 
-    bun_c = Vector((0.0, ry * 1.14, cz - rz * 0.14))
+    bun_c = Vector((0.0, ry * 1.14, cz - rz * 0.20))
     n_prev = len(bm.verts)
-    bmesh.ops.create_uvsphere(bm, u_segments=12, v_segments=8, radius=1.0)
+    bmesh.ops.create_uvsphere(bm, u_segments=12, v_segments=7, radius=1.0)
     bm.verts.ensure_lookup_table()
     for v in bm.verts[n_prev:]:
-        v.co = Vector((v.co.x * 0.056, v.co.y * 0.044, v.co.z * 0.050)) + bun_c
+        v.co = Vector((v.co.x * 0.048, v.co.y * 0.036, v.co.z * 0.042)) + bun_c
 
     braid_pts, braid_rad = [], []
-    for k in range(18):
-        t = k / 17.0
+    for k in range(15):
+        t = k / 14.0
         ang = t * 2.0 * math.pi * 1.35
-        r_ring = lerp(0.050, 0.022, t)
-        braid_pts.append(bun_c + Vector((math.cos(ang) * r_ring, 0.025 * (1.0 - 0.35 * t) + 0.006 * math.sin(ang * 4.0), math.sin(ang) * r_ring * 0.90)))
-        braid_rad.append((0.014 * (1.0 - 0.25 * t), 0.012 * (1.0 - 0.25 * t)))
-    build_tube_strand(bm, braid_pts, braid_rad, n_sides=6, twist_rate=0.4)
+        r_ring = lerp(0.042, 0.018, t)
+        braid_pts.append(bun_c + Vector((math.cos(ang) * r_ring, 0.018 * (1.0 - 0.35 * t) + 0.004 * math.sin(ang * 4.0), math.sin(ang) * r_ring * 0.88)))
+        braid_rad.append((0.010 * (1.0 - 0.22 * t), 0.009 * (1.0 - 0.22 * t)))
+    build_tube_strand(bm, braid_pts, braid_rad, n_sides=6, twist_rate=0.35, uv_scale=4.5)
 
-    parts.append((create_mesh_object("Lady_HairLocks", bm, mat, col, subsurf=1, uv_scale=4.0), "HEAD"))
+    parts.append((create_mesh_object("Lady_HairLocks", bm, mat, col, subsurf=0, uv_scale=4.0), "HEAD"))
     return parts
 
 
@@ -1667,41 +2067,56 @@ def build_hair_gentleman(
     mats: Dict[str, bpy.types.Material],
     col: bpy.types.Collection,
 ) -> List[Tuple[bpy.types.Object, str]]:
+    """Refined 1898 European gentleman's side-parted coiffure & neat tapered sideburns."""
     parts: List[Tuple[bpy.types.Object, str]] = []
     mat = mats["Mat_Hair"]
     cz, rx, ry, rz = spec.head_center_z, spec.head_rx, spec.head_ry, spec.head_rz
 
     parts.append((
-        build_hair_cap_base("Gent_HairCap", spec, mat, col, 1.042, 0.45, -0.56, part_x=0.36, wave_amp=0.0032),
+        build_hair_cap_base(
+            "Gent_HairCap", spec, mat, col,
+            offset_scale=1.036, front_hairline_z_frac=0.47, back_nape_z_frac=-0.56,
+            part_x=0.36, wave_amp=0.0022, temple_recess=0.095,
+        ),
         "HEAD",
     ))
 
     bm = bmesh.new()
     wave_pts = [
-        Vector((rx * 0.34, -ry * 0.78, cz + rz * 0.74)),
-        Vector((rx * 0.02, -ry * 0.93, cz + rz * 0.62)),
-        Vector((-rx * 0.44, -ry * 0.86, cz + rz * 0.54)),
-        Vector((-rx * 0.84, -ry * 0.54, cz + rz * 0.34)),
-        Vector((-rx * 0.97, -ry * 0.04, cz + rz * 0.14)),
+        Vector((rx * 0.36, -ry * 0.72, cz + rz * 0.76)),
+        Vector((rx * 0.08, -ry * 0.86, cz + rz * 0.64)),
+        Vector((-rx * 0.30, -ry * 0.85, cz + rz * 0.56)),
+        Vector((-rx * 0.66, -ry * 0.68, cz + rz * 0.42)),
+        Vector((-rx * 0.92, -ry * 0.32, cz + rz * 0.24)),
+        Vector((-rx * 0.98, +ry * 0.14, cz + rz * 0.10)),
     ]
-    build_tube_strand(bm, wave_pts, [(0.007, 0.011), (0.012, 0.018), (0.013, 0.019), (0.012, 0.016), (0.008, 0.011)], n_sides=8)
+    build_tube_strand(
+        bm, wave_pts,
+        [(0.004, 0.007), (0.008, 0.013), (0.009, 0.015), (0.009, 0.014), (0.007, 0.011), (0.005, 0.008)],
+        n_sides=7, uv_scale=4.0,
+    )
 
     wave_l = [
-        Vector((rx * 0.42, -ry * 0.80, cz + rz * 0.66)),
-        Vector((rx * 0.78, -ry * 0.56, cz + rz * 0.40)),
-        Vector((rx * 0.97, -ry * 0.06, cz + rz * 0.14)),
+        Vector((rx * 0.42, -ry * 0.74, cz + rz * 0.68)),
+        Vector((rx * 0.74, -ry * 0.58, cz + rz * 0.46)),
+        Vector((rx * 0.94, -ry * 0.22, cz + rz * 0.24)),
+        Vector((rx * 0.98, +ry * 0.16, cz + rz * 0.08)),
     ]
-    build_tube_strand(bm, wave_l, [(0.007, 0.011), (0.012, 0.016), (0.008, 0.011)], n_sides=7)
+    build_tube_strand(
+        bm, wave_l,
+        [(0.004, 0.007), (0.008, 0.012), (0.007, 0.010), (0.005, 0.007)],
+        n_sides=6, uv_scale=4.0,
+    )
 
     for sx in (-1.0, 1.0):
         sb_pts = [
-            Vector((sx * rx * 0.95, -ry * 0.15, cz + rz * 0.14)),
-            Vector((sx * rx * 0.93, -ry * 0.21, cz - rz * 0.15)),
-            Vector((sx * rx * 0.85, -ry * 0.25, cz - rz * 0.38)),
+            Vector((sx * rx * 0.94, -ry * 0.10, cz + rz * 0.16)),
+            Vector((sx * rx * 0.93, -ry * 0.15, cz - rz * 0.08)),
+            Vector((sx * rx * 0.87, -ry * 0.18, cz - rz * 0.32)),
         ]
-        build_tube_strand(bm, sb_pts, [(0.008, 0.012), (0.008, 0.011), (0.004, 0.007)], n_sides=6)
+        build_tube_strand(bm, sb_pts, [(0.005, 0.010), (0.005, 0.009), (0.0025, 0.005)], n_sides=6, uv_scale=4.5)
 
-    parts.append((create_mesh_object("Gent_HairLocks", bm, mat, col, subsurf=1, uv_scale=4.0), "HEAD"))
+    parts.append((create_mesh_object("Gent_HairLocks", bm, mat, col, subsurf=0, uv_scale=4.0), "HEAD"))
     return parts
 
 
@@ -1710,64 +2125,64 @@ def build_hair_child(
     mats: Dict[str, bpy.types.Material],
     col: bpy.types.Collection,
 ) -> List[Tuple[bpy.types.Object, str]]:
-    """Adorable natural side-swept storybook fringe & bouncy curls framing Child's cheeks (ZERO forehead pretzels!)."""
+    """Natural 1898 Alpine child's tousled winter crop & wispy side-swept fringe (smooth tucked nape!)."""
     parts: List[Tuple[bpy.types.Object, str]] = []
     mat = mats["Mat_Hair"]
     cz, rx, ry, rz = spec.head_center_z, spec.head_rx, spec.head_ry, spec.head_rz
 
-    # Lower natural fringe hairline slightly so hair frames forehead warmly!
     parts.append((
-        build_hair_cap_base("Child_HairCap", spec, mat, col, 1.058, 0.40, -0.58, part_x=-0.30, wave_amp=0.0045),
+        build_hair_cap_base(
+            "Child_HairCap", spec, mat, col,
+            offset_scale=1.044, front_hairline_z_frac=0.41, back_nape_z_frac=-0.60,
+            part_x=-0.30, wave_amp=0.0030, side_puff=0.0040,
+        ),
         "HEAD",
     ))
 
     bm = bmesh.new()
-    # Continuous soft side-swept tousled fringe locks flowing organically from left-side part across forehead!
     fringe_locks = [
-        # Sweeping left-to-right gently over brow (blended seamlessly from crown!)
         (
             [
-                Vector((-rx * 0.34, -ry * 0.72, cz + rz * 0.76)),
-                Vector((-rx * 0.05, -ry * 0.96, cz + rz * 0.54)),
-                Vector((+rx * 0.32, -ry * 0.93, cz + rz * 0.42)),
-                Vector((+rx * 0.72, -ry * 0.70, cz + rz * 0.34)),
+                Vector((-rx * 0.34, -ry * 0.68, cz + rz * 0.76)),
+                Vector((-rx * 0.06, -ry * 0.90, cz + rz * 0.56)),
+                Vector((+rx * 0.28, -ry * 0.92, cz + rz * 0.42)),
+                Vector((+rx * 0.64, -ry * 0.74, cz + rz * 0.32)),
             ],
-            [(0.008, 0.012), (0.013, 0.022), (0.013, 0.021), (0.007, 0.012)],
+            [(0.004, 0.008), (0.008, 0.015), (0.008, 0.014), (0.004, 0.007)],
         ),
         (
             [
-                Vector((-rx * 0.24, -ry * 0.76, cz + rz * 0.74)),
-                Vector((+rx * 0.14, -ry * 0.95, cz + rz * 0.46)),
-                Vector((+rx * 0.56, -ry * 0.80, cz + rz * 0.32)),
-                Vector((+rx * 0.86, -ry * 0.48, cz + rz * 0.20)),
+                Vector((-rx * 0.22, -ry * 0.74, cz + rz * 0.72)),
+                Vector((+rx * 0.10, -ry * 0.94, cz + rz * 0.46)),
+                Vector((+rx * 0.44, -ry * 0.85, cz + rz * 0.32)),
+                Vector((+rx * 0.76, -ry * 0.58, cz + rz * 0.18)),
             ],
-            [(0.008, 0.012), (0.012, 0.020), (0.012, 0.018), (0.006, 0.010)],
+            [(0.004, 0.007), (0.007, 0.013), (0.007, 0.012), (0.0035, 0.006)],
         ),
-        # Soft framing lock on parted side (-X)
         (
             [
-                Vector((-rx * 0.36, -ry * 0.74, cz + rz * 0.72)),
-                Vector((-rx * 0.70, -ry * 0.68, cz + rz * 0.46)),
-                Vector((-rx * 0.96, -ry * 0.30, cz + rz * 0.16)),
-                Vector((-rx * 0.98, +ry * 0.05, cz - rz * 0.18)),
+                Vector((-rx * 0.38, -ry * 0.70, cz + rz * 0.72)),
+                Vector((-rx * 0.68, -ry * 0.66, cz + rz * 0.48)),
+                Vector((-rx * 0.92, -ry * 0.34, cz + rz * 0.18)),
+                Vector((-rx * 0.94, +ry * 0.08, cz - rz * 0.14)),
             ],
-            [(0.008, 0.012), (0.013, 0.020), (0.014, 0.020), (0.007, 0.011)],
+            [(0.004, 0.007), (0.008, 0.013), (0.008, 0.013), (0.004, 0.007)],
         ),
     ]
     for pts, rads in fringe_locks:
-        build_tube_strand(bm, pts, rads, n_sides=7)
+        build_tube_strand(bm, pts, rads, n_sides=6, uv_scale=4.0)
 
-    # Cozy bouncy winter curls peeking around ears & back nape!
-    for side_deg in (-66.0, -96.0, -132.0, 180.0, 132.0, 96.0, 66.0):
+    # Soft tucked temple/nape winter locks curving neatly inward behind ears (ZERO pointy spikes!)
+    for side_deg in (-84.0, -114.0, -146.0, 180.0, 146.0, 114.0, 84.0):
         a = math.radians(side_deg)
         pts = [
-            Vector((math.sin(a) * rx * 0.98, -math.cos(a) * ry * 0.98, cz + rz * 0.04)),
-            Vector((math.sin(a) * rx * 1.07, -math.cos(a) * ry * 1.07, cz - rz * 0.34)),
-            Vector((math.sin(a + 0.10) * rx * 0.96, -math.cos(a + 0.10) * ry * 0.96, cz - rz * 0.64)),
+            Vector((math.sin(a) * rx * 0.96, -math.cos(a) * ry * 0.96, cz + rz * 0.08)),
+            Vector((math.sin(a) * rx * 1.00, -math.cos(a) * ry * 1.00, cz - rz * 0.24)),
+            Vector((math.sin(a + 0.06) * rx * 0.86, -math.cos(a + 0.06) * ry * 0.88, cz - rz * 0.52)),
         ]
-        build_tube_strand(bm, pts, [(0.012, 0.013), (0.017, 0.017), (0.008, 0.009)], n_sides=6)
+        build_tube_strand(bm, pts, [(0.007, 0.010), (0.009, 0.012), (0.004, 0.006)], n_sides=6, uv_scale=4.0)
 
-    parts.append((create_mesh_object("Child_HairCurls", bm, mat, col, subsurf=1, uv_scale=4.0), "HEAD"))
+    parts.append((create_mesh_object("Child_HairCurls", bm, mat, col, subsurf=0, uv_scale=4.0), "HEAD"))
     return parts
 
 
@@ -1777,26 +2192,33 @@ def build_santa_hair_and_beard(
     mats: Dict[str, bpy.types.Material],
     col: bpy.types.Collection,
 ) -> List[Tuple[bpy.types.Object, str]]:
+    """Rich layered snow-white Father Christmas coiffure, silky billowing beard & lush mustache (ZERO celery tubes!)."""
     parts: List[Tuple[bpy.types.Object, str]] = []
     mat = mats["Mat_Beard"]
     cz, rx, ry, rz = spec.head_center_z, spec.head_rx, spec.head_ry, spec.head_rz
     mouth_z = landmarks["mouth_center"].z
     nose_z = landmarks["nose_tip"].z
 
-    bm_h = bmesh.new()
-    for deg in (-76.0, -106.0, -142.0, 180.0, 142.0, 106.0, 76.0):
-        a = math.radians(deg)
-        pts = [
-            Vector((math.sin(a) * rx * 0.98, -math.cos(a) * ry * 0.98, cz + rz * 0.24)),
-            Vector((math.sin(a) * rx * 1.11, -math.cos(a) * ry * 1.11, cz - rz * 0.24)),
-            Vector((math.sin(a) * rx * 1.02, -math.cos(a) * ry * 1.02, cz - rz * 0.80)),
-        ]
-        build_tube_strand(bm_h, pts, [(0.016, 0.016), (0.025, 0.023), (0.014, 0.014)], n_sides=7)
-    parts.append((create_mesh_object("Santa_WhiteHair", bm_h, mat, col, subsurf=1, uv_scale=3.5), "HEAD"))
+    # Continuous flowing collar-length snow-white back & temple hair curtain
+    def santa_hair_fn(u_i: int, v_i: int) -> Vector:
+        uf = u_i / 16.0
+        tv = v_i / 5.0
+        ang = lerp(math.radians(68.0), math.radians(292.0), uf)
+        sa, ca = math.sin(ang), math.cos(ang)
+        z_top = cz + rz * 0.42
+        z_bot = cz - rz * lerp(0.74, 0.96, smoothstep(0.0, 1.0, max(0.0, -ca)))
+        z = lerp(z_top, z_bot, tv)
+        r_swell = 1.0 + 0.13 * math.sin(tv * math.pi) + 0.03 * math.sin(ang * 7.0 + tv * 2.5) * math.sin(tv * math.pi)
+        return Vector((sa * rx * 1.04 * r_swell, -ca * ry * 1.04 * r_swell + 0.006 * tv, z))
 
-    # Full plush billowing snow-white Father Christmas beard (continuous cloud-sculpted volume, ZERO vertical stripes!)
+    parts.append((
+        build_thick_curved_panel("Santa_WhiteHair", santa_hair_fn, 17, 6, 0.017, mat, col, subsurf=0, uv_scale=3.8),
+        "HEAD",
+    ))
+
+    # Silky billowing Father Christmas beard: lean 13x6 anatomical cage -> Catmull-Clark Subsurf L1 (~780 tris, ZERO ridges!)
     bm_b = bmesh.new()
-    nu, nv = 18, 9
+    nu, nv = 13, 6
     grid, grid_back = [], []
     for vi in range(nv):
         tv = vi / (nv - 1)
@@ -1806,48 +2228,72 @@ def build_santa_hair_and_beard(
             ang = lerp(-math.radians(92.0), +math.radians(92.0), uf)
             sa, ca = math.sin(ang), math.cos(ang)
             ca_pos = max(0.0, ca)
-            w_env = math.sin(math.pi * clamp(0.16 + 0.80 * tv, 0.0, 1.0)) ** 0.50
-            if tv > 0.68:
-                w_env *= lerp(1.0, 0.34, smoothstep(0.68, 1.0, tv))
+            w_env = math.sin(math.pi * clamp(0.18 + 0.78 * tv, 0.0, 1.0)) ** 0.46
+            if tv > 0.60:
+                w_env *= lerp(1.0, 0.28, smoothstep(0.60, 1.0, tv))
             bx = sa * rx * 1.16 * w_env
-            top_z = lerp(cz - rz * 0.14, mouth_z - 0.016, ca_pos ** 1.35)
-            # Gentle rounded cloud-scallop along bottom silhouette
-            scallop = 0.012 * math.cos(ang * 3.0) * (tv ** 1.4)
-            bot_z = lerp(cz - rz * 1.36, cz - rz * 2.22, ca_pos ** 1.25) - scallop
+
+            top_z = lerp(cz - rz * 0.12, mouth_z - 0.012, ca_pos ** 1.35)
+            # Gentle organic cascading beard scallop along lower chest silhouette
+            scallop = 0.014 * math.cos(ang * 3.0) * (tv ** 1.35)
+            bot_z = lerp(cz - rz * 1.32, cz - rz * 2.24, ca_pos ** 1.22) - scallop
             bz = lerp(top_z, bot_z, tv)
-            # Plush billowing softness without sharp vertical grooves!
-            puff = 0.048 * math.sin(tv * math.pi) * (0.58 + 0.42 * ca_pos)
-            wave = 0.0045 * math.sin(ang * 4.0 + tv * 3.0) * math.sin(tv * math.pi)
-            by = -(ry * lerp(0.92, 0.80, tv) * ca + puff + wave) - 0.016 * (1.0 - tv) * (ca_pos ** 2)
+
+            # Soft billowing 3D cloud-like beard waves (natural diagonal/cascading flow, ZERO harsh vertical bars!)
+            puff = 0.048 * math.sin(tv * math.pi) * (0.50 + 0.50 * ca_pos)
+            wave = 0.0065 * math.sin(ang * 3.5 + tv * 4.2) * math.sin(tv * math.pi)
+            by = -(ry * lerp(0.92, 0.76, tv) * ca + puff + wave) - 0.014 * (1.0 - tv) * (ca_pos ** 2)
             row.append(bm_b.verts.new(Vector((bx, by, bz))))
-            thick = 0.042 * math.sin(clamp(0.15 + 0.82 * tv, 0.0, 1.0) * math.pi) + 0.012
+            thick = 0.038 * math.sin(clamp(0.14 + 0.84 * tv, 0.0, 1.0) * math.pi) + 0.011
             row_b.append(bm_b.verts.new(Vector((bx * 0.86, by + thick, bz + 0.006))))
         grid.append(row)
         grid_back.append(row_b)
 
+    front_faces: List[List[bmesh.types.BMFace]] = []
+    back_faces: List[List[bmesh.types.BMFace]] = []
+    edge_faces: List[bmesh.types.BMFace] = []
     for vi in range(nv - 1):
+        ff_r, bf_r = [], []
         for ui in range(nu - 1):
-            bm_b.faces.new((grid[vi][ui], grid[vi + 1][ui], grid[vi + 1][ui + 1], grid[vi][ui + 1]))
-            bm_b.faces.new((grid_back[vi][ui], grid_back[vi][ui + 1], grid_back[vi + 1][ui + 1], grid_back[vi + 1][ui]))
-        bm_b.faces.new((grid[vi][0], grid_back[vi][0], grid_back[vi + 1][0], grid[vi + 1][0]))
-        bm_b.faces.new((grid[vi][-1], grid[vi + 1][-1], grid_back[vi + 1][-1], grid_back[vi][-1]))
+            ff_r.append(bm_b.faces.new((grid[vi][ui], grid[vi + 1][ui], grid[vi + 1][ui + 1], grid[vi][ui + 1])))
+            bf_r.append(bm_b.faces.new((grid_back[vi][ui], grid_back[vi][ui + 1], grid_back[vi + 1][ui + 1], grid_back[vi + 1][ui])))
+        front_faces.append(ff_r)
+        back_faces.append(bf_r)
+        edge_faces.append(bm_b.faces.new((grid[vi][0], grid_back[vi][0], grid_back[vi + 1][0], grid[vi + 1][0])))
+        edge_faces.append(bm_b.faces.new((grid[vi][-1], grid[vi + 1][-1], grid_back[vi + 1][-1], grid_back[vi][-1])))
     for ui in range(nu - 1):
-        bm_b.faces.new((grid[0][ui], grid[0][ui + 1], grid_back[0][ui + 1], grid_back[0][ui]))
-        bm_b.faces.new((grid[-1][ui], grid_back[-1][ui], grid_back[-1][ui + 1], grid[-1][ui + 1]))
+        edge_faces.append(bm_b.faces.new((grid[0][ui], grid[0][ui + 1], grid_back[0][ui + 1], grid_back[0][ui])))
+        edge_faces.append(bm_b.faces.new((grid[-1][ui], grid_back[-1][ui], grid_back[-1][ui + 1], grid[-1][ui + 1])))
+    assign_quad_grid_uvs(bm_b, front_faces, grid, closed_u=False, uv_scale=3.8)
+    uv_layer = bm_b.loops.layers.uv.verify()
+    for vi, bf_r in enumerate(back_faces):
+        for ui, fb in enumerate(bf_r):
+            out_uvs = [lp[uv_layer].uv.copy() for lp in front_faces[vi][ui].loops]
+            for lp, uv_val in zip(fb.loops, (out_uvs[0], out_uvs[3], out_uvs[2], out_uvs[1])):
+                lp[uv_layer].uv = uv_val
+    for fe in edge_faces:
+        for lp in fe.loops:
+            lp[uv_layer].uv = (lp.vert.co.x * 3.8, lp.vert.co.z * 3.8)
 
-    parts.append((create_mesh_object("Santa_Beard", bm_b, mat, col, subsurf=1, uv_scale=3.5), "BEARD"))
+    parts.append((create_mesh_object("Santa_Beard", bm_b, mat, col, subsurf=1, uv_scale=3.8, preserve_uvs=True), "BEARD"))
 
+    # Lush parted natural Father Christmas mustache (smooth curved sweeping wings!)
     bm_m = bmesh.new()
     for sx in (-1.0, 1.0):
         m_pts = [
-            Vector((sx * 0.003, -ry * 1.01 - 0.014, (nose_z + mouth_z) * 0.5 + 0.004)),
-            Vector((sx * 0.026, -ry * 1.00 - 0.022, mouth_z + 0.012)),
-            Vector((sx * 0.058, -ry * 0.90 - 0.016, mouth_z + 0.003)),
-            Vector((sx * 0.086, -ry * 0.74 - 0.006, mouth_z - 0.002)),
-            Vector((sx * 0.104, -ry * 0.62, mouth_z + 0.011)),
+            Vector((sx * 0.002, -ry * 0.99 - 0.010, (nose_z + mouth_z) * 0.5 + 0.002)),
+            Vector((sx * 0.018, -ry * 0.98 - 0.018, mouth_z + 0.012)),
+            Vector((sx * 0.042, -ry * 0.93 - 0.017, mouth_z + 0.007)),
+            Vector((sx * 0.068, -ry * 0.82 - 0.008, mouth_z - 0.002)),
+            Vector((sx * 0.088, -ry * 0.68 + 0.002, mouth_z - 0.005)),
+            Vector((sx * 0.100, -ry * 0.58 + 0.006, mouth_z + 0.005)),
         ]
-        build_tube_strand(bm_m, m_pts, [(0.015, 0.012), (0.020, 0.017), (0.019, 0.015), (0.013, 0.011), (0.006, 0.006)], n_sides=6)
-    parts.append((create_mesh_object("Santa_Mustache", bm_m, mat, col, subsurf=1, uv_scale=5.0), "HEAD"))
+        build_tube_strand(
+            bm_m, m_pts,
+            [(0.010, 0.009), (0.015, 0.013), (0.016, 0.013), (0.013, 0.011), (0.009, 0.008), (0.004, 0.004)],
+            n_sides=8, uv_scale=5.0,
+        )
+    parts.append((create_mesh_object("Santa_Mustache", bm_m, mat, col, subsurf=0, uv_scale=5.0, preserve_uvs=True), "HEAD"))
     return parts
 
 
@@ -1857,14 +2303,13 @@ def build_gentleman_beard(
     mats: Dict[str, bpy.types.Material],
     col: bpy.types.Collection,
 ) -> bpy.types.Object:
-    """Rich continuous volumetric full Victorian gentleman/artisan beard & neatly groomed mustache (ZERO gaps!)."""
+    """Refined 1898 European groomed full Victorian beard & sculpted handlebar mustache (~760 tris)."""
     bm = bmesh.new()
     cz, rx, ry, rz = spec.head_center_z, spec.head_rx, spec.head_ry, spec.head_rz
     mouth_z = landmarks["mouth_center"].z
     nose_z = landmarks["nose_tip"].z
 
-    # Continuous full jaw-hugging sculpted beard volume!
-    nu, nv = 15, 7
+    nu, nv = 22, 8
     grid, grid_back = [], []
     for vi in range(nv):
         tv = vi / (nv - 1)
@@ -1874,41 +2319,56 @@ def build_gentleman_beard(
             ang = lerp(-math.radians(86.0), +math.radians(86.0), uf)
             sa, ca = math.sin(ang), math.cos(ang)
             ca_pos = max(0.0, ca)
-            w_env = lerp(1.0, 0.56, smoothstep(0.45, 1.0, tv))
-            bx = sa * rx * 0.98 * w_env
-            top_z = lerp(cz - rz * 0.14, mouth_z - 0.015, ca_pos ** 1.5)
-            bot_z = lerp(cz - rz * 0.94, cz - rz * 1.34, ca_pos ** 1.2)
+            w_env = lerp(1.0, 0.54, smoothstep(0.42, 1.0, tv))
+            bx = sa * rx * 0.99 * w_env
+            top_z = lerp(cz - rz * 0.14, mouth_z - 0.011, ca_pos ** 1.45)
+            bot_z = lerp(cz - rz * 0.92, cz - rz * 1.32, ca_pos ** 1.18)
             bz = lerp(top_z, bot_z, tv)
-            puff = 0.018 * math.sin(tv * math.pi) * (0.55 + 0.45 * ca_pos)
-            wave = 0.004 * math.sin(ang * 7.0 + tv * 3.0) * math.sin(tv * math.pi)
-            by = -(ry * lerp(0.92, 0.80, tv) * ca + puff + wave) - 0.010 * (1.0 - tv) * (ca_pos ** 2)
+            puff = 0.015 * math.sin(tv * math.pi) * (0.50 + 0.50 * ca_pos)
+            wave = 0.0030 * math.sin(ang * 8.0 + tv * 2.8) * math.sin(tv * math.pi)
+            by = -(ry * lerp(0.91, 0.79, tv) * ca + puff + wave) - 0.008 * (1.0 - tv) * (ca_pos ** 2)
             row.append(bm.verts.new(Vector((bx, by, bz))))
-            thick = 0.022 * math.sin(clamp(0.15 + 0.80 * tv, 0.0, 1.0) * math.pi) + 0.008
-            row_b.append(bm.verts.new(Vector((bx * 0.84, by + thick, bz + 0.005))))
+            thick = 0.018 * math.sin(clamp(0.14 + 0.82 * tv, 0.0, 1.0) * math.pi) + 0.007
+            row_b.append(bm.verts.new(Vector((bx * 0.85, by + thick, bz + 0.005))))
         grid.append(row)
         grid_back.append(row_b)
 
+    front_faces: List[List[bmesh.types.BMFace]] = []
+    back_faces: List[List[bmesh.types.BMFace]] = []
+    edge_faces: List[bmesh.types.BMFace] = []
     for vi in range(nv - 1):
+        ff_r, bf_r = [], []
         for ui in range(nu - 1):
-            bm.faces.new((grid[vi][ui], grid[vi + 1][ui], grid[vi + 1][ui + 1], grid[vi][ui + 1]))
-            bm.faces.new((grid_back[vi][ui], grid_back[vi][ui + 1], grid_back[vi + 1][ui + 1], grid_back[vi + 1][ui]))
-        bm.faces.new((grid[vi][0], grid_back[vi][0], grid_back[vi + 1][0], grid[vi + 1][0]))
-        bm.faces.new((grid[vi][-1], grid[vi + 1][-1], grid_back[vi + 1][-1], grid_back[vi][-1]))
+            ff_r.append(bm.faces.new((grid[vi][ui], grid[vi + 1][ui], grid[vi + 1][ui + 1], grid[vi][ui + 1])))
+            bf_r.append(bm.faces.new((grid_back[vi][ui], grid_back[vi][ui + 1], grid_back[vi + 1][ui + 1], grid_back[vi + 1][ui])))
+        front_faces.append(ff_r)
+        back_faces.append(bf_r)
+        edge_faces.append(bm.faces.new((grid[vi][0], grid_back[vi][0], grid_back[vi + 1][0], grid[vi + 1][0])))
+        edge_faces.append(bm.faces.new((grid[vi][-1], grid[vi + 1][-1], grid_back[vi + 1][-1], grid_back[vi][-1])))
     for ui in range(nu - 1):
-        bm.faces.new((grid[0][ui], grid[0][ui + 1], grid_back[0][ui + 1], grid_back[0][ui]))
-        bm.faces.new((grid[-1][ui], grid_back[-1][ui], grid_back[-1][ui + 1], grid[-1][ui + 1]))
+        edge_faces.append(bm.faces.new((grid[0][ui], grid[0][ui + 1], grid_back[0][ui + 1], grid_back[0][ui])))
+        edge_faces.append(bm.faces.new((grid[-1][ui], grid_back[-1][ui], grid_back[-1][ui + 1], grid[-1][ui + 1])))
+    assign_quad_grid_uvs(bm, front_faces, grid, closed_u=False, uv_scale=4.0)
+    uv_layer = bm.loops.layers.uv.verify()
+    for vi, bf_r in enumerate(back_faces):
+        for ui, fb in enumerate(bf_r):
+            out_uvs = [lp[uv_layer].uv.copy() for lp in front_faces[vi][ui].loops]
+            for lp, uv_val in zip(fb.loops, (out_uvs[0], out_uvs[3], out_uvs[2], out_uvs[1])):
+                lp[uv_layer].uv = uv_val
+    for fe in edge_faces:
+        for lp in fe.loops:
+            lp[uv_layer].uv = (lp.vert.co.x * 4.0, lp.vert.co.z * 4.0)
 
-    # Groomed handlebar Victorian mustache framing upper lip cleanly!
     for sx in (-1.0, 1.0):
         m_pts = [
-            Vector((sx * 0.003, -ry * 1.00 - 0.009, (nose_z + mouth_z) * 0.5 + 0.002)),
-            Vector((sx * 0.024, -ry * 0.98 - 0.013, mouth_z + 0.009)),
-            Vector((sx * 0.048, -ry * 0.87 - 0.008, mouth_z + 0.001)),
-            Vector((sx * 0.068, -ry * 0.74, mouth_z - 0.002)),
+            Vector((sx * 0.002, -ry * 0.99 - 0.007, (nose_z + mouth_z) * 0.5 + 0.001)),
+            Vector((sx * 0.020, -ry * 0.97 - 0.011, mouth_z + 0.008)),
+            Vector((sx * 0.044, -ry * 0.86 - 0.006, mouth_z + 0.001)),
+            Vector((sx * 0.064, -ry * 0.72 + 0.002, mouth_z - 0.002)),
         ]
-        build_tube_strand(bm, m_pts, [(0.009, 0.007), (0.012, 0.010), (0.011, 0.009), (0.005, 0.005)], n_sides=7)
+        build_tube_strand(bm, m_pts, [(0.007, 0.006), (0.010, 0.008), (0.009, 0.007), (0.004, 0.004)], n_sides=6, uv_scale=4.5)
 
-    return create_mesh_object("FacialHair_Beard", bm, mats["Mat_Beard"], col, subsurf=1, uv_scale=4.0)
+    return create_mesh_object("FacialHair_Beard", bm, mats["Mat_Beard"], col, subsurf=0, uv_scale=4.0, preserve_uvs=True)
 
 
 # =============================================================================
@@ -1922,26 +2382,26 @@ def build_santa_spectacles(
     col: bpy.types.Collection,
 ) -> bpy.types.Object:
     eye_l, eye_r = landmarks["eye_l"], landmarks["eye_r"]
-    lens_y = eye_l.y - spec.eye_radius * 1.50
-    lens_z = eye_l.z - 0.002
-    lens_r = spec.eye_radius * 1.24
-    wire_r = 0.0016
+    lens_y = eye_l.y - spec.eye_radius * 1.82
+    lens_z = eye_l.z - 0.0015
+    lens_r = spec.eye_radius * 1.44
+    wire_r = 0.0014
 
     bm_f = bmesh.new()
     for sx, ec in ((+1.0, eye_l), (-1.0, eye_r)):
-        rim_pts = [Vector((ec.x + math.cos(2.0 * math.pi * (k % 14) / 14.0) * lens_r, lens_y, lens_z + math.sin(2.0 * math.pi * (k % 14) / 14.0) * lens_r)) for k in range(15)]
+        rim_pts = [Vector((ec.x + math.cos(2.0 * math.pi * (k % 12) / 12.0) * lens_r, lens_y, lens_z + math.sin(2.0 * math.pi * (k % 12) / 12.0) * lens_r)) for k in range(13)]
         build_tube_strand(bm_f, rim_pts, [(wire_r, wire_r)] * len(rim_pts), n_sides=4, cap_start=False, cap_end=False)
         arm_pts = [
             Vector((ec.x + sx * lens_r, lens_y, lens_z + 0.002)),
-            Vector((sx * spec.head_rx * 1.04, lens_y + 0.048, lens_z + 0.004)),
-            Vector((sx * spec.head_rx * 1.04, spec.head_ry * 0.05, lens_z + 0.005)),
+            Vector((sx * spec.head_rx * 1.04, lens_y + 0.044, lens_z + 0.003)),
+            Vector((sx * spec.head_rx * 1.04, spec.head_ry * 0.06, lens_z + 0.004)),
             Vector((sx * spec.head_rx * 0.98, spec.head_ry * 0.22, lens_z - 0.015)),
         ]
         build_tube_strand(bm_f, arm_pts, [(wire_r, wire_r)] * 4, n_sides=4)
 
     br_pts = [
         Vector((-eye_l.x + lens_r, lens_y, lens_z + 0.002)),
-        Vector((0.0, lens_y - 0.006, lens_z + 0.009)),
+        Vector((0.0, lens_y - 0.005, lens_z + 0.008)),
         Vector((+eye_l.x - lens_r, lens_y, lens_z + 0.002)),
     ]
     build_tube_strand(bm_f, br_pts, [(wire_r * 1.1, wire_r * 1.1)] * 3, n_sides=4)
@@ -1949,7 +2409,7 @@ def build_santa_spectacles(
 
     bm_g = bmesh.new()
     for ec in (eye_l, eye_r):
-        center_v = bm_g.verts.new(Vector((ec.x, lens_y - 0.0022, lens_z)))
+        center_v = bm_g.verts.new(Vector((ec.x, lens_y - 0.0018, lens_z)))
         ring_v = [bm_g.verts.new(Vector((ec.x + math.cos(2.0 * math.pi * k / 12.0) * (lens_r * 0.96), lens_y, lens_z + math.sin(2.0 * math.pi * k / 12.0) * (lens_r * 0.96)))) for k in range(12)]
         for k in range(12):
             bm_g.faces.new((center_v, ring_v[(k + 1) % 12], ring_v[k]))
@@ -1961,56 +2421,56 @@ def build_santa_spectacles(
 
 def build_hat_tophat(spec: HeadSpec, mats: Dict[str, bpy.types.Material], col: bpy.types.Collection) -> bpy.types.Object:
     z0 = spec.head_center_z + spec.head_rz * 0.56
-    rx, ry = spec.head_rx * 1.07, spec.head_ry * 1.07
+    rx, ry = spec.head_rx * 1.10, spec.head_ry * 1.08
     hat_ring_data = [
-        (0.018, 1.48, 1.42, 0.022),
+        (0.020, 1.50, 1.44, 0.024),
         (0.000, 1.24, 1.22, 0.005),
         (0.004, 1.01, 1.01, 0.000),
-        (0.055, 0.96, 0.96, 0.000),
-        (0.135, 1.02, 1.02, 0.000),
-        (0.188, 1.09, 1.09, 0.000),
-        (0.194, 0.94, 0.94, 0.000),
+        (0.056, 0.95, 0.96, 0.000),
+        (0.132, 1.01, 1.02, 0.000),
+        (0.184, 1.08, 1.08, 0.000),
+        (0.190, 0.94, 0.94, 0.000),
     ]
     def ring_fn(u_i: int, v_i: int) -> Vector:
-        a = 2.0 * math.pi * u_i / 20
+        a = 2.0 * math.pi * u_i / 18
         sa, ca = math.sin(a), math.cos(a)
         zo, s_x, s_y, cz_s = hat_ring_data[v_i]
         return Vector((sa * rx * s_x, -ca * ry * s_y, z0 + zo + cz_s * (sa * sa) - cz_s * 0.35 * (ca * ca)))
 
-    main_obj = build_lofted_shell("TH_Main", ring_fn, 20, len(hat_ring_data), mats["Mat_Hat"], col, cap_bottom=True, subsurf=0)
+    main_obj = build_lofted_shell("TH_Main", ring_fn, 18, len(hat_ring_data), mats["Mat_Hat"], col, cap_bottom=True, subsurf=0, uv_scale=3.0)
     def band_fn(u_i: int, v_i: int) -> Vector:
-        a = 2.0 * math.pi * u_i / 20
-        zo = 0.004 if v_i == 0 else 0.044
-        sc = 1.035 if v_i == 0 else 0.995
+        a = 2.0 * math.pi * u_i / 18
+        zo = 0.004 if v_i == 0 else 0.042
+        sc = 1.032 if v_i == 0 else 0.985
         return Vector((math.sin(a) * rx * sc, -math.cos(a) * ry * sc, z0 + zo))
-    band_obj = build_lofted_shell("TH_Band", band_fn, 20, 2, mats["Mat_HatBand"], col, subsurf=0)
+    band_obj = build_lofted_shell("TH_Band", band_fn, 18, 2, mats["Mat_HatBand"], col, subsurf=0, uv_scale=4.0)
     hat_obj, _ = join_objects_with_part_tags("Hat_TopHat", [(main_obj, "H"), (band_obj, "H")], col)
     return hat_obj
 
 
 def build_hat_bowler(spec: HeadSpec, mats: Dict[str, bpy.types.Material], col: bpy.types.Collection) -> bpy.types.Object:
     z0 = spec.head_center_z + spec.head_rz * 0.54
-    rx, ry = spec.head_rx * 1.08, spec.head_ry * 1.08
+    rx, ry = spec.head_rx * 1.10, spec.head_ry * 1.08
     rings = [
         (0.018, 1.32, 1.30, 0.018),
         (0.000, 1.18, 1.18, 0.004),
         (0.005, 1.02, 1.02, 0.000),
-        (0.055, 1.00, 1.00, 0.000),
-        (0.100, 0.88, 0.88, 0.000),
-        (0.132, 0.62, 0.62, 0.000),
-        (0.146, 0.25, 0.25, 0.000),
+        (0.052, 1.00, 1.00, 0.000),
+        (0.098, 0.88, 0.88, 0.000),
+        (0.128, 0.62, 0.62, 0.000),
+        (0.142, 0.24, 0.24, 0.000),
     ]
     def ring_fn(u_i: int, v_i: int) -> Vector:
-        a = 2.0 * math.pi * u_i / 20
+        a = 2.0 * math.pi * u_i / 18
         sa, ca = math.sin(a), math.cos(a)
         zo, sx, sy, cs = rings[v_i]
         return Vector((sa * rx * sx, -ca * ry * sy, z0 + zo + cs * (sa * sa)))
 
-    main_obj = build_lofted_shell("BW_Main", ring_fn, 20, len(rings), mats["Mat_Hat"], col, cap_bottom=True, subsurf=0)
+    main_obj = build_lofted_shell("BW_Main", ring_fn, 18, len(rings), mats["Mat_Hat"], col, cap_bottom=True, subsurf=0, uv_scale=3.0)
     def band_fn(u_i: int, v_i: int) -> Vector:
-        a = 2.0 * math.pi * u_i / 20
-        return Vector((math.sin(a) * rx * 1.04, -math.cos(a) * ry * 1.04, z0 + (0.005 if v_i == 0 else 0.034)))
-    band_obj = build_lofted_shell("BW_Band", band_fn, 20, 2, mats["Mat_HatBand"], col, subsurf=0)
+        a = 2.0 * math.pi * u_i / 18
+        return Vector((math.sin(a) * rx * 1.04, -math.cos(a) * ry * 1.04, z0 + (0.005 if v_i == 0 else 0.032)))
+    band_obj = build_lofted_shell("BW_Band", band_fn, 18, 2, mats["Mat_HatBand"], col, subsurf=0, uv_scale=4.0)
     hat_obj, _ = join_objects_with_part_tags("Hat_Bowler", [(main_obj, "H"), (band_obj, "H")], col)
     return hat_obj
 
@@ -2022,72 +2482,72 @@ def build_hat_furcap(
     col: bpy.types.Collection,
     tilted: bool = False,
 ) -> bpy.types.Object:
-    z0 = spec.head_center_z + spec.head_rz * 0.54
-    rx, ry = spec.head_rx * 1.10, spec.head_ry * 1.10
-    rot = Matrix.Rotation(math.radians(-6.5 if tilted else 0.0), 4, "Y")
-    center = Vector((0.0, 0.004, z0 + 0.030))
+    z0 = spec.head_center_z + spec.head_rz * 0.52
+    rx, ry = spec.head_rx * 1.13, spec.head_ry * 1.10
+    rot = Matrix.Rotation(math.radians(-6.0 if tilted else 0.0), 4, "Y")
+    center = Vector((0.0, 0.004, z0 + 0.028))
 
     cuff_obj = build_fur_ring(
-        f"{name}_FurCuff", center, rx=rx * 1.04, ry=ry * 1.04,
-        tube_r=0.038 * (rx / 0.10), mat=mats["Mat_FurTrim"], col=col,
-        n_u=18, n_v=7, puff_amp=0.006, axis_rot=rot,
+        f"{name}_FurCuff", center, rx=rx * 1.03, ry=ry * 1.03,
+        tube_r=0.032 * (rx / 0.10), mat=mats["Mat_FurTrim"], col=col,
+        n_u=16, n_v=6, puff_amp=0.005, axis_rot=rot, z_scale=1.22,
     )
     def crown_fn(u_i: int, v_i: int) -> Vector:
-        a = 2.0 * math.pi * u_i / 18
+        a = 2.0 * math.pi * u_i / 16
         tv = v_i / 4.0
         r_sc = lerp(0.96, 0.18, tv ** 1.4)
-        pt = Vector((math.sin(a) * rx * r_sc, -math.cos(a) * ry * r_sc, lerp(0.014, 0.086, math.sin(tv * math.pi * 0.5))))
+        pt = Vector((math.sin(a) * rx * r_sc, -math.cos(a) * ry * r_sc, lerp(0.014, 0.084, math.sin(tv * math.pi * 0.5))))
         return center + (rot @ pt)
-    crown_obj = build_lofted_shell(f"{name}_Crown", crown_fn, 18, 5, mats["Mat_Hat"], col, cap_bottom=True, subsurf=0)
+    crown_obj = build_lofted_shell(f"{name}_Crown", crown_fn, 16, 5, mats["Mat_Hat"], col, cap_bottom=True, subsurf=0, uv_scale=3.2)
     hat_obj, _ = join_objects_with_part_tags(name, [(cuff_obj, "H"), (crown_obj, "H")], col)
     return hat_obj
 
 
 def build_hat_bonnet(spec: HeadSpec, mats: Dict[str, bpy.types.Material], col: bpy.types.Collection) -> bpy.types.Object:
-    cz, rx, ry, rz = spec.head_center_z, spec.head_rx * 1.12, spec.head_ry * 1.12, spec.head_rz
+    cz, rx, ry, rz = spec.head_center_z, spec.head_rx * 1.16, spec.head_ry * 1.12, spec.head_rz
     z0 = cz + rz * 0.44
 
     def bonnet_fn(u_i: int, v_i: int) -> Vector:
-        a = 2.0 * math.pi * u_i / 20
+        a = 2.0 * math.pi * u_i / 18
         sa, ca = math.sin(a), math.cos(a)
         rings = [
-            (0.000, 1.38, 1.32, -0.022),
-            (0.012, 1.14, 1.14, -0.006),
-            (0.048, 1.04, 1.04, +0.005),
-            (0.095, 0.86, 0.88, +0.012),
-            (0.125, 0.48, 0.50, +0.014),
-            (0.135, 0.14, 0.14, +0.014),
+            (0.000, 1.38, 1.32, -0.020),
+            (0.012, 1.14, 1.14, -0.005),
+            (0.046, 1.04, 1.04, +0.005),
+            (0.092, 0.86, 0.88, +0.011),
+            (0.120, 0.48, 0.50, +0.013),
+            (0.130, 0.14, 0.14, +0.013),
         ]
         zo, sx, sy, yc = rings[v_i]
-        brim_arch = 0.028 * max(0.0, ca) if v_i == 0 else (0.012 * max(0.0, ca) if v_i == 1 else 0.0)
-        return Vector((sa * rx * sx, -ca * ry * sy + yc - 0.010, z0 + zo + brim_arch + 0.020 * ca))
+        brim_arch = 0.026 * max(0.0, ca) if v_i == 0 else (0.011 * max(0.0, ca) if v_i == 1 else 0.0)
+        return Vector((sa * rx * sx, -ca * ry * sy + yc - 0.010, z0 + zo + brim_arch + 0.018 * ca))
 
-    main_obj = build_lofted_shell("BN_Main", bonnet_fn, 20, 6, mats["Mat_Hat"], col, cap_bottom=True, subsurf=0)
+    main_obj = build_lofted_shell("BN_Main", bonnet_fn, 18, 6, mats["Mat_Hat"], col, cap_bottom=True, subsurf=0, uv_scale=3.2)
 
     bm_f = bmesh.new()
     fur_pts = [
-        Vector((math.sin(a) * rx * 1.32, -math.cos(a) * ry * 1.28 - 0.030, z0 + 0.008 + 0.044 * max(0.0, math.cos(a))))
-        for a in (lerp(-math.radians(105.0), +math.radians(105.0), k / 12.0) for k in range(13))
+        Vector((math.sin(a) * rx * 1.33, -math.cos(a) * ry * 1.28 - 0.028, z0 + 0.007 + 0.041 * max(0.0, math.cos(a))))
+        for a in (lerp(-math.radians(104.0), +math.radians(104.0), k / 10.0) for k in range(11))
     ]
-    build_tube_strand(bm_f, fur_pts, [(0.014, 0.014)] * len(fur_pts), n_sides=7)
-    fur_obj = create_mesh_object("BN_Fur", bm_f, mats["Mat_FurTrim"], col, subsurf=0, uv_scale=4.0)
+    build_tube_strand(bm_f, fur_pts, [(0.012, 0.012)] * len(fur_pts), n_sides=6, uv_scale=4.0)
+    fur_obj = create_mesh_object("BN_Fur", bm_f, mats["Mat_FurTrim"], col, subsurf=0, uv_scale=4.0, preserve_uvs=True)
 
     def band_fn(u_i: int, v_i: int) -> Vector:
-        a = 2.0 * math.pi * u_i / 20
-        return Vector((math.sin(a) * rx * 1.10, -math.cos(a) * ry * 1.10 - 0.012, z0 + (0.014 if v_i == 0 else 0.038) + 0.018 * math.cos(a)))
-    band_obj = build_lofted_shell("BN_Band", band_fn, 20, 2, mats["Mat_HatBand"], col, subsurf=0)
+        a = 2.0 * math.pi * u_i / 18
+        return Vector((math.sin(a) * rx * 1.10, -math.cos(a) * ry * 1.10 - 0.011, z0 + (0.013 if v_i == 0 else 0.036) + 0.016 * math.cos(a)))
+    band_obj = build_lofted_shell("BN_Band", band_fn, 18, 2, mats["Mat_HatBand"], col, subsurf=0, uv_scale=4.0)
 
     bm_bow = bmesh.new()
-    bow_c = Vector((rx * 1.12, -ry * 0.25, z0 + 0.036))
+    bow_c = Vector((rx * 1.10, -ry * 0.24, z0 + 0.034))
     for dir_y in (-1.0, 1.0):
         b_pts = [
             bow_c,
-            bow_c + Vector((0.022, dir_y * 0.024, 0.016)),
-            bow_c + Vector((0.026, dir_y * 0.034, 0.002)),
-            bow_c + Vector((0.016, dir_y * 0.018, -0.012)),
+            bow_c + Vector((0.020, dir_y * 0.022, 0.014)),
+            bow_c + Vector((0.024, dir_y * 0.030, 0.002)),
+            bow_c + Vector((0.015, dir_y * 0.016, -0.010)),
             bow_c,
         ]
-        build_tube_strand(bm_bow, b_pts, [(0.006, 0.009), (0.008, 0.013), (0.009, 0.014), (0.007, 0.011), (0.006, 0.009)], n_sides=6)
+        build_tube_strand(bm_bow, b_pts, [(0.005, 0.008), (0.007, 0.012), (0.008, 0.013), (0.006, 0.010), (0.005, 0.008)], n_sides=5)
     bow_obj = create_mesh_object("BN_Bow", bm_bow, mats["Mat_HatBand"], col, subsurf=0, uv_scale=5.0)
 
     hat_obj, _ = join_objects_with_part_tags("Hat_Bonnet", [(main_obj, "H"), (fur_obj, "H"), (band_obj, "H"), (bow_obj, "H")], col)
@@ -2096,28 +2556,28 @@ def build_hat_bonnet(spec: HeadSpec, mats: Dict[str, bpy.types.Material], col: b
 
 def build_hat_tyrolean(spec: HeadSpec, mats: Dict[str, bpy.types.Material], col: bpy.types.Collection) -> bpy.types.Object:
     z0 = spec.head_center_z + spec.head_rz * 0.54
-    rx, ry = spec.head_rx * 1.08, spec.head_ry * 1.08
+    rx, ry = spec.head_rx * 1.10, spec.head_ry * 1.08
     rings = [
         (0.005, 1.44, 1.46),
         (0.000, 1.20, 1.22),
         (0.006, 1.02, 1.02),
-        (0.068, 0.92, 0.98),
-        (0.118, 0.68, 0.86),
-        (0.145, 0.22, 0.52),
+        (0.066, 0.92, 0.98),
+        (0.114, 0.68, 0.86),
+        (0.140, 0.22, 0.52),
     ]
     def ring_fn(u_i: int, v_i: int) -> Vector:
-        a = 2.0 * math.pi * u_i / 20
+        a = 2.0 * math.pi * u_i / 18
         sa, ca = math.sin(a), math.cos(a)
         zo, sx, sy = rings[v_i]
         snap = (-0.018 * ca) if v_i == 0 else (-0.007 * ca if v_i == 1 else 0.0)
         crease = -0.014 * (1.0 - abs(sa)) if v_i == len(rings) - 1 else 0.0
         return Vector((sa * rx * sx, -ca * ry * sy, z0 + zo + snap + crease))
 
-    main_obj = build_lofted_shell("TY_Main", ring_fn, 20, len(rings), mats["Mat_Hat"], col, cap_bottom=True, subsurf=0)
-    cord_obj = build_fur_ring("TY_Cord", Vector((0.0, 0.0, z0 + 0.020)), rx * 1.04, ry * 1.04, 0.0085, mats["Mat_HatBand"], col, n_u=18, n_v=6, puff_amp=0.0012)
+    main_obj = build_lofted_shell("TY_Main", ring_fn, 18, len(rings), mats["Mat_Hat"], col, cap_bottom=True, subsurf=0, uv_scale=3.0)
+    cord_obj = build_fur_ring("TY_Cord", Vector((0.0, 0.0, z0 + 0.019)), rx * 1.04, ry * 1.04, 0.0075, mats["Mat_HatBand"], col, n_u=16, n_v=5, puff_amp=0.0010)
     bm_f = bmesh.new()
-    f_pts = [Vector((rx * 1.02, -ry * 0.08, z0 + 0.022)), Vector((rx * 1.12, +ry * 0.06, z0 + 0.085)), Vector((rx * 1.22, +ry * 0.24, z0 + 0.148)), Vector((rx * 1.30, +ry * 0.42, z0 + 0.195))]
-    build_tube_strand(bm_f, f_pts, [(0.004, 0.004), (0.004, 0.014), (0.003, 0.015), (0.002, 0.005)], n_sides=6)
+    f_pts = [Vector((rx * 1.02, -ry * 0.08, z0 + 0.022)), Vector((rx * 1.12, +ry * 0.06, z0 + 0.082)), Vector((rx * 1.22, +ry * 0.24, z0 + 0.142)), Vector((rx * 1.28, +ry * 0.40, z0 + 0.186))]
+    build_tube_strand(bm_f, f_pts, [(0.004, 0.004), (0.004, 0.013), (0.003, 0.014), (0.002, 0.005)], n_sides=5)
     feather_obj = create_mesh_object("TY_Feather", bm_f, mats["Mat_FurTrim"], col, subsurf=0, uv_scale=6.0)
     hat_obj, _ = join_objects_with_part_tags("Hat_Tyrolean", [(main_obj, "H"), (cord_obj, "H"), (feather_obj, "H")], col)
     return hat_obj
@@ -2125,60 +2585,63 @@ def build_hat_tyrolean(spec: HeadSpec, mats: Dict[str, bpy.types.Material], col:
 
 def build_hat_chefcap(spec: HeadSpec, mats: Dict[str, bpy.types.Material], col: bpy.types.Collection) -> bpy.types.Object:
     z0 = spec.head_center_z + spec.head_rz * 0.56
-    rx, ry = spec.head_rx * 1.08, spec.head_ry * 1.08
+    rx, ry = spec.head_rx * 1.10, spec.head_ry * 1.08
     rings = [
         (0.000, 1.02, 1.02, 0.000),
-        (0.056, 1.04, 1.04, 0.000),
-        (0.082, 1.26, 1.26, 0.014),
-        (0.148, 1.44, 1.42, 0.019),
-        (0.215, 1.24, 1.22, 0.015),
-        (0.258, 0.72, 0.72, 0.007),
-        (0.272, 0.20, 0.20, 0.000),
-    ]
-    def ring_fn(u_i: int, v_i: int) -> Vector:
-        a = 2.0 * math.pi * u_i / 24
-        sa, ca = math.sin(a), math.cos(a)
-        zo, sx, sy, pl = rings[v_i]
-        pleat = pl * math.sin(a * 10.0)
-        return Vector((sa * (rx * sx + pleat), -ca * (ry * sy + pleat) + 0.008 * (v_i / 6.0), z0 + zo))
-    return build_lofted_shell("Hat_ChefCap", ring_fn, 24, len(rings), mats["Mat_Hat"], col, cap_bottom=True, subsurf=0)
-
-
-def build_hat_conductorcap(spec: HeadSpec, mats: Dict[str, bpy.types.Material], col: bpy.types.Collection) -> bpy.types.Object:
-    z0 = spec.head_center_z + spec.head_rz * 0.54
-    rx, ry = spec.head_rx * 1.07, spec.head_ry * 1.07
-    rings = [
-        (0.000, 1.02, 1.02, 0.000),
-        (0.038, 1.04, 1.04, 0.000),
-        (0.095, 1.20, 1.24, -0.012),
-        (0.116, 1.12, 1.16, -0.010),
-        (0.118, 0.62, 0.64, -0.005),
-        (0.116, 0.16, 0.16, 0.000),
+        (0.054, 1.04, 1.04, 0.000),
+        (0.080, 1.26, 1.26, 0.012),
+        (0.142, 1.42, 1.40, 0.016),
+        (0.205, 1.22, 1.20, 0.013),
+        (0.248, 0.72, 0.72, 0.006),
+        (0.262, 0.20, 0.20, 0.000),
     ]
     def ring_fn(u_i: int, v_i: int) -> Vector:
         a = 2.0 * math.pi * u_i / 20
         sa, ca = math.sin(a), math.cos(a)
-        zo, sx, sy, yc = rings[v_i]
-        return Vector((sa * rx * sx, -ca * ry * sy + yc, z0 + zo + (0.022 * max(0.0, ca) if v_i >= 2 else 0.0)))
+        zo, sx, sy, pl = rings[v_i]
+        pleat = pl * math.sin(a * 10.0)
+        return Vector((sa * (rx * sx + pleat), -ca * (ry * sy + pleat) + 0.008 * (v_i / 6.0), z0 + zo))
+    return build_lofted_shell("Hat_ChefCap", ring_fn, 20, len(rings), mats["Mat_Hat"], col, cap_bottom=True, subsurf=0, uv_scale=3.0)
 
-    main_obj = build_lofted_shell("CC_Main", ring_fn, 20, len(rings), mats["Mat_Hat"], col, cap_bottom=True, subsurf=0)
-    band_obj = build_fur_ring("CC_Band", Vector((0.0, 0.0, z0 + 0.018)), rx * 1.05, ry * 1.05, 0.010, mats["Mat_HatBand"], col, n_u=18, n_v=6, puff_amp=0.001)
+
+def build_hat_conductorcap(spec: HeadSpec, mats: Dict[str, bpy.types.Material], col: bpy.types.Collection) -> bpy.types.Object:
+    z0 = spec.head_center_z + spec.head_rz * 0.54
+    rx, ry = spec.head_rx * 1.10, spec.head_ry * 1.08
+    rings = [
+        (0.000, 1.02, 1.02, 0.000),
+        (0.038, 1.04, 1.04, 0.000),
+        (0.092, 1.20, 1.24, -0.012),
+        (0.112, 1.12, 1.16, -0.010),
+        (0.114, 0.62, 0.64, -0.005),
+        (0.112, 0.16, 0.16, 0.000),
+    ]
+    def ring_fn(u_i: int, v_i: int) -> Vector:
+        a = 2.0 * math.pi * u_i / 18
+        sa, ca = math.sin(a), math.cos(a)
+        zo, sx, sy, yc = rings[v_i]
+        return Vector((sa * rx * sx, -ca * ry * sy + yc, z0 + zo + (0.020 * max(0.0, ca) if v_i >= 2 else 0.0)))
+
+    main_obj = build_lofted_shell("CC_Main", ring_fn, 18, len(rings), mats["Mat_Hat"], col, cap_bottom=True, subsurf=0, uv_scale=3.2)
+    def band_fn(u_i: int, v_i: int) -> Vector:
+        a = 2.0 * math.pi * u_i / 18
+        return Vector((math.sin(a) * rx * 1.05, -math.cos(a) * ry * 1.05, z0 + (0.004 if v_i == 0 else 0.036)))
+    band_obj = build_lofted_shell("CC_Band", band_fn, 18, 2, mats["Mat_HatBand"], col, subsurf=0, uv_scale=4.0)
 
     def visor_fn(u_i: int, v_i: int) -> Vector:
-        a = lerp(-math.radians(74.0), +math.radians(74.0), u_i / 10.0)
+        a = lerp(-math.radians(74.0), +math.radians(74.0), u_i / 9.0)
         sa, ca = math.sin(a), math.cos(a)
-        ext = 0.068 * (ca ** 1.15)
-        t = v_i / 3.0
-        return Vector((sa * rx * lerp(1.03, 0.98, t), -ca * ry * 1.03 - ext * t, z0 + lerp(0.004, -0.022, t)))
-    visor_obj = build_thick_curved_panel("CC_Visor", visor_fn, 11, 4, 0.005, mats["Mat_Boots"], col, subsurf=0, uv_scale=5.0)
+        ext = 0.066 * (ca ** 1.15)
+        t = v_i / 2.0
+        return Vector((sa * rx * lerp(1.03, 0.98, t), -ca * ry * 1.03 - ext * t, z0 + lerp(0.004, -0.021, t)))
+    visor_obj = build_thick_curved_panel("CC_Visor", visor_fn, 10, 3, 0.0045, mats["Mat_Boots"], col, subsurf=0, uv_scale=5.0)
 
     bm_b = bmesh.new()
-    badge_c = Vector((0.0, -ry * 1.16, z0 + 0.066))
+    badge_c = Vector((0.0, -ry * 1.16, z0 + 0.064))
     bmesh.ops.create_uvsphere(bm_b, u_segments=8, v_segments=5, radius=1.0)
     for v in bm_b.verts:
-        v.co = Vector((v.co.x * 0.022, v.co.y * 0.008, v.co.z * 0.017)) + badge_c
+        v.co = Vector((v.co.x * 0.021, v.co.y * 0.007, v.co.z * 0.016)) + badge_c
     for sx in (-1.0, 1.0):
-        build_tube_strand(bm_b, [badge_c + Vector((sx * 0.016, 0.001, 0.0)), badge_c + Vector((sx * 0.044, 0.008, 0.006))], [(0.004, 0.007), (0.002, 0.003)], n_sides=4)
+        build_tube_strand(bm_b, [badge_c + Vector((sx * 0.015, 0.001, 0.0)), badge_c + Vector((sx * 0.042, 0.008, 0.006))], [(0.004, 0.007), (0.002, 0.003)], n_sides=4)
     badge_obj = create_mesh_object("CC_Badge", bm_b, mats["Mat_Brass"], col, subsurf=0, uv_scale=8.0)
 
     hat_obj, _ = join_objects_with_part_tags("Hat_ConductorCap", [(main_obj, "H"), (band_obj, "H"), (visor_obj, "H"), (badge_obj, "H")], col)
@@ -2187,23 +2650,23 @@ def build_hat_conductorcap(spec: HeadSpec, mats: Dict[str, bpy.types.Material], 
 
 def build_hat_beanie(spec: HeadSpec, mats: Dict[str, bpy.types.Material], col: bpy.types.Collection) -> bpy.types.Object:
     z0 = spec.head_center_z + spec.head_rz * 0.42
-    rx, ry = spec.head_rx * 1.09, spec.head_ry * 1.09
+    rx, ry = spec.head_rx * 1.12, spec.head_ry * 1.10
 
-    cuff_obj = build_fur_ring("BN_Cuff", Vector((0.0, 0.006, z0 + 0.016)), rx * 1.04, ry * 1.04, 0.022, mats["Mat_HatBand"], col, n_u=18, n_v=7, puff_amp=0.002, z_wave_fn=lambda u: 0.014 * math.cos(u))
+    cuff_obj = build_fur_ring("BN_Cuff", Vector((0.0, 0.005, z0 + 0.015)), rx * 1.03, ry * 1.03, 0.019, mats["Mat_HatBand"], col, n_u=16, n_v=6, puff_amp=0.0018, z_wave_fn=lambda u: 0.013 * math.cos(u))
     def dome_fn(u_i: int, v_i: int) -> Vector:
-        a = 2.0 * math.pi * u_i / 20
+        a = 2.0 * math.pi * u_i / 18
         sa, ca = math.sin(a), math.cos(a)
         tv = v_i / 5.0
-        r_sc = math.cos(tv * math.pi * 0.48) * 1.06
-        rib = 0.0035 * math.sin(a * 10.0) * math.sin(tv * math.pi)
-        return Vector((sa * (rx * r_sc + rib), -ca * (ry * r_sc + rib) + 0.022 * (tv ** 1.4), z0 + 0.022 + 0.115 * math.sin(tv * math.pi * 0.5) + 0.012 * ca * (1.0 - tv)))
-    dome_obj = build_lofted_shell("BN_Dome", dome_fn, 20, 6, mats["Mat_Hat"], col, cap_bottom=True, subsurf=0)
+        r_sc = math.cos(tv * math.pi * 0.48) * 1.05
+        rib = 0.0030 * math.sin(a * 9.0) * math.sin(tv * math.pi)
+        return Vector((sa * (rx * r_sc + rib), -ca * (ry * r_sc + rib) + 0.020 * (tv ** 1.4), z0 + 0.020 + 0.106 * math.sin(tv * math.pi * 0.5) + 0.011 * ca * (1.0 - tv)))
+    dome_obj = build_lofted_shell("BN_Dome", dome_fn, 18, 6, mats["Mat_Hat"], col, cap_bottom=True, subsurf=0, uv_scale=3.5)
 
     bm_p = bmesh.new()
-    pom_c = Vector((0.0, 0.026, z0 + 0.152))
-    bmesh.ops.create_icosphere(bm_p, subdivisions=2, radius=0.036)
+    pom_c = Vector((0.0, 0.024, z0 + 0.140))
+    bmesh.ops.create_icosphere(bm_p, subdivisions=2, radius=0.032)
     for v in bm_p.verts:
-        v.co = v.co * (1.0 + 0.14 * pseudo_noise(v.co.x * 3.0, v.co.y * 3.0, v.co.z * 3.0)) + pom_c
+        v.co = v.co * (1.0 + 0.13 * pseudo_noise(v.co.x * 3.0, v.co.y * 3.0, v.co.z * 3.0)) + pom_c
     pom_obj = create_mesh_object("BN_Pom", bm_p, mats["Mat_FurTrim"], col, subsurf=0, uv_scale=6.0)
 
     hat_obj, _ = join_objects_with_part_tags("Hat_Beanie", [(cuff_obj, "H"), (dome_obj, "H"), (pom_obj, "H")], col)
@@ -2477,12 +2940,12 @@ def bind_skinned_mesh_analytical(
             inward_x = (sh.x - p.x) * sx
 
             if d_ua <= d_fa and t_ua < 0.88:
-                # Continuous C1 shoulder -> deltoid -> upper-arm -> elbow blend (ZERO seam discontinuity!)
-                t_torso = smoothstep(-0.015, 0.058, inward_x) * smoothstep(0.28, 0.0, t_ua)
-                t_sh = smoothstep(0.30, 0.0, t_ua) * (1.0 - t_torso * 0.5)
-                t_el = smoothstep(0.62, 1.0, t_ua)
-                w["Chest"] = t_torso * 0.62
-                w[f"Shoulder_{side}"] = t_torso * 0.28 + t_sh * 0.24
+                # Silky wide C1 Chest -> Shoulder -> UpperArm deltoid blend (ZERO raised-arm crease!)
+                t_torso = smoothstep(-0.032, 0.070, inward_x) * smoothstep(0.44, 0.0, t_ua)
+                t_sh = smoothstep(0.48, 0.0, t_ua) * (1.0 - t_torso * 0.45)
+                t_el = smoothstep(0.60, 1.0, t_ua)
+                w["Chest"] = t_torso * 0.56
+                w[f"Shoulder_{side}"] = t_torso * 0.30 + t_sh * 0.34
                 rem = max(0.05, 1.0 - w["Chest"] - w[f"Shoulder_{side}"])
                 w[f"UpperArm_{side}"] = rem * (1.0 - t_el * 0.42)
                 w[f"Forearm_{side}"] = rem * (t_el * 0.42)
@@ -2538,11 +3001,16 @@ def bind_skinned_mesh_analytical(
                     t_c = smoothstep(chest_z, neck_z - 0.02, p.z)
                     w["Spine"] = (1.0 - t_c) * 0.35
                     w["Chest"] = 0.65 + t_c * 0.35
-                    if abs(p.x) > layout.shoulder_x * 0.68 and p.z > layout.shoulder_z - 0.09:
+                    if abs(p.x) > layout.shoulder_x * 0.62 and p.z > layout.shoulder_z - 0.11:
                         side = "L" if p.x > 0 else "R"
-                        t_sh = smoothstep(layout.shoulder_x * 0.68, layout.shoulder_x * 1.02, abs(p.x))
-                        w[f"Shoulder_{side}"] = t_sh * 0.36
-                        w["Chest"] *= (1.0 - t_sh * 0.36)
+                        t_sh = smoothstep(layout.shoulder_x * 0.62, layout.shoulder_x * 1.04, abs(p.x))
+                        t_z_arm = smoothstep(layout.shoulder_z - 0.11, layout.shoulder_z + 0.02, p.z)
+                        w_sh = t_sh * 0.38 * (0.45 + 0.55 * t_z_arm)
+                        w_ua = smoothstep(layout.shoulder_x * 0.82, layout.shoulder_x * 1.12, abs(p.x)) * t_z_arm * 0.18
+                        w[f"Shoulder_{side}"] = w_sh
+                        if w_ua > 0.001:
+                            w[f"UpperArm_{side}"] = w_ua
+                        w["Chest"] *= max(0.20, 1.0 - w_sh - w_ua)
                 elif p.z >= spine_z:
                     t_s = smoothstep(spine_z, chest_z, p.z)
                     w["Hips"] = (1.0 - t_s) * 0.30
@@ -2605,61 +3073,63 @@ def parent_object_to_head_bone(
 
 
 # =============================================================================
-# 4. THE FOUR 1898 STORYBOOK ARCHETYPE BUILDERS
+# 4. THE FOUR 1898 REALISTIC EUROPEAN ARCHETYPE BUILDERS
 # =============================================================================
 
 # -----------------------------------------------------------------------------
-# ARCHETYPE 1: Arch_Santa (~1.84m, Father Christmas!)
+# ARCHETYPE 1: Arch_Santa (~1.84m, Realistic 1:7.4 Father Christmas!)
 # -----------------------------------------------------------------------------
 def build_arch_santa(mats: Dict[str, bpy.types.Material], col: bpy.types.Collection) -> Dict:
     head_spec = HeadSpec(
-        neck_z=1.50,
-        head_center_z=1.675,
-        head_rx=0.110,
-        head_ry=0.116,
-        head_rz=0.128,
+        neck_z=1.505,
+        head_center_z=1.674,
+        head_rx=0.102,
+        head_ry=0.112,
+        head_rz=0.121,
         jaw_width=0.90,
         chin_taper=0.84,
-        chin_drop=0.03,
-        cheek_fullness=0.0175,
-        brow_strength=0.011,
-        nose_len=0.042,
-        nose_proj=0.025,
-        nose_width=0.022,
-        nose_upturn=0.002,
-        eye_sep=0.038,
-        eye_z_offset=0.008,
-        eye_radius=0.0168,
-        mouth_width=0.035,
-        mouth_z_offset=-0.062,
-        smile_lift=0.0095,
-        lip_fullness=0.0074,
-        blush_strength=0.62,
-        lip_rosiness=0.54,
-        iris_rgb_inner=(0.36, 0.64, 0.90),
-        iris_rgb_outer=(0.14, 0.30, 0.56),
-        brow_thickness=0.0095,
-        brow_arch=0.0070,
+        chin_drop=0.02,
+        cheek_fullness=0.0135,
+        brow_strength=0.0110,
+        nose_len=0.039,
+        nose_proj=0.0225,
+        nose_width=0.0182,
+        nose_upturn=0.0012,
+        eye_sep=0.0335,
+        eye_z_offset=0.005,
+        eye_radius=0.0138,
+        mouth_width=0.029,
+        mouth_z_offset=-0.064,
+        smile_lift=0.0068,
+        lip_fullness=0.0068,
+        blush_strength=0.54,
+        lip_rosiness=0.46,
+        iris_rgb_inner=(0.24, 0.48, 0.74),
+        iris_rgb_outer=(0.10, 0.22, 0.42),
+        brow_thickness=0.0072,
+        brow_arch=0.0046,
         brow_mat="Mat_Beard",
+        jaw_squareness=0.65,
+        eyelid_rest_deg=18.5,
     )
 
     body_parts, landmarks = build_sculpted_head_and_face("Santa", head_spec, mats, col)
     body_parts.extend(build_santa_hair_and_beard(head_spec, landmarks, mats, col))
 
     hat_tail_pts = (
-        Vector((0.038, 0.035, 1.842)),
-        Vector((0.158, 0.075, 1.788)),
-        Vector((0.238, 0.095, 1.662)),
+        Vector((0.036, 0.035, 1.836)),
+        Vector((0.154, 0.075, 1.782)),
+        Vector((0.232, 0.095, 1.658)),
     )
     layout = RigLayout(
         hips_z=0.90,
         spine_z=1.08,
         chest_z=1.28,
-        neck_z=1.50,
-        head_z=1.56,
-        head_top_z=1.812,
+        neck_z=1.505,
+        head_z=1.560,
+        head_top_z=1.805,
         jaw_pivot=landmarks["jaw_pivot"],
-        jaw_tip=landmarks["chin"] + Vector((0.0, -0.012, 0.006)),
+        jaw_tip=landmarks["chin"] + Vector((0.0, -0.011, 0.006)),
         eye_l=landmarks["eye_l"],
         eye_r=landmarks["eye_r"],
         shoulder_x=0.214,
@@ -2681,59 +3151,60 @@ def build_arch_santa(mats: Dict[str, bpy.types.Material], col: bpy.types.Collect
     joints = compute_limb_joints(layout)
 
     coat_profile = [
-        (1.505, 0.112, 0.106, 0.106, 0.000),
-        (1.482, 0.206, 0.140, 0.136, 0.000),
-        (1.448, 0.244, 0.162, 0.152, 0.000),
-        (1.360, 0.246, 0.194, 0.166, 0.000),
-        (1.220, 0.248, 0.246, 0.175, 0.000),
-        (1.060, 0.254, 0.266, 0.184, 0.002),
-        (0.995, 0.238, 0.242, 0.176, 0.002),
-        (0.860, 0.270, 0.252, 0.210, 0.006),
-        (0.680, 0.306, 0.278, 0.252, 0.010),
-        (0.515, 0.338, 0.305, 0.285, 0.013),
+        (1.505, 0.106, 0.102, 0.102, 0.000),
+        (1.482, 0.184, 0.138, 0.134, 0.000),
+        (1.448, 0.222, 0.160, 0.150, 0.000),
+        (1.360, 0.232, 0.194, 0.164, 0.000),
+        (1.220, 0.244, 0.244, 0.174, 0.001),
+        (1.060, 0.252, 0.264, 0.184, 0.003),
+        (0.995, 0.236, 0.240, 0.176, 0.003),
+        (0.860, 0.268, 0.252, 0.210, 0.008),
+        (0.680, 0.304, 0.278, 0.252, 0.013),
+        (0.515, 0.336, 0.304, 0.286, 0.016),
     ]
     def santa_coat_fn(u_i: int, v_i: int) -> Vector:
-        a = 2.0 * math.pi * u_i / 24
+        a = 2.0 * math.pi * u_i / 26
         sa, ca = math.sin(a), math.cos(a)
         z, rx_c, ry_f, ry_b, pa = coat_profile[v_i]
         ry_use = ry_f if ca >= 0.0 else ry_b
-        pleat = pa * (0.65 * math.sin(a * 7.0) + 0.35 * math.cos(a * 11.0))
-        z_drop = -0.012 * (sa * sa) if v_i == 1 else (-0.018 * (sa * sa) if v_i == 2 else 0.0)
+        # Rich heavy velvet drapery folds deepening cleanly below the belt!
+        pleat = pa * (0.62 * math.sin(a * 7.0 + 0.3) + 0.38 * math.cos(a * 11.0))
+        z_drop = -0.014 * (sa * sa) if v_i == 1 else (-0.020 * (sa * sa) if v_i == 2 else 0.0)
         return Vector((sa * (rx_c + pleat), -ca * (ry_use + pleat), z + z_drop))
 
     body_parts.append((
-        build_lofted_shell("Santa_Coat", santa_coat_fn, 24, len(coat_profile), mats["Mat_Coat"], col, turn_under_bottom=0.030, subsurf=0),
+        build_lofted_shell("Santa_Coat", santa_coat_fn, 26, len(coat_profile), mats["Mat_Coat"], col, turn_under_bottom=0.028, subsurf=0, uv_scale=2.2),
         "COAT",
     ))
 
-    # ONE continuous snowy shearling fur trim (collar -> vertical placket -> flared bottom hem, ZERO '+' seam!)
+    # Royal plush shearling fur collar -> softly contoured front placket -> flared bottom hem!
     body_parts.append((
-        build_fur_ring("Santa_FurCollar", Vector((0.0, 0.005, 1.495)), 0.145, 0.135, 0.036, mats["Mat_FurTrim"], col, n_u=20, n_v=7, puff_amp=0.0065, z_wave_fn=lambda u: -0.028 * max(0.0, math.cos(u))),
+        build_fur_ring("Santa_FurCollar", Vector((0.0, 0.005, 1.494)), 0.140, 0.130, 0.034, mats["Mat_FurTrim"], col, n_u=26, n_v=8, puff_amp=0.0036, z_wave_fn=lambda u: -0.032 * max(0.0, math.cos(u))),
         "COAT",
     ))
 
     bm_pl = bmesh.new()
-    pl_pts = [Vector((0.0, -(ry_f + (0.004 if v_i == 6 else 0.016)), z)) for v_i, (z, _, ry_f, _, _) in enumerate(coat_profile) if v_i > 0]
-    pl_rads = [((0.034 if v_i == 6 else 0.044), (0.012 if v_i == 6 else 0.022)) for v_i in range(1, len(coat_profile))]
-    build_tube_strand(bm_pl, pl_pts, pl_rads, n_sides=8)
-    body_parts.append((create_mesh_object("Santa_FurPlacket", bm_pl, mats["Mat_FurTrim"], col, subsurf=0, uv_scale=3.5), "COAT"))
+    pl_pts = [Vector((0.0, -(ry_f + (0.003 if v_i == 6 else 0.014)), z)) for v_i, (z, _, ry_f, _, _) in enumerate(coat_profile) if v_i > 0]
+    pl_rads = [((0.030 if v_i == 6 else 0.042), (0.011 if v_i == 6 else 0.019)) for v_i in range(1, len(coat_profile))]
+    build_tube_strand(bm_pl, pl_pts, pl_rads, n_sides=8, uv_scale=3.5)
+    body_parts.append((create_mesh_object("Santa_FurPlacket", bm_pl, mats["Mat_FurTrim"], col, subsurf=0, uv_scale=3.5, preserve_uvs=True), "COAT"))
 
     body_parts.append((
-        build_fur_ring("Santa_FurHem", Vector((0.0, -0.010, 0.515)), 0.340, 0.300, 0.042, mats["Mat_FurTrim"], col, n_u=24, n_v=7, puff_amp=0.008),
+        build_fur_ring("Santa_FurHem", Vector((0.0, -0.009, 0.514)), 0.340, 0.302, 0.040, mats["Mat_FurTrim"], col, n_u=24, n_v=7, puff_amp=0.0060),
         "COAT",
     ))
 
-    # Heavy black leather belt + beveled curved brass buckle!
+    # Heavy sculpted black calfskin belt + leather keeper loop + ornate beveled brass buckle!
     def belt_fn(u_i: int, v_i: int) -> Vector:
-        a = 2.0 * math.pi * u_i / 24
+        a = 2.0 * math.pi * u_i / 22
         sa, ca = math.sin(a), math.cos(a)
-        ry_use = 0.252 if ca >= 0.0 else 0.184
+        ry_use = 0.250 if ca >= 0.0 else 0.184
         bulge = 0.012 if v_i in (1, 2) else 0.003
-        return Vector((sa * (0.246 + bulge), -ca * (ry_use + bulge), lerp(0.955, 1.042, v_i / 3.0)))
-    body_parts.append((build_lofted_shell("Santa_Belt", belt_fn, 24, 4, mats["Mat_Boots"], col, subsurf=0, uv_scale=3.0), "TORSO"))
+        return Vector((sa * (0.244 + bulge), -ca * (ry_use + bulge), lerp(0.952, 1.044, v_i / 3.0)))
+    body_parts.append((build_lofted_shell("Santa_Belt", belt_fn, 22, 4, mats["Mat_Boots"], col, subsurf=0, uv_scale=3.0), "TORSO"))
 
     bm_bk = bmesh.new()
-    bk_y, bk_z, bw, bh = -0.266, 0.998, 0.062, 0.056
+    bk_y, bk_z, bw, bh = -0.264, 0.998, 0.060, 0.056
     frame_loop = [
         Vector((-bw, bk_y + 0.008, bk_z - bh)), Vector((0.0, bk_y - 0.004, bk_z - bh)),
         Vector((+bw, bk_y + 0.008, bk_z - bh)), Vector((+bw, bk_y + 0.008, bk_z)),
@@ -2742,72 +3213,69 @@ def build_arch_santa(mats: Dict[str, bpy.types.Material], col: bpy.types.Collect
         Vector((-bw, bk_y + 0.008, bk_z - bh)),
     ]
     build_tube_strand(bm_bk, frame_loop, [(0.011, 0.012)] * len(frame_loop), n_sides=6, cap_start=False, cap_end=False)
-    build_tube_strand(bm_bk, [Vector((-bw * 0.65, bk_y + 0.002, bk_z)), Vector((+bw * 0.25, bk_y - 0.005, bk_z))], [(0.006, 0.006), (0.005, 0.005)], n_sides=5)
+    build_tube_strand(bm_bk, [Vector((-bw * 0.65, bk_y + 0.002, bk_z)), Vector((+bw * 0.28, bk_y - 0.005, bk_z))], [(0.0055, 0.0055), (0.0045, 0.0045)], n_sides=5)
     body_parts.append((create_mesh_object("Santa_Buckle", bm_bk, mats["Mat_Brass"], col, subsurf=0, uv_scale=6.0), "TORSO"))
 
     for side, sx in (("L", +1.0), ("R", -1.0)):
         sh, el, wr = joints[f"shoulder_{side}"], joints[f"elbow_{side}"], joints[f"wrist_{side}"]
-        body_parts.append((build_continuous_sleeve(f"Santa_Sleeve_{side}", sh, el, wr, 0.080, 0.064, 0.052, sx, mats["Mat_Coat"], col), f"ARM_{side}"))
+        body_parts.append((build_continuous_sleeve(f"Santa_Sleeve_{side}", sh, el, wr, 0.074, 0.061, 0.048, sx, mats["Mat_Coat"], col), f"ARM_{side}"))
         arm_dir = (wr - el).normalized()
         q_rot = Vector((0.0, 0.0, 1.0)).rotation_difference(arm_dir).to_matrix().to_4x4()
-        body_parts.append((build_fur_ring(f"Santa_WristCuff_{side}", wr - arm_dir * 0.015, 0.056, 0.056, 0.024, mats["Mat_FurTrim"], col, n_u=14, n_v=6, puff_amp=0.0045, axis_rot=q_rot), f"ARM_{side}"))
-        body_parts.append((build_mitten_with_thumb(f"Santa_Mitten_{side}", wr, (joints[f"hand_tip_{side}"] - wr).normalized(), sx, 1.10, mats["Mat_Mittens"], col), f"HAND_{side}"))
+        body_parts.append((build_fur_ring(f"Santa_WristCuff_{side}", wr - arm_dir * 0.014, 0.050, 0.050, 0.019, mats["Mat_FurTrim"], col, n_u=14, n_v=6, puff_amp=0.0034, axis_rot=q_rot), f"ARM_{side}"))
+        body_parts.append((build_mitten_with_thumb(f"Santa_Mitten_{side}", wr, (joints[f"hand_tip_{side}"] - wr).normalized(), sx, 1.08, mats["Mat_Mittens"], col, is_glove=True), f"HAND_{side}"))
 
-    # Trousers tapered cleanly INSIDE Santa's fur-cuffed winter boots (ZERO poke-through!)
+    # Lean tucked velvet trousers cleanly inside Santa's fur-cuffed Victorian leather boots!
     for side in ("L", "R"):
         hip, knee, ankle = joints[f"hip_{side}"], joints[f"knee_{side}"], joints[f"ankle_{side}"]
-        body_parts.append((build_trouser_leg(f"Santa_Trouser_{side}", hip, knee, ankle, 0.076, 0.052, 0.038, mats["Mat_Trousers"], col), f"LEG_{side}"))
-        for b_obj in build_victorian_boot(f"Santa_Boot_{side}", ankle.x, ankle.y, 0.39, 0.265, 0.070, 0.028, mats["Mat_Boots"], col, add_cuff_mat=mats["Mat_FurTrim"], cuff_radius_boost=1.34):
+        body_parts.append((build_trouser_leg(f"Santa_Trouser_{side}", hip, knee, ankle, 0.074, 0.050, 0.038, mats["Mat_Trousers"], col, n_sides=7), f"LEG_{side}"))
+        for b_obj in build_victorian_boot(f"Santa_Boot_{side}", ankle.x, ankle.y, 0.39, 0.265, 0.068, 0.028, mats["Mat_Boots"], col, add_cuff_mat=mats["Mat_FurTrim"], cuff_radius_boost=1.34):
             body_parts.append((b_obj, f"LEG_{side}"))
 
-    # Silky Smooth Drooping Velvet Santa Cap (ZERO top-bend kink!) + Holly Sprig + Pom-Pom
+    # Silky Smooth Drooping Velvet Santa Cap (13 smooth spline steps, 24-seg plush fur brim, ZERO facets!)
     cap_z0 = head_spec.head_center_z + head_spec.head_rz * 0.44
-    body_parts.append((build_fur_ring("Santa_HatBrim", Vector((0.0, 0.005, cap_z0 + 0.022)), head_spec.head_rx * 1.13, head_spec.head_ry * 1.13, 0.035, mats["Mat_FurTrim"], col, n_u=16, n_v=6, puff_amp=0.006, z_wave_fn=lambda u: 0.016 * math.cos(u)), "SANTA_HAT"))
+    body_parts.append((build_fur_ring("Santa_HatBrim", Vector((0.0, 0.005, cap_z0 + 0.020)), head_spec.head_rx * 1.14, head_spec.head_ry * 1.13, 0.033, mats["Mat_FurTrim"], col, n_u=24, n_v=7, puff_amp=0.0045, z_wave_fn=lambda u: 0.015 * math.cos(u)), "SANTA_HAT"))
 
     bm_cap = bmesh.new()
-    # Smooth C2-curved velvet cap arch sweeping organically without sharp tangents!
     cap_pts = [
-        Vector((0.000, 0.004, cap_z0 + 0.016)),
-        Vector((0.006, 0.010, cap_z0 + 0.074)),
-        Vector((0.024, 0.022, cap_z0 + 0.130)),
-        Vector((0.064, 0.038, cap_z0 + 0.162)),
-        Vector((0.118, 0.056, cap_z0 + 0.156)),
-        Vector((0.168, 0.072, cap_z0 + 0.118)),
-        Vector((0.206, 0.084, cap_z0 + 0.056)),
-        Vector((0.228, 0.092, cap_z0 - 0.005)),
+        Vector((0.000, 0.004, cap_z0 + 0.014)),
+        Vector((0.008, 0.012, cap_z0 + 0.080)),
+        Vector((0.036, 0.028, cap_z0 + 0.136)),
+        Vector((0.088, 0.047, cap_z0 + 0.156)),
+        Vector((0.144, 0.064, cap_z0 + 0.126)),
+        Vector((0.188, 0.078, cap_z0 + 0.064)),
+        Vector((0.216, 0.088, cap_z0 - 0.004)),
         hat_tail_pts[2],
     ]
     cap_rads = [
-        (head_spec.head_rx * 1.12, head_spec.head_ry * 1.12),
-        (head_spec.head_rx * 1.03, head_spec.head_ry * 1.03),
-        (0.094, 0.092),
-        (0.078, 0.076),
-        (0.062, 0.060),
-        (0.046, 0.044),
-        (0.032, 0.030),
-        (0.020, 0.020),
-        (0.013, 0.013),
+        (head_spec.head_rx * 1.12, head_spec.head_ry * 1.11),
+        (head_spec.head_rx * 1.02, head_spec.head_ry * 1.01),
+        (0.084, 0.084),
+        (0.065, 0.065),
+        (0.046, 0.046),
+        (0.030, 0.030),
+        (0.019, 0.019),
+        (0.012, 0.012),
     ]
-    build_tube_strand(bm_cap, cap_pts, cap_rads, n_sides=10)
-    body_parts.append((create_mesh_object("Santa_HatVelvet", bm_cap, mats["Mat_Hat"], col, subsurf=1, uv_scale=2.8), "SANTA_HAT"))
+    build_tube_strand(bm_cap, cap_pts, cap_rads, n_sides=8, uv_scale=2.8)
+    body_parts.append((create_mesh_object("Santa_HatVelvet", bm_cap, mats["Mat_Hat"], col, subsurf=1, uv_scale=2.8, preserve_uvs=True), "SANTA_HAT"))
 
     bm_pom = bmesh.new()
-    bmesh.ops.create_icosphere(bm_pom, subdivisions=2, radius=0.048)
+    bmesh.ops.create_icosphere(bm_pom, subdivisions=2, radius=0.044)
     for v in bm_pom.verts:
-        v.co = v.co * (1.0 + 0.15 * pseudo_noise(v.co.x * 3.0, v.co.y * 3.0, v.co.z * 3.0)) + hat_tail_pts[2] + Vector((0.010, 0.005, -0.022))
+        v.co = v.co * (1.0 + 0.14 * pseudo_noise(v.co.x * 3.0, v.co.y * 3.0, v.co.z * 3.0)) + hat_tail_pts[2] + Vector((0.010, 0.005, -0.020))
     body_parts.append((create_mesh_object("Santa_HatPom", bm_pom, mats["Mat_FurTrim"], col, subsurf=0, uv_scale=5.0), "SANTA_HAT"))
 
-    holly_base = Vector((0.094, -0.096, cap_z0 + 0.046))
+    holly_base = Vector((0.086, -0.094, cap_z0 + 0.044))
     bm_hl = bmesh.new()
     for leaf_ang, leaf_pitch in ((math.radians(30), 0.35), (math.radians(-35), 0.15)):
         rot_l = Matrix.Rotation(leaf_ang, 4, "Z") @ Matrix.Rotation(leaf_pitch, 4, "X")
-        l_pts = [holly_base + (rot_l @ p) for p in (Vector((0, 0, 0)), Vector((0.018, -0.006, 0.012)), Vector((0.042, -0.010, 0.022)), Vector((0.058, -0.008, 0.025)))]
-        build_tube_strand(bm_hl, l_pts, [(0.003, 0.004), (0.004, 0.013), (0.003, 0.011), (0.002, 0.003)], n_sides=6)
+        l_pts = [holly_base + (rot_l @ p) for p in (Vector((0, 0, 0)), Vector((0.018, -0.006, 0.012)), Vector((0.042, -0.010, 0.022)), Vector((0.056, -0.008, 0.024)))]
+        build_tube_strand(bm_hl, l_pts, [(0.003, 0.004), (0.004, 0.013), (0.003, 0.011), (0.002, 0.003)], n_sides=5)
     body_parts.append((create_mesh_object("Santa_HollyLeaves", bm_hl, mats["Mat_HatBand"], col, subsurf=0, uv_scale=8.0), "HEAD"))
 
     bm_hb = bmesh.new()
     for off in (Vector((0.0, -0.008, 0.004)), Vector((0.011, -0.009, -0.004)), Vector((-0.009, -0.010, -0.005))):
-        bmesh.ops.create_icosphere(bm_hb, subdivisions=1, radius=0.0085, matrix=Matrix.Translation(holly_base + off))
+        bmesh.ops.create_icosphere(bm_hb, subdivisions=1, radius=0.0082, matrix=Matrix.Translation(holly_base + off))
     body_parts.append((create_mesh_object("Santa_HollyBerries", bm_hb, mats["Mat_Coat"], col, subsurf=0, uv_scale=8.0), "HEAD"))
 
     arm_obj, bone_segs = build_character_armature("Arch_Santa", layout, joints, col)
@@ -2824,52 +3292,54 @@ def build_arch_santa(mats: Dict[str, bpy.types.Material], col: bpy.types.Collect
 
 
 # -----------------------------------------------------------------------------
-# ARCHETYPE 2: Arch_Lady (~1.66m, 1898 Victorian Promenade Lady!)
+# ARCHETYPE 2: Arch_Lady (~1.66m, Realistic 1:7.35 Victorian Promenade Lady!)
 # -----------------------------------------------------------------------------
 def build_arch_lady(mats: Dict[str, bpy.types.Material], col: bpy.types.Collection) -> Dict:
     head_spec = HeadSpec(
-        neck_z=1.355,
+        neck_z=1.358,
         head_center_z=1.522,
-        head_rx=0.098,
-        head_ry=0.105,
-        head_rz=0.115,
-        jaw_width=0.77,
-        chin_taper=0.72,
-        chin_drop=0.01,
-        cheek_fullness=0.0145,
-        brow_strength=0.0055,
-        nose_len=0.035,
-        nose_proj=0.0145,
-        nose_width=0.0148,
-        nose_upturn=0.0048,
-        eye_sep=0.034,
-        eye_z_offset=0.005,
-        eye_radius=0.0156,
-        mouth_width=0.032,
-        mouth_z_offset=-0.054,
-        smile_lift=0.0090,
-        lip_fullness=0.0086,
-        blush_strength=0.48,
-        lip_rosiness=0.76,
-        iris_rgb_inner=(0.56, 0.36, 0.18),
-        iris_rgb_outer=(0.24, 0.14, 0.08),
-        lash_wing=1.0,
-        brow_thickness=0.0044,
-        brow_arch=0.0068,
+        head_rx=0.090,
+        head_ry=0.100,
+        head_rz=0.112,
+        jaw_width=0.83,
+        chin_taper=0.80,
+        chin_drop=0.005,
+        cheek_fullness=0.0112,
+        brow_strength=0.0052,
+        nose_len=0.036,
+        nose_proj=0.0175,
+        nose_width=0.0142,
+        nose_upturn=0.0022,
+        eye_sep=0.0315,
+        eye_z_offset=0.004,
+        eye_radius=0.0132,
+        mouth_width=0.0255,
+        mouth_z_offset=-0.062,
+        smile_lift=0.0062,
+        lip_fullness=0.0078,
+        blush_strength=0.46,
+        lip_rosiness=0.72,
+        iris_rgb_inner=(0.48, 0.30, 0.14),
+        iris_rgb_outer=(0.18, 0.10, 0.05),
+        lash_wing=0.85,
+        brow_thickness=0.0036,
+        brow_arch=0.0054,
         brow_mat="Mat_Hair",
+        jaw_squareness=0.18,
+        eyelid_rest_deg=18.5,
     )
 
     body_parts, landmarks = build_sculpted_head_and_face("Lady", head_spec, mats, col)
     body_parts.extend(build_hair_lady(head_spec, mats, col))
 
     scarf_parts, sc0, sc1, sc2 = build_draped_scarf(
-        "Lady", neck_z=1.368, chest_y_front=-0.148, collar_rx=0.088, collar_ry=0.084,
-        tail_x=0.044, tail_top_z=1.350, tail_len=0.285, tail_width=0.072, mats=mats, col=col
+        "Lady", neck_z=1.368, chest_y_front=-0.146, collar_rx=0.080, collar_ry=0.078,
+        tail_x=0.042, tail_top_z=1.352, tail_len=0.285, tail_width=0.068, mats=mats, col=col
     )
     body_parts.extend(scarf_parts)
 
     layout = RigLayout(
-        hips_z=0.92, spine_z=1.04, chest_z=1.19, neck_z=1.355, head_z=1.415, head_top_z=1.648,
+        hips_z=0.92, spine_z=1.04, chest_z=1.19, neck_z=1.358, head_z=1.415, head_top_z=1.642,
         jaw_pivot=landmarks["jaw_pivot"], jaw_tip=landmarks["chin"] + Vector((0.0, -0.010, 0.006)),
         eye_l=landmarks["eye_l"], eye_r=landmarks["eye_r"],
         shoulder_x=0.156, shoulder_z=1.298, arm_angle_deg=72.0,
@@ -2880,74 +3350,79 @@ def build_arch_lady(mats: Dict[str, bpy.types.Material], col: bpy.types.Collecti
     joints = compute_limb_joints(layout)
 
     lady_profile = [
-        (1.360, 0.074, 0.072, 0.072, 0.000),
-        (1.325, 0.160, 0.108, 0.102, 0.000),
-        (1.225, 0.156, 0.138, 0.108, 0.000),
-        (1.115, 0.124, 0.112, 0.096, 0.000),
-        (1.015, 0.108, 0.096, 0.092, 0.001),
-        (0.910, 0.168, 0.142, 0.175, 0.007),
-        (0.740, 0.232, 0.198, 0.242, 0.013),
-        (0.540, 0.282, 0.248, 0.292, 0.018),
-        (0.320, 0.328, 0.294, 0.340, 0.022),
-        (0.082, 0.368, 0.332, 0.380, 0.026),
+        (1.362, 0.070, 0.068, 0.068, 0.000),
+        (1.325, 0.158, 0.106, 0.100, 0.000),
+        (1.225, 0.154, 0.138, 0.108, 0.000),
+        (1.115, 0.122, 0.110, 0.096, 0.000),
+        (1.015, 0.106, 0.095, 0.092, 0.002),
+        (0.910, 0.168, 0.140, 0.178, 0.008),
+        (0.740, 0.230, 0.194, 0.244, 0.014),
+        (0.540, 0.278, 0.242, 0.292, 0.018),
+        (0.320, 0.322, 0.286, 0.338, 0.020),
+        (0.084, 0.358, 0.320, 0.372, 0.020),
     ]
     def lady_dress_fn(u_i: int, v_i: int) -> Vector:
-        a = 2.0 * math.pi * u_i / 28
+        a = 2.0 * math.pi * u_i / 30
         sa, ca = math.sin(a), math.cos(a)
         z, rx_c, ry_f, ry_b, pa = lady_profile[v_i]
         ry_use = ry_f if ca >= 0.0 else ry_b
-        pleat = pa * (0.68 * math.sin(a * 11.0) + 0.32 * math.cos(a * 7.0 + 0.5))
+        # Authentic 1898 Victorian pleated gored wool drapery (richer vertical folds deeper toward back!)
+        back_pleat_boost = 1.0 + 0.35 * max(0.0, -ca)
+        pleat = pa * back_pleat_boost * (0.64 * math.sin(a * 10.0) + 0.36 * math.cos(a * 6.0 + 0.5))
         z_drop = -0.018 * (sa * sa) if v_i == 1 else 0.0
         hem_sweep = -0.014 * max(0.0, -ca) if v_i == len(lady_profile) - 1 else 0.0
         return Vector((sa * (rx_c + pleat), -ca * (ry_use + pleat), z + z_drop + hem_sweep))
 
-    body_parts.append((build_lofted_shell("Lady_CoatDress", lady_dress_fn, 28, len(lady_profile), mats["Mat_Coat"], col, turn_under_bottom=0.032, subsurf=0), "SKIRT"))
-    body_parts.append((build_fur_ring("Lady_SkirtFurHem", Vector((0.0, 0.024, 0.088)), 0.382, 0.372, 0.024, mats["Mat_FurTrim"], col, n_u=20, n_v=6, puff_amp=0.004), "SKIRT"))
+    body_parts.append((build_lofted_shell("Lady_CoatDress", lady_dress_fn, 30, len(lady_profile), mats["Mat_Coat"], col, turn_under_bottom=0.036, subsurf=0, uv_scale=2.2), "SKIRT"))
+    # Aligned 100% to skirt hem radius + rear train sweep (ZERO green skirt poke-through!)
+    body_parts.append((build_fur_ring("Lady_SkirtFurHem", Vector((0.0, 0.026, 0.082)), 0.368, 0.356, 0.029, mats["Mat_FurTrim"], col, n_u=24, n_v=7, puff_amp=0.0038, z_wave_fn=lambda u: -0.014 * max(0.0, -math.cos(u))), "SKIRT"))
 
-    # Tailored Victorian fur-trimmed velvet shoulder pelerine (hugs collar & upper yoke cleanly, ZERO arm clipping!)
+    # Tailored Victorian fur-trimmed velvet shoulder pelerine (soft shoulder drapery pleats, ZERO arm clipping!)
     cape_rings = [
-        (1.362, 0.088, 0.086, 0.086),
-        (1.340, 0.162, 0.120, 0.118),
-        (1.295, 0.184, 0.146, 0.140),
-        (1.258, 0.186, 0.154, 0.148),
+        (1.364, 0.084, 0.082, 0.082),
+        (1.340, 0.160, 0.118, 0.116),
+        (1.294, 0.184, 0.146, 0.140),
+        (1.254, 0.186, 0.154, 0.148),
     ]
     def cape_fn(u_i: int, v_i: int) -> Vector:
         a = 2.0 * math.pi * u_i / 24
         sa, ca = math.sin(a), math.cos(a)
         z, rx_c, ry_f, ry_b = cape_rings[v_i]
         ry_use = ry_f if ca >= 0.0 else ry_b
-        # Graceful scalloped dip over upper back & soft V-dip down front bodice, lifted neatly above sleeve hinge!
         t_v = v_i / 3.0
-        dz = -0.042 * max(0.0, -ca) * t_v - 0.036 * (max(0.0, ca) ** 2.2) * t_v + 0.024 * (sa * sa) * t_v
-        return Vector((sa * rx_c, -ca * ry_use, z + dz))
-    body_parts.append((build_lofted_shell("Lady_Capelet", cape_fn, 24, len(cape_rings), mats["Mat_CoatSecondary"], col, turn_under_bottom=0.010, subsurf=0, uv_scale=2.5), "TORSO"))
-    body_parts.append((build_fur_ring("Lady_CapeFur", Vector((0.0, 0.002, 1.258)), 0.188, 0.154, 0.012, mats["Mat_FurTrim"], col, n_u=22, n_v=6, puff_amp=0.0025, z_wave_fn=lambda u: -0.042 * max(0.0, -math.cos(u)) - 0.036 * (max(0.0, math.cos(u)) ** 2.2) + 0.024 * (math.sin(u) ** 2)), "TORSO"))
+        pleat = 0.0055 * t_v * math.sin(a * 8.0)
+        dz = -0.044 * max(0.0, -ca) * t_v - 0.036 * (max(0.0, ca) ** 2.2) * t_v + 0.024 * (sa * sa) * t_v
+        return Vector((sa * (rx_c + pleat), -ca * (ry_use + pleat), z + dz))
+    body_parts.append((build_lofted_shell("Lady_Capelet", cape_fn, 24, len(cape_rings), mats["Mat_CoatSecondary"], col, turn_under_bottom=0.010, subsurf=0, uv_scale=2.6), "TORSO"))
+    body_parts.append((build_fur_ring("Lady_CapeFur", Vector((0.0, 0.002, 1.254)), 0.188, 0.154, 0.0125, mats["Mat_FurTrim"], col, n_u=20, n_v=6, puff_amp=0.0022, z_wave_fn=lambda u: -0.044 * max(0.0, -math.cos(u)) - 0.036 * (max(0.0, math.cos(u)) ** 2.2) + 0.024 * (math.sin(u) ** 2)), "TORSO"))
 
     def sash_fn(u_i: int, v_i: int) -> Vector:
         a = 2.0 * math.pi * u_i / 20
         bulge = 0.009 if v_i in (1, 2) else 0.002
-        return Vector((math.sin(a) * (0.114 + bulge), -math.cos(a) * (0.102 + bulge), lerp(0.985, 1.045, v_i / 3.0)))
+        return Vector((math.sin(a) * (0.112 + bulge), -math.cos(a) * (0.100 + bulge), lerp(0.985, 1.045, v_i / 3.0)))
     body_parts.append((build_lofted_shell("Lady_Sash", sash_fn, 20, 4, mats["Mat_CoatSecondary"], col, subsurf=0, uv_scale=3.5), "TORSO"))
 
     bm_bow = bmesh.new()
-    bc = Vector((0.0, 0.114, 1.012))
+    bc = Vector((0.0, 0.112, 1.012))
     for sx in (-1.0, 1.0):
-        build_tube_strand(bm_bow, [bc, bc + Vector((sx * 0.036, 0.022, 0.024)), bc + Vector((sx * 0.062, 0.032, 0.005)), bc + Vector((sx * 0.044, 0.024, -0.018)), bc], [(0.008, 0.012), (0.012, 0.019), (0.013, 0.021), (0.011, 0.017), (0.008, 0.012)], n_sides=6)
-        build_tube_strand(bm_bow, [bc + Vector((sx * 0.012, 0.012, -0.008)), bc + Vector((sx * 0.036, 0.068, -0.105)), bc + Vector((sx * 0.054, 0.125, -0.240))], [(0.006, 0.014), (0.006, 0.018), (0.004, 0.016)], n_sides=6)
-    body_parts.append((create_mesh_object("Lady_RearBow", bm_bow, mats["Mat_CoatSecondary"], col, subsurf=0, uv_scale=4.0), "SKIRT"))
+        build_tube_strand(bm_bow, [bc, bc + Vector((sx * 0.034, 0.022, 0.022)), bc + Vector((sx * 0.058, 0.032, 0.005)), bc + Vector((sx * 0.042, 0.024, -0.016)), bc], [(0.007, 0.011), (0.011, 0.018), (0.012, 0.020), (0.010, 0.016), (0.007, 0.011)], n_sides=5, uv_scale=4.0)
+        build_tube_strand(bm_bow, [bc + Vector((sx * 0.012, 0.012, -0.008)), bc + Vector((sx * 0.034, 0.066, -0.105)), bc + Vector((sx * 0.052, 0.122, -0.235))], [(0.005, 0.013), (0.005, 0.017), (0.004, 0.015)], n_sides=5, uv_scale=4.0)
+    body_parts.append((create_mesh_object("Lady_RearBow", bm_bow, mats["Mat_CoatSecondary"], col, subsurf=0, uv_scale=4.0, preserve_uvs=True), "SKIRT"))
 
     for side, sx in (("L", +1.0), ("R", -1.0)):
         sh, el, wr = joints[f"shoulder_{side}"], joints[f"elbow_{side}"], joints[f"wrist_{side}"]
-        body_parts.append((build_continuous_sleeve(f"Lady_Sleeve_{side}", sh, el, wr, 0.058, 0.045, 0.037, sx, mats["Mat_Coat"], col), f"ARM_{side}"))
+        # Subtle authentic 1898 Victorian upper-sleeve poise tapering neatly to fur wrist cuff
+        body_parts.append((build_continuous_sleeve(f"Lady_Sleeve_{side}", sh, el, wr, 0.057, 0.044, 0.036, sx, mats["Mat_Coat"], col, puff_upper=1.08), f"ARM_{side}"))
         arm_dir = (wr - el).normalized()
         q_rot = Vector((0.0, 0.0, 1.0)).rotation_difference(arm_dir).to_matrix().to_4x4()
-        body_parts.append((build_fur_ring(f"Lady_WristCuff_{side}", wr - arm_dir * 0.012, 0.041, 0.041, 0.018, mats["Mat_FurTrim"], col, n_u=14, n_v=6, puff_amp=0.0035, axis_rot=q_rot), f"ARM_{side}"))
-        body_parts.append((build_mitten_with_thumb(f"Lady_Mitten_{side}", wr, (joints[f"hand_tip_{side}"] - wr).normalized(), sx, 0.86, mats["Mat_Mittens"], col), f"HAND_{side}"))
+        body_parts.append((build_fur_ring(f"Lady_WristCuff_{side}", wr - arm_dir * 0.012, 0.040, 0.040, 0.017, mats["Mat_FurTrim"], col, n_u=14, n_v=6, puff_amp=0.0030, axis_rot=q_rot), f"ARM_{side}"))
+        body_parts.append((build_mitten_with_thumb(f"Lady_Mitten_{side}", wr, (joints[f"hand_tip_{side}"] - wr).normalized(), sx, 0.86, mats["Mat_Mittens"], col, is_glove=True), f"HAND_{side}"))
 
+    # Ultra-lean inner legs under full floor-length Victorian skirt + sculpted heeled Victorian ladies' boots!
     for side in ("L", "R"):
         hip, knee, ankle = joints[f"hip_{side}"], joints[f"knee_{side}"], joints[f"ankle_{side}"]
-        body_parts.append((build_trouser_leg(f"Lady_Leg_{side}", hip, knee, ankle, 0.062, 0.048, 0.036, mats["Mat_Trousers"], col), f"LEG_{side}"))
-        for b_obj in build_victorian_boot(f"Lady_Boot_{side}", ankle.x, ankle.y, 0.24, 0.228, 0.048, 0.034, mats["Mat_Boots"], col):
+        body_parts.append((build_trouser_leg(f"Lady_Leg_{side}", hip, knee, ankle, 0.060, 0.046, 0.035, mats["Mat_Trousers"], col, n_sides=6), f"LEG_{side}"))
+        for b_obj in build_victorian_boot(f"Lady_Boot_{side}", ankle.x, ankle.y, 0.24, 0.228, 0.047, 0.034, mats["Mat_Boots"], col):
             body_parts.append((b_obj, f"LEG_{side}"))
 
     arm_obj, bone_segs = build_character_armature("Arch_Lady", layout, joints, col)
@@ -2967,51 +3442,54 @@ def build_arch_lady(mats: Dict[str, bpy.types.Material], col: bpy.types.Collecti
 
 
 # -----------------------------------------------------------------------------
-# ARCHETYPE 3: Arch_Gentleman (~1.77m, 1898 European Greatcoat Gentleman!)
+# ARCHETYPE 3: Arch_Gentleman (~1.77m, Realistic 1:7.35 Victorian Gentleman!)
 # -----------------------------------------------------------------------------
 def build_arch_gentleman(mats: Dict[str, bpy.types.Material], col: bpy.types.Collection) -> Dict:
     head_spec = HeadSpec(
-        neck_z=1.455,
+        neck_z=1.458,
         head_center_z=1.630,
-        head_rx=0.104,
-        head_ry=0.111,
-        head_rz=0.123,
-        jaw_width=0.86,
-        chin_taper=0.78,
-        chin_drop=0.03,
-        cheek_fullness=0.0115,
-        brow_strength=0.0110,
-        nose_len=0.040,
-        nose_proj=0.021,
-        nose_width=0.0185,
-        nose_upturn=0.001,
-        eye_sep=0.036,
-        eye_z_offset=0.008,
-        eye_radius=0.0154,
-        mouth_width=0.033,
-        mouth_z_offset=-0.058,
-        smile_lift=0.0084,
-        lip_fullness=0.0070,
-        blush_strength=0.36,
-        lip_rosiness=0.50,
-        iris_rgb_inner=(0.38, 0.56, 0.66),
-        iris_rgb_outer=(0.16, 0.28, 0.38),
-        brow_thickness=0.0066,
-        brow_arch=0.0048,
+        head_rx=0.096,
+        head_ry=0.107,
+        head_rz=0.120,
+        jaw_width=0.88,
+        chin_taper=0.82,
+        chin_drop=0.02,
+        cheek_fullness=0.0085,
+        brow_strength=0.0115,
+        nose_len=0.041,
+        nose_proj=0.0225,
+        nose_width=0.0165,
+        nose_upturn=0.0002,
+        eye_sep=0.0330,
+        eye_z_offset=0.005,
+        eye_radius=0.0136,
+        mouth_width=0.0285,
+        mouth_z_offset=-0.067,
+        smile_lift=0.0056,
+        lip_fullness=0.0064,
+        blush_strength=0.32,
+        lip_rosiness=0.44,
+        iris_rgb_inner=(0.28, 0.44, 0.56),
+        iris_rgb_outer=(0.11, 0.20, 0.30),
+        brow_thickness=0.0052,
+        brow_arch=0.0036,
         brow_mat="Mat_Hair",
+        jaw_squareness=0.72,
+        stubble_tint=0.22,
+        eyelid_rest_deg=18.5,
     )
 
     body_parts, landmarks = build_sculpted_head_and_face("Gent", head_spec, mats, col)
     body_parts.extend(build_hair_gentleman(head_spec, mats, col))
 
     scarf_parts, sc0, sc1, sc2 = build_draped_scarf(
-        "Gent", neck_z=1.462, chest_y_front=-0.145, collar_rx=0.098, collar_ry=0.094,
-        tail_x=-0.026, tail_top_z=1.434, tail_len=0.295, tail_width=0.078, mats=mats, col=col
+        "Gent", neck_z=1.464, chest_y_front=-0.148, collar_rx=0.088, collar_ry=0.086,
+        tail_x=-0.020, tail_top_z=1.438, tail_len=0.268, tail_width=0.070, mats=mats, col=col
     )
     body_parts.extend(scarf_parts)
 
     layout = RigLayout(
-        hips_z=0.94, spine_z=1.10, chest_z=1.28, neck_z=1.455, head_z=1.515, head_top_z=1.765,
+        hips_z=0.94, spine_z=1.10, chest_z=1.28, neck_z=1.458, head_z=1.515, head_top_z=1.758,
         jaw_pivot=landmarks["jaw_pivot"], jaw_tip=landmarks["chin"] + Vector((0.0, -0.011, 0.006)),
         eye_l=landmarks["eye_l"], eye_r=landmarks["eye_r"],
         shoulder_x=0.194, shoulder_z=1.384, arm_angle_deg=72.0,
@@ -3021,31 +3499,33 @@ def build_arch_gentleman(mats: Dict[str, bpy.types.Material], col: bpy.types.Col
     )
     joints = compute_limb_joints(layout)
 
+    # Tailored brocade Victorian waistcoat visible inside greatcoat lapel V-opening
     wc_rings = [
-        (1.455, 0.090, 0.090, 0.088),
-        (1.375, 0.168, 0.136, 0.122),
-        (1.225, 0.172, 0.144, 0.124),
-        (1.060, 0.158, 0.135, 0.118),
-        (0.940, 0.164, 0.138, 0.122),
+        (1.455, 0.086, 0.086, 0.084),
+        (1.375, 0.166, 0.135, 0.120),
+        (1.225, 0.170, 0.143, 0.122),
+        (1.060, 0.156, 0.134, 0.116),
+        (0.940, 0.162, 0.137, 0.120),
     ]
     def wc_fn(u_i: int, v_i: int) -> Vector:
-        a = 2.0 * math.pi * u_i / 18
+        a = 2.0 * math.pi * u_i / 16
         z, rx_c, ry_f, ry_b = wc_rings[v_i]
         return Vector((math.sin(a) * rx_c, -math.cos(a) * (ry_f if math.cos(a) >= 0.0 else ry_b), z))
-    body_parts.append((build_lofted_shell("Gent_Waistcoat", wc_fn, 18, len(wc_rings), mats["Mat_Waistcoat"], col, subsurf=0, uv_scale=3.0), "TORSO"))
+    body_parts.append((build_lofted_shell("Gent_Waistcoat", wc_fn, 16, len(wc_rings), mats["Mat_Waistcoat"], col, subsurf=0, uv_scale=3.2), "TORSO"))
 
+    # Tailored 1898 Ulster double-breasted greatcoat with structured waist & organic lower folds!
     coat_profile = [
-        (1.464, 0.106, 0.102, 0.100, 0.62, 0.000),
-        (1.444, 0.194, 0.138, 0.132, 0.52, 0.000),
-        (1.408, 0.222, 0.152, 0.144, 0.44, 0.000),
-        (1.310, 0.212, 0.158, 0.146, 0.34, 0.000),
-        (1.150, 0.186, 0.152, 0.138, 0.14, 0.001),
-        (1.020, 0.180, 0.150, 0.138, 0.04, 0.002),
-        (0.860, 0.208, 0.174, 0.170, 0.08, 0.005),
-        (0.650, 0.240, 0.202, 0.204, 0.18, 0.009),
-        (0.440, 0.270, 0.230, 0.236, 0.26, 0.012),
+        (1.464, 0.102, 0.100, 0.098, 0.60, 0.000),
+        (1.444, 0.194, 0.138, 0.132, 0.50, 0.000),
+        (1.408, 0.222, 0.152, 0.144, 0.42, 0.000),
+        (1.310, 0.212, 0.158, 0.146, 0.32, 0.000),
+        (1.150, 0.184, 0.152, 0.138, 0.13, 0.001),
+        (1.020, 0.178, 0.150, 0.138, 0.04, 0.002),
+        (0.860, 0.208, 0.174, 0.170, 0.08, 0.006),
+        (0.650, 0.240, 0.202, 0.204, 0.18, 0.010),
+        (0.440, 0.268, 0.228, 0.236, 0.26, 0.013),
     ]
-    n_u_coat = 23
+    n_u_coat = 27
     def gent_coat_fn(u_i: int, v_i: int) -> Vector:
         z, rx_c, ry_f, ry_b, gap, pa = coat_profile[v_i]
         a = lerp(gap, 2.0 * math.pi - gap, u_i / (n_u_coat - 1))
@@ -3055,34 +3535,88 @@ def build_arch_gentleman(mats: Dict[str, bpy.types.Material], col: bpy.types.Col
         z_drop = -0.012 * (sa * sa) if v_i == 1 else (-0.016 * (sa * sa) if v_i == 2 else 0.0)
         return Vector((sa * (rx_c + pleat), -ca * (ry_use + pleat), z + z_drop))
 
-    body_parts.append((build_thick_curved_panel("Gent_Greatcoat", gent_coat_fn, n_u_coat, len(coat_profile), 0.012, mats["Mat_Coat"], col, subsurf=0, uv_scale=2.0), "COAT"))
+    body_parts.append((build_thick_curved_panel("Gent_Greatcoat", gent_coat_fn, n_u_coat, len(coat_profile), 0.011, mats["Mat_Coat"], col, subsurf=0, uv_scale=2.2), "COAT"))
 
-    bm_lap = bmesh.new()
-    col_pts = [Vector((math.sin(a) * 0.118, -math.cos(a) * 0.112 + 0.008, 1.462 - 0.018 * max(0.0, math.cos(a)))) for a in (lerp(math.radians(55.0), math.radians(305.0), k / 12.0) for k in range(13))]
-    build_tube_strand(bm_lap, col_pts, [(0.015, 0.024)] * len(col_pts), n_sides=7)
-    for sx in (-1.0, 1.0):
-        l_pts = [Vector((sx * 0.088, -0.098, 1.448)), Vector((sx * 0.112, -0.152, 1.350)), Vector((sx * 0.084, -0.164, 1.240)), Vector((sx * 0.032, -0.158, 1.135))]
-        build_tube_strand(bm_lap, l_pts, [(0.012, 0.020), (0.014, 0.030), (0.012, 0.024), (0.009, 0.014)], n_sides=6)
-    body_parts.append((create_mesh_object("Gent_Lapels", bm_lap, mats["Mat_CoatSecondary"], col, subsurf=0, uv_scale=3.5), "TORSO"))
+    # Structured 1898 Ulster folded turn-down coat collar hugging smoothly around scarf into notched lapels!
+    def collar_fn(u_i: int, v_i: int) -> Vector:
+        a = lerp(math.radians(52.0), math.radians(308.0), u_i / 18.0)
+        sa, ca = math.sin(a), math.cos(a)
+        # Folded turn-down profile: rises smoothly at neck, then rolls gently outward & down over shoulders!
+        r_out, z_base = ((1.02, 1.460), (1.12, 1.474), (1.20, 1.468), (1.27, 1.452))[v_i]
+        z_cur = z_base - 0.018 * max(0.0, ca)
+        return Vector((sa * 0.106 * r_out, -ca * 0.102 * r_out + 0.008, z_cur))
+    body_parts.append((build_thick_curved_panel("Gent_Collar", collar_fn, 19, 4, 0.007, mats["Mat_CoatSecondary"], col, subsurf=0, uv_scale=3.5), "TORSO"))
 
+    # Real folded flat notched Victorian lapels hugging the coat chest cleanly (ZERO floating grey tubes!)
+    lapel_rows = [
+        # (z, x_inner_abs, x_outer_abs, y_inner, y_outer)
+        (1.452, 0.066, 0.092, -0.094, -0.105),
+        (1.418, 0.090, 0.130, -0.136, -0.132),
+        (1.368, 0.086, 0.144, -0.152, -0.141),  # crisp tailored lapel peak/notch!
+        (1.275, 0.064, 0.116, -0.160, -0.150),
+        (1.148, 0.024, 0.044, -0.158, -0.154),  # tapers smoothly into top double-breasted button!
+    ]
+    for side, sx in (("L", +1.0), ("R", -1.0)):
+        def make_lapel_fn(s_x: float):
+            def lapel_fn(u_i: int, v_i: int) -> Vector:
+                z, xi, xo, yi, yo = lapel_rows[v_i]
+                tu = u_i / 2.0
+                # Order left->right cleanly so outer face normals point consistently forward (-Y)
+                px = s_x * lerp(xi, xo, tu if s_x > 0 else (1.0 - tu))
+                py = lerp(yi, yo, tu if s_x > 0 else (1.0 - tu)) - 0.003 * math.sin(tu * math.pi)
+                return Vector((px, py, z))
+            return lapel_fn
+        body_parts.append((
+            build_thick_curved_panel(
+                f"Gent_Lapel_{side}", make_lapel_fn(sx), 3, len(lapel_rows), 0.0075,
+                mats["Mat_CoatSecondary"], col, subsurf=0, uv_scale=3.8,
+                inward_dir_fn=lambda _p: Vector((0.0, 1.0, 0.0)),
+            ),
+            "TORSO",
+        ))
+
+    # Tailored hip welt pocket flaps on left & right of greatcoat!
+    for side, sx in (("L", +1.0), ("R", -1.0)):
+        def make_pkt_fn(s_x: float):
+            def gpkt_fn(u_i: int, v_i: int) -> Vector:
+                tu = u_i / 3.0
+                ang = s_x * lerp(math.radians(36.0), math.radians(66.0), tu if s_x > 0 else (1.0 - tu))
+                z = 0.895 if v_i == 0 else 0.858
+                r_x = 0.214 if v_i == 0 else 0.220
+                r_y = 0.180 if v_i == 0 else 0.186
+                return Vector((math.sin(ang) * r_x, -math.cos(ang) * r_y, z))
+            return gpkt_fn
+        body_parts.append((build_thick_curved_panel(f"Gent_PocketFlap_{side}", make_pkt_fn(sx), 4, 2, 0.006, mats["Mat_CoatSecondary"], col, subsurf=0, uv_scale=4.0), "COAT"))
+
+    # Double-breasted brass greatcoat buttons (6) + waistcoat buttons (3)
     bm_btn = bmesh.new()
-    for bz in (1.135, 1.045, 0.955):
+    for bz, by in ((1.135, -0.158), (1.045, -0.156), (0.955, -0.165)):
         for sx in (-1.0, 1.0):
-            bmesh.ops.create_icosphere(bm_btn, subdivisions=1, radius=0.0095, matrix=Matrix.Translation(Vector((sx * 0.044, -0.158, bz))))
+            bmesh.ops.create_icosphere(bm_btn, subdivisions=1, radius=0.0085, matrix=Matrix.Translation(Vector((sx * 0.044, by, bz))))
+    for wz in (1.285, 1.225, 1.165):
+        bmesh.ops.create_icosphere(bm_btn, subdivisions=1, radius=0.0055, matrix=Matrix.Translation(Vector((0.0, -0.145, wz))))
     body_parts.append((create_mesh_object("Gent_Buttons", bm_btn, mats["Mat_Brass"], col, subsurf=0, uv_scale=8.0), "TORSO"))
 
     for side, sx in (("L", +1.0), ("R", -1.0)):
         sh, el, wr = joints[f"shoulder_{side}"], joints[f"elbow_{side}"], joints[f"wrist_{side}"]
-        body_parts.append((build_continuous_sleeve(f"Gent_Sleeve_{side}", sh, el, wr, 0.072, 0.056, 0.045, sx, mats["Mat_Coat"], col), f"ARM_{side}"))
+        body_parts.append((build_continuous_sleeve(f"Gent_Sleeve_{side}", sh, el, wr, 0.072, 0.055, 0.044, sx, mats["Mat_Coat"], col), f"ARM_{side}"))
         arm_dir = (wr - el).normalized()
         q_rot = Vector((0.0, 0.0, 1.0)).rotation_difference(arm_dir).to_matrix().to_4x4()
-        body_parts.append((build_fur_ring(f"Gent_Cuff_{side}", wr - arm_dir * 0.020, 0.048, 0.048, 0.012, mats["Mat_CoatSecondary"], col, n_u=14, n_v=6, puff_amp=0.001, axis_rot=q_rot), f"ARM_{side}"))
-        body_parts.append((build_mitten_with_thumb(f"Gent_Glove_{side}", wr, (joints[f"hand_tip_{side}"] - wr).normalized(), sx, 0.98, mats["Mat_Mittens"], col), f"HAND_{side}"))
+        cuff_center = wr - arm_dir * 0.028
+        # Crisp flat tailored Victorian turn-back wool sleeve cuff (NOT a puffy donut!)
+        def make_cuff_fn(cc: Vector, qr: Matrix):
+            def cuff_fn(u_i: int, v_i: int) -> Vector:
+                a = 2.0 * math.pi * u_i / 12
+                z_off, rad = ((-0.026, 0.049), (0.000, 0.050), (0.024, 0.047))[v_i]
+                return cc + (qr @ Vector((math.sin(a) * rad, -math.cos(a) * rad, z_off)))
+            return cuff_fn
+        body_parts.append((build_lofted_shell(f"Gent_Cuff_{side}", make_cuff_fn(cuff_center, q_rot), 12, 3, mats["Mat_CoatSecondary"], col, subsurf=0, uv_scale=3.5), f"ARM_{side}"))
+        body_parts.append((build_mitten_with_thumb(f"Gent_Glove_{side}", wr, (joints[f"hand_tip_{side}"] - wr).normalized(), sx, 0.96, mats["Mat_Mittens"], col, is_glove=True), f"HAND_{side}"))
 
     for side in ("L", "R"):
         hip, knee, ankle = joints[f"hip_{side}"], joints[f"knee_{side}"], joints[f"ankle_{side}"]
-        body_parts.append((build_trouser_leg(f"Gent_Trouser_{side}", hip, knee, ankle, 0.078, 0.062, 0.048, mats["Mat_Trousers"], col), f"LEG_{side}"))
-        for b_obj in build_victorian_boot(f"Gent_Boot_{side}", ankle.x, ankle.y, 0.31, 0.258, 0.058, 0.026, mats["Mat_Boots"], col):
+        body_parts.append((build_trouser_leg(f"Gent_Trouser_{side}", hip, knee, ankle, 0.076, 0.060, 0.047, mats["Mat_Trousers"], col, n_sides=9), f"LEG_{side}"))
+        for b_obj in build_victorian_boot(f"Gent_Boot_{side}", ankle.x, ankle.y, 0.31, 0.258, 0.057, 0.026, mats["Mat_Boots"], col):
             body_parts.append((b_obj, f"LEG_{side}"))
 
     arm_obj, bone_segs = build_character_armature("Arch_Gentleman", layout, joints, col)
@@ -3100,7 +3634,7 @@ def build_arch_gentleman(mats: Dict[str, bpy.types.Material], col: bpy.types.Col
         (0.680, 0.228, -0.228, 0.092),
         (0.500, 0.255, -0.252, 0.112),
     ]
-    n_aw = 11
+    n_aw = 9
     def apron_fn(u_i: int, v_i: int) -> Vector:
         z, hw, yf, bx = apron_rows[v_i]
         u = (u_i / (n_aw - 1)) * 2.0 - 1.0
@@ -3109,20 +3643,20 @@ def build_arch_gentleman(mats: Dict[str, bpy.types.Material], col: bpy.types.Col
         px = math.sin(ang) * (hw / max(0.2, math.sin(max_ang)))
         py = yf + (1.0 - math.cos(ang)) * (0.14 + bx * 0.5)
         return Vector((px, py, z))
-    ap_main = build_thick_curved_panel("AP_Main", apron_fn, n_aw, len(apron_rows), 0.0065, mats["Mat_Apron"], col, subsurf=0, uv_scale=2.5)
+    ap_main = build_thick_curved_panel("AP_Main", apron_fn, n_aw, len(apron_rows), 0.006, mats["Mat_Apron"], col, subsurf=0, uv_scale=2.5)
 
     def pkt_fn(u_i: int, v_i: int) -> Vector:
-        u = (u_i / 5.0) * 2.0 - 1.0
+        u = (u_i / 4.0) * 2.0 - 1.0
         z = lerp(0.94, 0.80, v_i / 2.0)
         py = lerp(-0.205, -0.222, v_i / 2.0) + 0.010 * (u * u)
         return Vector((u * 0.072, py, z))
-    ap_pkt = build_thick_curved_panel("AP_Pkt", pkt_fn, 6, 3, 0.006, mats["Mat_Apron"], col, subsurf=0, uv_scale=3.0)
+    ap_pkt = build_thick_curved_panel("AP_Pkt", pkt_fn, 5, 3, 0.0055, mats["Mat_Apron"], col, subsurf=0, uv_scale=3.0)
 
     bm_str = bmesh.new()
-    build_tube_strand(bm_str, [Vector((-0.094, -0.168, 1.362)), Vector((-0.096, -0.055, 1.466)), Vector((0.000, +0.106, 1.474)), Vector((+0.096, -0.055, 1.466)), Vector((+0.094, -0.168, 1.362))], [(0.008, 0.005)] * 5, n_sides=6)
-    waist_pts = [Vector((math.sin(2.0 * math.pi * (k % 18) / 18.0) * 0.196, -math.cos(2.0 * math.pi * (k % 18) / 18.0) * (0.170 if math.cos(2.0 * math.pi * (k % 18) / 18.0) >= 0.0 else 0.154), 1.038)) for k in range(19)]
-    build_tube_strand(bm_str, waist_pts, [(0.007, 0.014)] * len(waist_pts), n_sides=6, cap_start=False, cap_end=False)
-    ap_straps = create_mesh_object("AP_Straps", bm_str, mats["Mat_Apron"], col, subsurf=0, uv_scale=3.5)
+    build_tube_strand(bm_str, [Vector((-0.094, -0.168, 1.362)), Vector((-0.096, -0.055, 1.466)), Vector((0.000, +0.106, 1.474)), Vector((+0.096, -0.055, 1.466)), Vector((+0.094, -0.168, 1.362))], [(0.007, 0.004)] * 5, n_sides=5, uv_scale=3.5)
+    waist_pts = [Vector((math.sin(2.0 * math.pi * (k % 16) / 16.0) * 0.194, -math.cos(2.0 * math.pi * (k % 16) / 16.0) * (0.168 if math.cos(2.0 * math.pi * (k % 16) / 16.0) >= 0.0 else 0.154), 1.038)) for k in range(17)]
+    build_tube_strand(bm_str, waist_pts, [(0.006, 0.012)] * len(waist_pts), n_sides=5, cap_start=False, cap_end=False, uv_scale=3.5)
+    ap_straps = create_mesh_object("AP_Straps", bm_str, mats["Mat_Apron"], col, subsurf=0, uv_scale=3.5, preserve_uvs=True)
 
     apron_obj, ap_tags = join_objects_with_part_tags("Apron_Artisan", [(ap_main, "APRON"), (ap_pkt, "APRON"), (ap_straps, "APRON")], col)
     bind_skinned_mesh_analytical(apron_obj, ap_tags, arm_obj, bone_segs, layout, landmarks, joints, is_full_skirt=False)
@@ -3146,109 +3680,118 @@ def build_arch_gentleman(mats: Dict[str, bpy.types.Material], col: bpy.types.Col
 
 
 # -----------------------------------------------------------------------------
-# ARCHETYPE 4: Arch_Child (~1.24m, Adorable 1:5.3 Alpine Storybook Child!)
+# ARCHETYPE 4: Arch_Child (~1.24m, Realistic 1:5.85 Alpine Winter Child!)
 # -----------------------------------------------------------------------------
 def build_arch_child(mats: Dict[str, bpy.types.Material], col: bpy.types.Collection) -> Dict:
     head_spec = HeadSpec(
-        neck_z=0.955,
-        head_center_z=1.108,
-        head_rx=0.102,
-        head_ry=0.106,
-        head_rz=0.114,
+        neck_z=0.962,
+        head_center_z=1.106,
+        head_rx=0.091,
+        head_ry=0.098,
+        head_rz=0.105,
         jaw_width=0.84,
-        chin_taper=0.76,
-        chin_drop=-0.02,
-        cheek_fullness=0.0195,
+        chin_taper=0.78,
+        chin_drop=-0.01,
+        cheek_fullness=0.0142,
         brow_strength=0.0040,
         nose_len=0.029,
-        nose_proj=0.0126,
-        nose_width=0.0146,
-        nose_upturn=0.0064,
-        eye_sep=0.036,
+        nose_proj=0.0135,
+        nose_width=0.0135,
+        nose_upturn=0.0036,
+        eye_sep=0.0305,
         eye_z_offset=-0.004,
-        eye_radius=0.0176,
-        mouth_width=0.031,
-        mouth_z_offset=-0.054,
-        smile_lift=0.0096,
-        lip_fullness=0.0078,
-        blush_strength=0.64,
-        lip_rosiness=0.70,
-        iris_rgb_inner=(0.32, 0.68, 0.88),
-        iris_rgb_outer=(0.12, 0.34, 0.58),
-        brow_thickness=0.0046,
-        brow_arch=0.0072,
+        eye_radius=0.0134,
+        mouth_width=0.0245,
+        mouth_z_offset=-0.056,
+        smile_lift=0.0068,
+        lip_fullness=0.0070,
+        blush_strength=0.52,
+        lip_rosiness=0.60,
+        iris_rgb_inner=(0.28, 0.54, 0.76),
+        iris_rgb_outer=(0.12, 0.28, 0.46),
+        brow_thickness=0.0036,
+        brow_arch=0.0052,
         brow_mat="Mat_Hair",
+        jaw_squareness=0.16,
+        eyelid_rest_deg=18.5,
     )
 
     body_parts, landmarks = build_sculpted_head_and_face("Child", head_spec, mats, col)
     body_parts.extend(build_hair_child(head_spec, mats, col))
 
     scarf_parts, sc0, sc1, sc2 = build_draped_scarf(
-        "Child", neck_z=0.966, chest_y_front=-0.140, collar_rx=0.090, collar_ry=0.088,
-        tail_x=0.036, tail_top_z=0.950, tail_len=0.220, tail_width=0.068, mats=mats, col=col
+        "Child", neck_z=0.970, chest_y_front=-0.136, collar_rx=0.082, collar_ry=0.080,
+        tail_x=0.034, tail_top_z=0.956, tail_len=0.220, tail_width=0.064, mats=mats, col=col
     )
     body_parts.extend(scarf_parts)
 
     layout = RigLayout(
-        hips_z=0.63, spine_z=0.73, chest_z=0.84, neck_z=0.955, head_z=1.000, head_top_z=1.232,
+        hips_z=0.63, spine_z=0.73, chest_z=0.84, neck_z=0.962, head_z=1.005, head_top_z=1.220,
         jaw_pivot=landmarks["jaw_pivot"], jaw_tip=landmarks["chin"] + Vector((0.0, -0.010, 0.006)),
         eye_l=landmarks["eye_l"], eye_r=landmarks["eye_r"],
-        shoulder_x=0.138, shoulder_z=0.902, arm_angle_deg=72.0,
+        shoulder_x=0.134, shoulder_z=0.886, arm_angle_deg=72.0,
         upper_arm_len=0.185, forearm_len=0.168, hand_len=0.082,
         hip_x=0.070, thigh_z=0.60, knee_z=0.33, ankle_z=0.09, foot_len=0.185,
         coat_start_z=0.68, coat_hem_z=0.36, coat_radius=0.195, scarf_pts=(sc0, sc1, sc2),
     )
     joints = compute_limb_joints(layout)
 
+    # Organic dome-sloped wool duffle coat shoulder silhouette (ZERO squared boxy shelf corners!)
     child_profile = [
-        (0.960, 0.080, 0.080, 0.080, 0.000),
-        (0.942, 0.126, 0.102, 0.100, 0.000),
-        (0.910, 0.148, 0.116, 0.112, 0.000),
-        (0.840, 0.150, 0.128, 0.120, 0.000),
-        (0.720, 0.162, 0.142, 0.138, 0.003),
-        (0.540, 0.196, 0.172, 0.170, 0.007),
-        (0.365, 0.228, 0.200, 0.202, 0.010),
+        (0.964, 0.074, 0.076, 0.076, 0.000),
+        (0.950, 0.106, 0.094, 0.092, 0.000),
+        (0.928, 0.130, 0.108, 0.105, 0.000),
+        (0.896, 0.142, 0.118, 0.114, 0.000),
+        (0.838, 0.148, 0.126, 0.119, 0.001),
+        (0.720, 0.162, 0.142, 0.138, 0.005),
+        (0.540, 0.194, 0.172, 0.170, 0.009),
+        (0.365, 0.224, 0.198, 0.200, 0.012),
     ]
     def child_coat_fn(u_i: int, v_i: int) -> Vector:
-        a = 2.0 * math.pi * u_i / 22
+        a = 2.0 * math.pi * u_i / 28
         sa, ca = math.sin(a), math.cos(a)
         z, rx_c, ry_f, ry_b, pa = child_profile[v_i]
         ry_use = ry_f if ca >= 0.0 else ry_b
         pleat = pa * (0.65 * math.sin(a * 7.0) + 0.35 * math.cos(a * 9.0))
-        z_drop = -0.008 * (sa * sa) if v_i == 1 else (-0.012 * (sa * sa) if v_i == 2 else 0.0)
+        z_drop = -0.010 * (sa * sa) if v_i == 1 else (-0.016 * (sa * sa) if v_i == 2 else (-0.014 * (sa * sa) if v_i == 3 else 0.0))
         return Vector((sa * (rx_c + pleat), -ca * (ry_use + pleat), z + z_drop))
 
-    body_parts.append((build_lofted_shell("Child_DuffleCoat", child_coat_fn, 22, len(child_profile), mats["Mat_Coat"], col, turn_under_bottom=0.024, subsurf=0, uv_scale=2.4), "COAT"))
-    body_parts.append((build_fur_ring("Child_FurHem", Vector((0.0, 0.0, 0.365)), 0.230, 0.202, 0.026, mats["Mat_FurTrim"], col, n_u=22, n_v=6, puff_amp=0.0055), "COAT"))
+    body_parts.append((build_lofted_shell("Child_DuffleCoat", child_coat_fn, 28, len(child_profile), mats["Mat_Coat"], col, turn_under_bottom=0.024, subsurf=0, uv_scale=2.5), "COAT"))
+    body_parts.append((build_fur_ring("Child_FurHem", Vector((0.0, 0.0, 0.365)), 0.229, 0.201, 0.025, mats["Mat_FurTrim"], col, n_u=22, n_v=7, puff_amp=0.0042), "COAT"))
 
-    # Cozy resting hood draped cleanly on the child's UPPER BACK (never poking white fur over front shoulders!)
+    # Neat folded resting duffle hood draped organically on the child's UPPER BACK (ZERO shoulder poke!)
     bm_hood = bmesh.new()
-    h_pts = [Vector((-0.072, +0.088, 0.916)), Vector((-0.092, +0.132, 0.884)), Vector((0.000, +0.170, 0.842)), Vector((+0.092, +0.132, 0.884)), Vector((+0.072, +0.088, 0.916))]
-    build_tube_strand(bm_hood, h_pts, [(0.020, 0.018), (0.038, 0.032), (0.048, 0.038), (0.038, 0.032), (0.020, 0.018)], n_sides=8)
-    body_parts.append((create_mesh_object("Child_Hood", bm_hood, mats["Mat_Coat"], col, subsurf=0, uv_scale=3.0), "TORSO"))
+    h_pts = [Vector((-0.070, +0.086, 0.920)), Vector((-0.090, +0.130, 0.888)), Vector((0.000, +0.168, 0.846)), Vector((+0.090, +0.130, 0.888)), Vector((+0.070, +0.086, 0.920))]
+    build_tube_strand(bm_hood, h_pts, [(0.018, 0.016), (0.036, 0.030), (0.046, 0.036), (0.036, 0.030), (0.018, 0.016)], n_sides=8, uv_scale=3.0)
+    body_parts.append((create_mesh_object("Child_Hood", bm_hood, mats["Mat_Coat"], col, subsurf=0, uv_scale=3.0, preserve_uvs=True), "TORSO"))
 
     bm_hf = bmesh.new()
-    build_tube_strand(bm_hf, [p + Vector((0.0, 0.018, 0.010)) for p in h_pts], [(0.010, 0.010), (0.016, 0.016), (0.018, 0.018), (0.016, 0.016), (0.010, 0.010)], n_sides=6)
-    body_parts.append((create_mesh_object("Child_HoodFur", bm_hf, mats["Mat_FurTrim"], col, subsurf=0, uv_scale=4.0), "TORSO"))
+    build_tube_strand(bm_hf, [p + Vector((0.0, 0.016, 0.009)) for p in h_pts], [(0.009, 0.009), (0.015, 0.015), (0.017, 0.017), (0.015, 0.015), (0.009, 0.009)], n_sides=6, uv_scale=4.0)
+    body_parts.append((create_mesh_object("Child_HoodFur", bm_hf, mats["Mat_FurTrim"], col, subsurf=0, uv_scale=4.0, preserve_uvs=True), "TORSO"))
 
+    # Authentic duffle-coat horn toggles with leather patch tabs & rope cord loops (NO floating toothpicks!)
     bm_tog = bmesh.new()
     for tz, ry_f in ((0.815, 0.130), (0.715, 0.146), (0.610, 0.164)):
-        build_tube_strand(bm_tog, [Vector((-0.024, -ry_f - 0.010, tz)), Vector((0.0, -ry_f - 0.014, tz)), Vector((+0.024, -ry_f - 0.010, tz))], [(0.006, 0.006), (0.0095, 0.0095), (0.006, 0.006)], n_sides=6)
-        build_tube_strand(bm_tog, [Vector((-0.050, -ry_f - 0.004, tz)), Vector((+0.050, -ry_f - 0.004, tz))], [(0.004, 0.004), (0.004, 0.004)], n_sides=5)
+        # Sculpted curved horn toggle
+        build_tube_strand(bm_tog, [Vector((-0.022, -ry_f - 0.010, tz - 0.002)), Vector((0.0, -ry_f - 0.015, tz)), Vector((+0.022, -ry_f - 0.010, tz - 0.002))], [(0.0045, 0.0045), (0.0085, 0.0085), (0.0045, 0.0045)], n_sides=6)
+        # Rope loop & stitched leather patch tabs anchoring left & right sides onto coat front!
+        build_tube_strand(bm_tog, [Vector((-0.048, -ry_f - 0.001, tz)), Vector((0.0, -ry_f - 0.008, tz)), Vector((+0.048, -ry_f - 0.001, tz))], [(0.0035, 0.0035), (0.0035, 0.0035), (0.0035, 0.0035)], n_sides=4)
+        for sx in (-1.0, 1.0):
+            build_tube_strand(bm_tog, [Vector((sx * 0.044, -ry_f - 0.001, tz - 0.010)), Vector((sx * 0.044, -ry_f - 0.002, tz + 0.010))], [(0.004, 0.010), (0.004, 0.010)], n_sides=4)
     body_parts.append((create_mesh_object("Child_Toggles", bm_tog, mats["Mat_CoatSecondary"], col, subsurf=0, uv_scale=6.0), "COAT"))
 
     for side, sx in (("L", +1.0), ("R", -1.0)):
         sh, el, wr = joints[f"shoulder_{side}"], joints[f"elbow_{side}"], joints[f"wrist_{side}"]
-        body_parts.append((build_continuous_sleeve(f"Child_Sleeve_{side}", sh, el, wr, 0.054, 0.044, 0.038, sx, mats["Mat_Coat"], col), f"ARM_{side}"))
+        body_parts.append((build_continuous_sleeve(f"Child_Sleeve_{side}", sh, el, wr, 0.045, 0.040, 0.033, sx, mats["Mat_Coat"], col), f"ARM_{side}"))
         arm_dir = (wr - el).normalized()
         q_rot = Vector((0.0, 0.0, 1.0)).rotation_difference(arm_dir).to_matrix().to_4x4()
-        body_parts.append((build_fur_ring(f"Child_WristCuff_{side}", wr - arm_dir * 0.010, 0.042, 0.042, 0.018, mats["Mat_FurTrim"], col, n_u=14, n_v=6, puff_amp=0.0038, axis_rot=q_rot), f"ARM_{side}"))
-        body_parts.append((build_mitten_with_thumb(f"Child_Mitten_{side}", wr, (joints[f"hand_tip_{side}"] - wr).normalized(), sx, 0.76, mats["Mat_Mittens"], col), f"HAND_{side}"))
+        body_parts.append((build_fur_ring(f"Child_WristCuff_{side}", wr - arm_dir * 0.014, 0.036, 0.036, 0.0135, mats["Mat_FurTrim"], col, n_u=14, n_v=6, puff_amp=0.0022, axis_rot=q_rot, z_scale=1.12), f"ARM_{side}"))
+        body_parts.append((build_mitten_with_thumb(f"Child_Mitten_{side}", wr, (joints[f"hand_tip_{side}"] - wr).normalized(), sx, 0.80, mats["Mat_Mittens"], col, is_glove=False), f"HAND_{side}"))
 
     for side in ("L", "R"):
         hip, knee, ankle = joints[f"hip_{side}"], joints[f"knee_{side}"], joints[f"ankle_{side}"]
-        body_parts.append((build_trouser_leg(f"Child_Leg_{side}", hip, knee, ankle, 0.054, 0.044, 0.036, mats["Mat_Trousers"], col), f"LEG_{side}"))
-        for b_obj in build_victorian_boot(f"Child_Boot_{side}", ankle.x, ankle.y, 0.25, 0.185, 0.049, 0.018, mats["Mat_Boots"], col, add_cuff_mat=mats["Mat_FurTrim"], cuff_radius_boost=1.30):
+        body_parts.append((build_trouser_leg(f"Child_Leg_{side}", hip, knee, ankle, 0.053, 0.043, 0.035, mats["Mat_Trousers"], col, n_sides=7), f"LEG_{side}"))
+        for b_obj in build_victorian_boot(f"Child_Boot_{side}", ankle.x, ankle.y, 0.25, 0.185, 0.048, 0.018, mats["Mat_Boots"], col, add_cuff_mat=mats["Mat_FurTrim"], cuff_radius_boost=1.30):
             body_parts.append((b_obj, f"LEG_{side}"))
 
     arm_obj, bone_segs = build_character_armature("Arch_Child", layout, joints, col)
@@ -3568,7 +4111,7 @@ def render_preview_suite(archetypes: Dict[str, Dict], preview_dir: Path, samples
     # Santa: Hearty open-Jaw "Ho-Ho-Ho!" laugh + genuine UPWARD Left-arm wave + HatTail bounce + stride!
     pose_bone("Arch_Santa", "Spine", -4, 6, 0)
     pose_bone("Arch_Santa", "Head", -6, -8, 4)
-    pose_bone("Arch_Santa", "Jaw", +24, 0, 0)
+    pose_bone("Arch_Santa", "Jaw", +18, 0, 0)
     pose_bone("Arch_Santa", "HatTail_1", 10, 0, 14)
     pose_bone("Arch_Santa", "HatTail_2", 14, 0, 18)
     pose_bone("Arch_Santa", "Shoulder_L", 0, 0, +10)
@@ -3583,11 +4126,11 @@ def render_preview_suite(archetypes: Dict[str, Dict], preview_dir: Path, samples
     pose_bone("Arch_Santa", "CoatFront", -14, 0, 0)
     pose_bone("Arch_Santa", "CoatBack", +14, 0, 0)
 
-    # Lady: Graceful walking promenade stride + CLOSED EYELID BLINK TEST (+56X) + Scarf flutter!
+    # Lady: Graceful walking promenade stride + CLOSED EYELID BLINK TEST (+44X = runtime 0.76 rad) + Scarf flutter!
     pose_bone("Arch_Lady", "Spine", 3, -6, 0)
     pose_bone("Arch_Lady", "Head", 4, 10, -4)
-    pose_bone("Arch_Lady", "Eyelid_L", +56, 0, 0)
-    pose_bone("Arch_Lady", "Eyelid_R", +56, 0, 0)
+    pose_bone("Arch_Lady", "Eyelid_L", +44, 0, 0)
+    pose_bone("Arch_Lady", "Eyelid_R", +44, 0, 0)
     pose_bone("Arch_Lady", "Scarf_1", -12, 0, 8)
     pose_bone("Arch_Lady", "Scarf_2", -18, 0, 14)
     pose_bone("Arch_Lady", "UpperArm_L", -22, 0, +18)
@@ -3621,7 +4164,7 @@ def render_preview_suite(archetypes: Dict[str, Dict], preview_dir: Path, samples
     # Child: Joyful UPWARD excited Right-arm wave + happy open laugh + bouncy skip stride!
     pose_bone("Arch_Child", "Spine", -4, -8, 4)
     pose_bone("Arch_Child", "Head", -5, 12, -5)
-    pose_bone("Arch_Child", "Jaw", +20, 0, 0)
+    pose_bone("Arch_Child", "Jaw", +15, 0, 0)
     pose_bone("Arch_Child", "Scarf_1", -16, 0, 12)
     pose_bone("Arch_Child", "Scarf_2", -22, 0, 20)
     pose_bone("Arch_Child", "UpperArm_R", -26, 0, +82)  # Excited UPWARD wave!

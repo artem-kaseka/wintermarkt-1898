@@ -1,16 +1,22 @@
 import * as THREE from 'three/webgpu';
 import {
+  attribute,
   cameraPosition,
+  clamp,
   dot,
   float,
+  materialRoughness,
   max,
   mix,
+  normalMap,
   normalWorld,
   normalize,
   positionWorld,
   smoothstep,
   texture,
+  uniform,
   uv,
+  varying,
   vec2,
   vec3,
 } from 'three/tsl';
@@ -46,6 +52,13 @@ export interface CharacterTextureBundle {
   furNormal: THREE.Texture;
   furGrain: THREE.Texture;
   leatherNormal: THREE.Texture;
+  /** Optional procedural calfskin scuff/pebble grain map (falls back to internal map if omitted). */
+  leatherGrain?: THREE.Texture;
+  /** Optional procedural micro-pore human skin normal map (falls back to internal map if omitted). */
+  skinNormal?: THREE.Texture;
+  /** Optional procedural fine hair/satin strand normal & grain maps (fall back to internal maps if omitted). */
+  hairNormal?: THREE.Texture;
+  hairGrain?: THREE.Texture;
 }
 
 export interface CharacterPack {
@@ -155,6 +168,18 @@ const _tmpQChar = new THREE.Quaternion();
 const _tmpAxisZ = new THREE.Vector3(0, 0, 1);
 const _tmpBoneDir = new THREE.Vector3();
 const _tmpWorldPos = new THREE.Vector3();
+const _identityBindMat = new THREE.Matrix4();
+const _mergeRelMat = new THREE.Matrix4();
+const _mergeNormMat = new THREE.Matrix3();
+const _mergeVec = new THREE.Vector3();
+const _mergeCol = new THREE.Color();
+
+/**
+ * Conservative character-space bounding sphere for automatic WebGPU frustum culling
+ * on all 28-bone SkinnedMeshes (encloses top hats, waving arms & tall pole-lanterns
+ * with wide margin so characters never clip at viewport edges while off-screen actors cull cleanly).
+ */
+const SKINNED_CHAR_BOUNDING_SPHERE = new THREE.Sphere(new THREE.Vector3(0, 1.0, 0), 2.4);
 
 // Little-endian 'glTF' magic header (0x46546c67)
 const GLB_MAGIC = 0x46546c67;
@@ -281,17 +306,144 @@ export async function loadCharacterPackSafe(): Promise<CharacterPack | null> {
 }
 
 // ---------------------------------------------------------------------------
-// Cached Per-Character WebGPU TSL Material Library (Zero Raw GLSL)
+// Procedural Fallback Micro-Detail Maps (Skin Pores, Hair Strands, Leather Scuff)
 // ---------------------------------------------------------------------------
+
+function hash2DChar(ix: number, iy: number, seed: number): number {
+  let n = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041);
+  n = (n ^ (n >>> 13)) >>> 0;
+  n = Math.imul(n, 1274126177) >>> 0;
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+
+function tiledNoiseChar(u: number, v: number, period: number, seed: number): number {
+  const fx = u * period;
+  const fy = v * period;
+  const ix = Math.floor(fx);
+  const iy = Math.floor(fy);
+  const tx = fx - ix;
+  const ty = fy - iy;
+  const sx = tx * tx * (3 - 2 * tx);
+  const sy = ty * ty * (3 - 2 * ty);
+  const x0 = ((ix % period) + period) % period;
+  const y0 = ((iy % period) + period) % period;
+  const x1 = (x0 + 1) % period;
+  const y1 = (y0 + 1) % period;
+  const n00 = hash2DChar(x0, y0, seed);
+  const n10 = hash2DChar(x1, y0, seed);
+  const n01 = hash2DChar(x0, y1, seed);
+  const n11 = hash2DChar(x1, y1, seed);
+  return (n00 + (n10 - n00) * sx) + ((n01 + (n11 - n01) * sx) - (n00 + (n10 - n00) * sx)) * sy;
+}
+
+function buildCharacterDetailTextures(
+  size: number,
+  heightFn: (x: number, y: number) => number,
+  normalStrength: number,
+  repeatX: number,
+  repeatY: number,
+): { normal: THREE.DataTexture; grain: THREE.DataTexture } {
+  const h = new Float32Array(size * size);
+  const grainData = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const hv = THREE.MathUtils.clamp(heightFn(x, y), 0, 1);
+      const idx = y * size + x;
+      h[idx] = hv;
+      const g = Math.round(hv * 255);
+      const off = idx * 4;
+      grainData[off] = g;
+      grainData[off + 1] = g;
+      grainData[off + 2] = g;
+      grainData[off + 3] = 255;
+    }
+  }
+  const normalData = new Uint8Array(size * size * 4);
+  const mask = size - 1;
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1) & mask;
+    const yp = (y + 1) & mask;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1) & mask;
+      const xp = (x + 1) & mask;
+      const dx =
+        (h[ym * size + xp] + 2 * h[y * size + xp] + h[yp * size + xp] -
+          (h[ym * size + xm] + 2 * h[y * size + xm] + h[yp * size + xm])) *
+        normalStrength;
+      const dy =
+        (h[yp * size + xm] + 2 * h[yp * size + x] + h[yp * size + xp] -
+          (h[ym * size + xm] + 2 * h[ym * size + x] + h[ym * size + xp])) *
+        normalStrength;
+      const invLen = 1.0 / Math.hypot(dx, dy, 1.0);
+      const off = (y * size + x) * 4;
+      normalData[off] = Math.round(((-dx * invLen) * 0.5 + 0.5) * 255);
+      normalData[off + 1] = Math.round(((-dy * invLen) * 0.5 + 0.5) * 255);
+      normalData[off + 2] = Math.round((invLen * 0.5 + 0.5) * 255);
+      normalData[off + 3] = 255;
+    }
+  }
+  const configure = (data: Uint8Array): THREE.DataTexture => {
+    const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeatX, repeatY);
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.generateMipmaps = true;
+    tex.needsUpdate = true;
+    return tex;
+  };
+  return { normal: configure(normalData), grain: configure(grainData) };
+}
+
+type CharacterFabricFamily = 'wool' | 'velvet' | 'knit' | 'fur' | 'leather' | 'hair';
+
+export interface GarmentSurfaceSpec {
+  hexColor: number;
+  roughness: number;
+  metalness: number;
+  sheenStrength: number;
+  snowDust: number;
+  normalStrength: number;
+  grainContrast: number;
+  uvScale: number;
+  /** 0 = tailored wool/velvet/leather/hair weave, 1 = lofty knit/shearling fur/beard */
+  coarseWeight: number;
+}
+
+// ---------------------------------------------------------------------------
+// Cached Per-Character WebGPU TSL Material Library (Shared WGSL Pipeline Templates!)
+// ---------------------------------------------------------------------------
+// CRITICAL PERFORMANCE DESIGN:
+// Every fabric material uses the EXACT SAME TSL node graph with `uniform(...)` values
+// (ZERO literal `vec3(r, g, b)` or float constants baked into WGSL, and ZERO `userData`
+// materialReferences that could fail during Three.js WebGPU's shadow-pass override!).
+// All ~85+ clothing/hair/hat/fur/leather/skin material instances emit byte-for-byte
+// identical WGSL per family so WebGPU compiles ONLY ~6 shader programs total!
 
 export class CharacterMaterialLibrary {
   private readonly shaders: TSLShaderBundle;
   private readonly textures: CharacterTextureBundle;
   private readonly cache = new Map<string, THREE.MeshStandardNodeMaterial>();
   private readonly owned: THREE.MeshStandardNodeMaterial[] = [];
+  private readonly ownedTextures: THREE.Texture[] = [];
   private disposed = false;
 
-  // Shared untinted singleton materials (compiled once, reused across all 27 characters)
+  // Resolved micro-detail maps (either passed via bundle or generated once & owned here)
+  private readonly leatherGrainTex: THREE.Texture;
+  private readonly skinNormalTex: THREE.Texture;
+  private readonly hairNormalTex: THREE.Texture;
+  private readonly hairGrainTex: THREE.Texture;
+
+  // Texture lookup tables per fabric family (identical sampler configs -> identical WGSL!)
+  private readonly fabricNormals: Record<CharacterFabricFamily, THREE.Texture>;
+  private readonly fabricGrains: Record<CharacterFabricFamily, THREE.Texture>;
+  private readonly skinEmissiveNode: THREE.MeshStandardNodeMaterial['emissiveNode'];
+  private readonly skinRoughnessNode: THREE.MeshStandardNodeMaterial['roughnessNode'];
+
+  // Shared untinted singleton materials (compiled once, reused across all 28 characters)
+  public readonly matUnifiedGarment: THREE.MeshStandardNodeMaterial;
   public readonly matEyes: THREE.MeshStandardNodeMaterial;
   public readonly matBoots: THREE.MeshStandardNodeMaterial;
   public readonly matFurTrim: THREE.MeshStandardNodeMaterial;
@@ -302,35 +454,168 @@ export class CharacterMaterialLibrary {
     this.shaders = shaders;
     this.textures = textures;
 
-    // 1. Glossy painterly eyes (`Mat_Eyes`: pure white tint * baked sclera/iris/limbal/pupil COLOR_0!)
+    // Generate any optional micro-detail textures once (128x128 lightweight maps -> ~64 KB each)
+    if (textures.skinNormal) {
+      this.skinNormalTex = textures.skinNormal;
+    } else {
+      const skinDetail = buildCharacterDetailTextures(
+        128,
+        (x, y) => {
+          const u = x / 128;
+          const v = y / 128;
+          // Fine organic dermal micro-pores + gentle subtle cheek/brow grain (non-noisy, velvety)
+          const poreA = tiledNoiseChar(u, v, 32, 411) * 0.45;
+          const poreB = tiledNoiseChar(u, v, 64, 439) * 0.35;
+          const dimple = Math.max(0, 0.55 - tiledNoiseChar(u, v, 48, 463)) * 0.30;
+          return 0.50 + (poreA + poreB - 0.40) * 0.36 - dimple * 0.25;
+        },
+        0.95,
+        5,
+        5,
+      );
+      skinDetail.grain.dispose();
+      this.skinNormalTex = skinDetail.normal;
+      this.ownedTextures.push(skinDetail.normal);
+    }
+
+    if (textures.leatherGrain) {
+      this.leatherGrainTex = textures.leatherGrain;
+    } else {
+      const leathDetail = buildCharacterDetailTextures(
+        128,
+        (x, y) => {
+          const u = x / 128;
+          const v = y / 128;
+          const pebble = tiledNoiseChar(u, v, 28, 613) * 0.44;
+          const scuff = tiledNoiseChar(u, v, 8, 641) * 0.36;
+          const crease = Math.sin((v * 10 + scuff * 1.4) * Math.PI * 2) * 0.08;
+          return 0.24 + pebble + scuff + crease;
+        },
+        1.1,
+        3,
+        3,
+      );
+      leathDetail.normal.dispose();
+      this.leatherGrainTex = leathDetail.grain;
+      this.ownedTextures.push(leathDetail.grain);
+    }
+
+    if (textures.hairNormal && textures.hairGrain) {
+      this.hairNormalTex = textures.hairNormal;
+      this.hairGrainTex = textures.hairGrain;
+    } else {
+      const hairDetail = buildCharacterDetailTextures(
+        128,
+        (x, y) => {
+          const u = x / 128;
+          const v = y / 128;
+          // Fine directional combed hair strands / grosgrain satin weave along V
+          const wave = tiledNoiseChar(u, v, 6, 821) * 0.45;
+          const strandA = Math.sin((u * 46 + wave * 2.2) * Math.PI * 2) * 0.24;
+          const strandB = Math.cos((u * 88 - v * 3 + wave) * Math.PI * 2) * 0.14;
+          const clump = (tiledNoiseChar(u, v, 16, 853) - 0.5) * 0.24;
+          return 0.50 + strandA + strandB + clump;
+        },
+        1.35,
+        4,
+        3,
+      );
+      this.hairNormalTex = textures.hairNormal ?? hairDetail.normal;
+      this.hairGrainTex = textures.hairGrain ?? hairDetail.grain;
+      if (!textures.hairNormal) this.ownedTextures.push(hairDetail.normal);
+      else hairDetail.normal.dispose();
+      if (!textures.hairGrain) this.ownedTextures.push(hairDetail.grain);
+      else hairDetail.grain.dispose();
+    }
+
+    // Texture maps per fabric family (all share identical sampler flags & WGSL structure -> 1 GPU fragment program!)
+    this.fabricNormals = {
+      wool: textures.woolNormal,
+      velvet: textures.velvetNormal,
+      knit: textures.knitNormal,
+      fur: textures.furNormal,
+      leather: textures.leatherNormal,
+      hair: this.hairNormalTex,
+    };
+    this.fabricGrains = {
+      wool: textures.woolGrain,
+      velvet: textures.velvetGrain,
+      knit: textures.knitGrain,
+      fur: textures.furGrain,
+      leather: this.leatherGrainTex,
+      hair: this.hairGrainTex,
+    };
+
+    // Build shared photorealistic human skin template (1 WGSL pipeline for all skin tones!)
+    {
+      const viewDir = normalize(cameraPosition.sub(positionWorld));
+      const ndotv = max(dot(normalWorld, viewDir), 0.0);
+      const oneMinus = float(1.0).sub(ndotv);
+      const sheen = oneMinus.mul(oneMinus);
+      const rim = sheen.mul(oneMinus);
+      // Gentle natural warm subcutaneous bounce on lantern-facing cheeks/ears — strictly zero neon orange!
+      const lanternWrap = max(dot(normalWorld, normalize(vec3(0.20, 0.34, 0.84))), 0.0)
+        .mul(0.45)
+        .add(0.55);
+      const warmSSS = vec3(0.056, 0.022, 0.015)
+        .mul(lanternWrap.mul(0.38).add(sheen.mul(0.62)))
+        .mul(0.42);
+      const ambientRim = this.shaders.uniforms.ambientTint.rgb.mul(rim).mul(0.032);
+      this.skinEmissiveNode = ambientRim.add(warmSSS);
+
+      // Subtle micro-roughness variation across skin pores (velvety 0.72..0.80 matte finish)
+      const poreSample = texture(this.skinNormalTex, uv().mul(vec2(5.0, 5.0))).b;
+      this.skinRoughnessNode = clamp(
+        materialRoughness.add(float(0.95).sub(poreSample).mul(0.24)),
+        0.70,
+        0.84,
+      );
+    }
+
+    // 0. Unified Multi-PBR Garment TSL Material shared by ALL 28 characters' merged garment+hat SkinnedMeshes!
+    //    Drives wool, velvet, knit, shearling fur, calfskin leather, hair, beard & antique brass in 1 WGSL pipeline!
+    this.matUnifiedGarment = this.createUnifiedGarmentMaterial();
+
+    // 1. Photorealistic corneal eyes (`Mat_Eyes`: pure white tint * baked sclera/iris/limbal/pupil COLOR_0!)
     this.matEyes = this.createEyesMaterial();
 
-    // 2. Pebbled Victorian calfskin leather boots & Santa's belt (`Mat_Boots`)
-    this.matBoots = this.createFabricMaterial('Skinned_BootsLeather', 0x1b1716, 0.36, 0.08, {
-      normalMap: textures.leatherNormal,
-      normalScale: 0.24,
-      rimStrength: 0.075,
+    // 2. Authentic scuffed Victorian calfskin leather boots & Santa's belt (`Mat_Boots`, roughness 0.34..0.46)
+    this.matBoots = this.createFabricMaterial('Skinned_BootsLeather', 'leather', 0x1a1514, 0.39, {
+      normalScale: 0.28,
+      grainRepeat: [3.2, 3.2],
+      grainContrast: 0.16,
+      roughVar: 0.14,
+      snowDust: 0.04,
+      rimStrength: 0.055,
+      sheenColor: 0x382c26,
+      sheenStrength: 0.04,
+      sheenRimBoost: 0.25,
     });
 
     // 3. Curly snow-white shearling fur trim (`Mat_FurTrim`)
-    this.matFurTrim = this.createFabricMaterial('Skinned_ShearlingFur', 0xf4f6fb, 0.92, 0.0, {
-      normalMap: textures.furNormal,
-      normalScale: 0.44,
-      grainMap: textures.furGrain,
-      grainRepeat: [2.4, 2.4],
-      grainContrast: 0.20,
-      rimStrength: 0.11,
-      fuzzTint: [0.92, 0.95, 1.0],
+    this.matFurTrim = this.createFabricMaterial('Skinned_ShearlingFur', 'fur', 0xf0f2f7, 0.92, {
+      normalScale: 0.48,
+      grainRepeat: [2.6, 2.6],
+      grainContrast: 0.24,
+      roughVar: 0.08,
+      snowDust: 0.10,
+      rimStrength: 0.09,
+      sheenColor: 0xdce4f2,
+      sheenStrength: 0.10,
+      sheenRimBoost: 0.15,
     });
 
     // 4. Shared dark Victorian tailored wool trousers (`Mat_Trousers`)
-    this.matTrousersDark = this.createFabricMaterial('Skinned_TrousersDark', 0x242730, 0.84, 0.01, {
-      normalMap: textures.woolNormal,
-      normalScale: 0.28,
-      grainMap: textures.woolGrain,
-      grainRepeat: [2.8, 2.8],
-      grainContrast: 0.18,
-      rimStrength: 0.07,
+    this.matTrousersDark = this.createFabricMaterial('Skinned_TrousersDark', 'wool', 0x22252e, 0.85, {
+      normalScale: 0.32,
+      grainRepeat: [3.0, 3.0],
+      grainContrast: 0.20,
+      roughVar: 0.09,
+      snowDust: 0.0,
+      rimStrength: 0.055,
+      sheenColor: 0x3b404e,
+      sheenStrength: 0.05,
+      sheenRimBoost: 0.10,
     });
 
     // 5. Translucent brass-framed spectacle glass lenses (`Mat_Glass`)
@@ -342,20 +627,368 @@ export class CharacterMaterialLibrary {
     return mat;
   }
 
-  private createEyesMaterial(): THREE.MeshStandardNodeMaterial {
+  /**
+   * Single shared WebGPU TSL NodeMaterial for consolidated per-character garment+hat SkinnedMeshes.
+   * Reads per-vertex `aCharColor` (vec3), `aCharPbr` (roughness, metalness, sheen, snowDust),
+   * and `aCharTexMix` (normalStrength, grainContrast, uvScale, coarseWeight).
+   * 100% shadow-pass safe (zero materialReference; Hero Santa casts full silhouette in 1 draw call).
+   */
+  private createUnifiedGarmentMaterial(): THREE.MeshStandardNodeMaterial {
     const mat = new THREE.MeshStandardNodeMaterial();
-    mat.name = 'Skinned_PainterlyEyes';
-    mat.color = new THREE.Color(0xffffff);
-    mat.vertexColors = true;
-    mat.roughness = 0.11;
-    mat.metalness = 0.02;
+    mat.name = 'Skinned_UnifiedGarmentTSL';
+    mat.roughness = 1.0;
+    mat.metalness = 1.0;
+    mat.envMapIntensity = 1.05;
     mat.side = THREE.FrontSide;
 
-    // Subtle crisp warm lantern catchlight strictly on front corneal highlight (never washes out sclera in profile)
+    const vColor = varying(attribute('aCharColor', 'vec3'), 'vCharColor');
+    const vPbr = varying(attribute('aCharPbr', 'vec4'), 'vCharPbr');
+    const vTex = varying(attribute('aCharTexMix', 'vec4'), 'vCharTexMix');
+
+    const baseRough = vPbr.x;
+    const baseMetal = vPbr.y;
+    const sheenStrength = vPbr.z;
+    const snowDustAmt = vPbr.w;
+
+    const normStrength = vTex.x;
+    const grainContrast = vTex.y;
+    const uvScale = vTex.z;
+    const coarseWeight = vTex.w;
+
+    const uvFine = uv().mul(uvScale);
+    const uvCoarse = uv().mul(uvScale.mul(0.86));
+
+    const fineNormal = texture(this.textures.woolNormal, uvFine).rgb;
+    const coarseNormal = texture(this.textures.furNormal, uvCoarse).rgb;
+    const blendedNormal = mix(fineNormal, coarseNormal, coarseWeight);
+    mat.normalNode = normalMap(blendedNormal, vec2(normStrength, normStrength));
+
+    const fineGrain = texture(this.textures.woolGrain, uvFine).r;
+    const coarseGrain = texture(this.textures.furGrain, uvCoarse).r;
+    const grainSample = mix(fineGrain, coarseGrain, coarseWeight);
+
+    const grainMod = grainSample.mul(grainContrast).add(float(1.0).sub(grainContrast.mul(0.5)));
+    const grained = vColor.mul(grainMod);
+
+    // Realistic light snow dusting strictly on upper shoulders/hats when snowing
+    const snowMask = smoothstep(0.75, 0.97, normalWorld.y)
+      .mul(this.shaders.uniforms.snowCoverage)
+      .mul(snowDustAmt);
+    mat.colorNode = mix(grained, vec3(0.91, 0.94, 0.99), snowMask);
+
+    // Tactile micro-roughness (weave recesses subtly rougher, raised fibers/calfskin highlights smoother)
+    mat.roughnessNode = clamp(
+      baseRough.add(float(0.5).sub(grainSample).mul(0.11)),
+      0.16,
+      0.97,
+    );
+    mat.metalnessNode = baseMetal;
+
+    // Photorealistic edge-grazing velvet/wool/fur peach-fuzz sheen + cool twilight ambient rim
     const viewDir = normalize(cameraPosition.sub(positionWorld));
-    const glintDirA = normalize(viewDir.add(vec3(0.24, 0.36, 0.18)));
-    const glintA = smoothstep(0.962, 0.996, dot(normalWorld, glintDirA));
-    mat.emissiveNode = vec3(0.86, 0.80, 0.70).mul(glintA);
+    const ndotv = max(dot(normalWorld, viewDir), 0.0);
+    const oneMinus = float(1.0).sub(ndotv);
+    const sheen = oneMinus.mul(oneMinus);
+    const rim = sheen.mul(oneMinus);
+    const dielectricMask = float(1.0).sub(baseMetal);
+    const sheenTint = mix(vColor, vec3(0.90, 0.88, 0.86), 0.28);
+    const fabricSheen = sheenTint
+      .mul(sheen.add(rim.mul(0.24)))
+      .mul(sheenStrength)
+      .mul(dielectricMask);
+    const ambientRim = this.shaders.uniforms.ambientTint.rgb.mul(rim).mul(0.068);
+    mat.emissiveNode = ambientRim.add(fabricSheen);
+
+    return this.track(mat);
+  }
+
+  /**
+   * Resolves per-vertex color & multi-PBR surface parameters for any opaque garment/hat/brass slot
+   * so all non-skin/non-eye/non-glass primitives merge into 1 unified SkinnedMesh per character.
+   */
+  public resolveGarmentSurface(
+    slotName: string,
+    opts: SkinnedCharacterOptions,
+  ): GarmentSurfaceSpec | null {
+    const isSanta = opts.archetype === 'santa';
+    const hatStyle: CharacterHatStyle = opts.hatStyle ?? 'none';
+
+    switch (slotName) {
+      case 'Mat_Hair':
+        return {
+          hexColor: opts.hairColor ?? (isSanta ? 0xf3f5fa : 0x4b2f1c),
+          roughness: 0.62,
+          metalness: 0.0,
+          sheenStrength: 0.075,
+          snowDust: 0.05,
+          normalStrength: 0.26,
+          grainContrast: 0.20,
+          uvScale: 3.2,
+          coarseWeight: 0.35,
+        };
+      case 'Mat_Beard':
+        return {
+          hexColor: opts.beardColor ?? (isSanta ? 0xf4f6fb : 0x4b2f1c),
+          roughness: 0.88,
+          metalness: 0.0,
+          sheenStrength: 0.095,
+          snowDust: 0.02,
+          normalStrength: 0.42,
+          grainContrast: 0.20,
+          uvScale: 2.8,
+          coarseWeight: 1.0,
+        };
+      case 'Mat_Coat':
+        return isSanta
+          ? {
+              hexColor: opts.coatColor,
+              roughness: 0.74,
+              metalness: 0.0,
+              sheenStrength: 0.16,
+              snowDust: 0.14,
+              normalStrength: 0.34,
+              grainContrast: 0.24,
+              uvScale: 2.6,
+              coarseWeight: 0.20,
+            }
+          : {
+              hexColor: opts.coatColor,
+              roughness: 0.84,
+              metalness: 0.0,
+              sheenStrength: 0.075,
+              snowDust: 0.13,
+              normalStrength: 0.38,
+              grainContrast: 0.26,
+              uvScale: 3.0,
+              coarseWeight: 0.0,
+            };
+      case 'Mat_CoatSecondary': {
+        const defaultSec =
+          opts.archetype === 'child'
+            ? 0x5c3c24
+            : opts.archetype === 'lady'
+              ? mixHexColor(opts.coatColor, 0x160c14, 0.26)
+              : mixHexColor(opts.coatColor, 0x101216, 0.30);
+        return {
+          hexColor: opts.coatSecondaryColor ?? defaultSec,
+          roughness: 0.80,
+          metalness: 0.0,
+          sheenStrength: 0.065,
+          snowDust: 0.05,
+          normalStrength: 0.32,
+          grainContrast: 0.22,
+          uvScale: 3.2,
+          coarseWeight: 0.0,
+        };
+      }
+      case 'Mat_FurTrim':
+        return {
+          hexColor: 0xf0f2f7,
+          roughness: 0.92,
+          metalness: 0.0,
+          sheenStrength: 0.10,
+          snowDust: 0.10,
+          normalStrength: 0.48,
+          grainContrast: 0.24,
+          uvScale: 2.6,
+          coarseWeight: 1.0,
+        };
+      case 'Mat_Scarf':
+        return {
+          hexColor: opts.scarfColor ?? 0xc42536,
+          roughness: 0.90,
+          metalness: 0.0,
+          sheenStrength: 0.085,
+          snowDust: 0.08,
+          normalStrength: 0.44,
+          grainContrast: 0.28,
+          uvScale: 2.6,
+          coarseWeight: 0.85,
+        };
+      case 'Mat_Waistcoat':
+        return {
+          hexColor: opts.waistcoatColor ?? 0x764c26,
+          roughness: 0.72,
+          metalness: 0.0,
+          sheenStrength: 0.07,
+          snowDust: 0.0,
+          normalStrength: 0.26,
+          grainContrast: 0.22,
+          uvScale: 3.6,
+          coarseWeight: 0.0,
+        };
+      case 'Mat_Trousers':
+        return isSanta
+          ? {
+              hexColor: opts.trouserColor ?? 0x860e1a,
+              roughness: 0.74,
+              metalness: 0.0,
+              sheenStrength: 0.14,
+              snowDust: 0.04,
+              normalStrength: 0.32,
+              grainContrast: 0.22,
+              uvScale: 2.8,
+              coarseWeight: 0.20,
+            }
+          : {
+              hexColor: opts.trouserColor ?? 0x22252e,
+              roughness: 0.85,
+              metalness: 0.0,
+              sheenStrength: 0.05,
+              snowDust: 0.0,
+              normalStrength: 0.32,
+              grainContrast: 0.20,
+              uvScale: 3.0,
+              coarseWeight: 0.0,
+            };
+      case 'Mat_Boots':
+        return {
+          hexColor: 0x1a1514,
+          roughness: 0.39,
+          metalness: 0.0,
+          sheenStrength: 0.04,
+          snowDust: 0.04,
+          normalStrength: 0.22,
+          grainContrast: 0.14,
+          uvScale: 3.2,
+          coarseWeight: 0.0,
+        };
+      case 'Mat_Mittens':
+        return isSanta
+          ? {
+              hexColor: opts.mittenColor ?? 0x1d2d20,
+              roughness: 0.43,
+              metalness: 0.0,
+              sheenStrength: 0.045,
+              snowDust: 0.02,
+              normalStrength: 0.22,
+              grainContrast: 0.14,
+              uvScale: 3.0,
+              coarseWeight: 0.0,
+            }
+          : {
+              hexColor: opts.mittenColor ?? opts.scarfColor ?? 0x6b2824,
+              roughness: 0.90,
+              metalness: 0.0,
+              sheenStrength: 0.085,
+              snowDust: 0.06,
+              normalStrength: 0.42,
+              grainContrast: 0.26,
+              uvScale: 2.6,
+              coarseWeight: 0.85,
+            };
+      case 'Mat_Hat': {
+        const hatHex = opts.hatColor ?? opts.coatColor;
+        if (isSanta) {
+          return {
+            hexColor: hatHex,
+            roughness: 0.74,
+            metalness: 0.0,
+            sheenStrength: 0.16,
+            snowDust: 0.14,
+            normalStrength: 0.34,
+            grainContrast: 0.24,
+            uvScale: 2.6,
+            coarseWeight: 0.20,
+          };
+        }
+        if (hatStyle === 'beanie') {
+          return {
+            hexColor: hatHex,
+            roughness: 0.90,
+            metalness: 0.0,
+            sheenStrength: 0.085,
+            snowDust: 0.12,
+            normalStrength: 0.44,
+            grainContrast: 0.28,
+            uvScale: 2.6,
+            coarseWeight: 0.85,
+          };
+        }
+        if (hatStyle === 'fur-cap') {
+          return {
+            hexColor: hatHex,
+            roughness: 0.92,
+            metalness: 0.0,
+            sheenStrength: 0.09,
+            snowDust: 0.14,
+            normalStrength: 0.46,
+            grainContrast: 0.24,
+            uvScale: 2.6,
+            coarseWeight: 1.0,
+          };
+        }
+        return {
+          hexColor: hatHex,
+          roughness: 0.78,
+          metalness: 0.0,
+          sheenStrength: 0.065,
+          snowDust: 0.15,
+          normalStrength: 0.24,
+          grainContrast: 0.16,
+          uvScale: 3.6,
+          coarseWeight: 0.0,
+        };
+      }
+      case 'Mat_HatBand':
+        return {
+          hexColor: isSanta
+            ? (opts.hatBandColor ?? 0x1b5c26)
+            : (opts.hatBandColor ?? opts.scarfColor ?? 0xc42536),
+          roughness: 0.54,
+          metalness: 0.0,
+          sheenStrength: 0.08,
+          snowDust: 0.02,
+          normalStrength: 0.16,
+          grainContrast: 0.12,
+          uvScale: 3.8,
+          coarseWeight: 0.0,
+        };
+      case 'Mat_Apron':
+        return {
+          hexColor: opts.apronColor ?? 0xe4dcc8,
+          roughness: 0.89,
+          metalness: 0.0,
+          sheenStrength: 0.04,
+          snowDust: 0.0,
+          normalStrength: 0.22,
+          grainContrast: 0.18,
+          uvScale: 3.8,
+          coarseWeight: 0.0,
+        };
+      case 'Mat_Brass':
+        return {
+          hexColor: 0xcda557,
+          roughness: 0.28,
+          metalness: 0.90,
+          sheenStrength: 0.0,
+          snowDust: 0.0,
+          normalStrength: 0.10,
+          grainContrast: 0.08,
+          uvScale: 3.6,
+          coarseWeight: 0.0,
+        };
+      default:
+        return null;
+    }
+  }
+
+  private createEyesMaterial(): THREE.MeshStandardNodeMaterial {
+    const mat = new THREE.MeshStandardNodeMaterial();
+    mat.name = 'Skinned_PhotorealEyes';
+    mat.color = new THREE.Color(0xffffff);
+    mat.vertexColors = true;
+    mat.roughness = 0.08;
+    mat.metalness = 0.0;
+    mat.side = THREE.FrontSide;
+
+    // Realistic wet corneal catchlight: tiny crisp warm lantern pinpoint (zero oversized anime glare!)
+    const viewDir = normalize(cameraPosition.sub(positionWorld));
+    const glintDirA = normalize(viewDir.add(vec3(0.22, 0.34, 0.20)));
+    const glintDirB = normalize(viewDir.add(vec3(-0.26, -0.18, 0.22)));
+    const glintA = smoothstep(0.976, 0.997, dot(normalWorld, glintDirA));
+    const glintB = smoothstep(0.986, 0.998, dot(normalWorld, glintDirB)).mul(0.22);
+    mat.emissiveNode = vec3(0.76, 0.69, 0.58).mul(glintA.add(glintB));
 
     return this.track(mat);
   }
@@ -365,9 +998,9 @@ export class CharacterMaterialLibrary {
     mat.name = 'Skinned_SpectacleGlass';
     mat.color = new THREE.Color(0xfff6e6);
     mat.roughness = 0.06;
-    mat.metalness = 0.12;
+    mat.metalness = 0.10;
     mat.transparent = true;
-    mat.opacity = 0.24;
+    mat.opacity = 0.22;
     mat.depthWrite = false;
     mat.side = THREE.DoubleSide;
 
@@ -376,28 +1009,27 @@ export class CharacterMaterialLibrary {
     const oneMinus = float(1.0).sub(ndotv);
     const edgeGlint = oneMinus.mul(oneMinus);
     const sparkDir = normalize(viewDir.add(vec3(0.32, 0.44, 0.16)));
-    const spark = smoothstep(0.88, 0.98, dot(normalWorld, sparkDir));
-    mat.emissiveNode = vec3(1.0, 0.90, 0.72).mul(edgeGlint.mul(0.26).add(spark.mul(0.82)));
+    const spark = smoothstep(0.92, 0.99, dot(normalWorld, sparkDir));
+    mat.emissiveNode = vec3(0.96, 0.86, 0.68).mul(edgeGlint.mul(0.22).add(spark.mul(0.68)));
 
     return this.track(mat);
   }
 
   private createFabricMaterial(
     name: string,
+    family: CharacterFabricFamily,
     hexColor: number,
     roughness: number,
-    metalness: number,
     opts?: {
-      normalMap?: THREE.Texture;
       normalScale?: number;
-      grainMap?: THREE.Texture;
       grainRepeat?: [number, number];
       grainContrast?: number;
+      roughVar?: number;
       snowDust?: number;
       rimStrength?: number;
-      velvetTint?: [number, number, number];
-      fuzzTint?: [number, number, number];
-      woolSheen?: number;
+      sheenColor?: number;
+      sheenStrength?: number;
+      sheenRimBoost?: number;
     },
   ): THREE.MeshStandardNodeMaterial {
     const mat = new THREE.MeshStandardNodeMaterial();
@@ -405,55 +1037,60 @@ export class CharacterMaterialLibrary {
     mat.color = new THREE.Color(hexColor);
     mat.vertexColors = false;
     mat.roughness = roughness;
-    mat.metalness = metalness;
+    // Physically accurate dielectric metalness = 0.0 across all cloth/fur/leather/hair
+    // (also prevents splitting WebGPU's numeric on/off material cache key!).
+    mat.metalness = 0.0;
     mat.side = THREE.FrontSide;
 
-    if (opts?.normalMap) {
-      mat.normalMap = opts.normalMap;
-      const ns = opts.normalScale ?? 0.30;
-      mat.normalScale = new THREE.Vector2(ns, ns);
-    }
+    mat.normalMap = this.fabricNormals[family];
+    const ns = opts?.normalScale ?? 0.34;
+    mat.normalScale = new THREE.Vector2(ns, ns);
 
-    const baseCol = new THREE.Color(hexColor);
-    const baseVec = vec3(baseCol.r, baseCol.g, baseCol.b);
-    if (opts?.grainMap || (opts?.snowDust && opts.snowDust > 0)) {
-      const [gx, gy] = opts.grainRepeat ?? [2.8, 2.8];
-      const gc = opts.grainContrast ?? 0.22;
-      const grained = opts.grainMap
-        ? baseVec.mul(texture(opts.grainMap, uv().mul(vec2(gx, gy))).r.mul(gc).add(1.0 - gc * 0.5))
-        : baseVec;
-      if (opts.snowDust && opts.snowDust > 0) {
-        const snowMask = smoothstep(0.72, 0.97, normalWorld.y)
-          .mul(this.shaders.uniforms.snowCoverage)
-          .mul(opts.snowDust);
-        mat.colorNode = mix(grained, vec3(0.92, 0.95, 1.0), snowMask);
-      } else {
-        mat.colorNode = grained;
-      }
-    }
+    // Pack all per-material parameters into uniform() nodes so EVERY fabric/coat/knit/velvet/fur/leather/hair
+    // material emits the EXACT SAME WGSL shader string (1 shared GPU fragment program, shadow-pass safe!).
+    const [gx, gy] = opts?.grainRepeat ?? [2.8, 2.8];
+    const uBaseColor = uniform(new THREE.Color(hexColor));
+    const uSheenColor = uniform(new THREE.Color(opts?.sheenColor ?? hexColor));
+    const uParamsA = uniform(
+      new THREE.Vector4(gx, gy, opts?.grainContrast ?? 0.24, opts?.snowDust ?? 0.0),
+    );
+    const uParamsB = uniform(
+      new THREE.Vector4(
+        opts?.rimStrength ?? 0.065,
+        opts?.sheenStrength ?? 0.06,
+        opts?.sheenRimBoost ?? 0.15,
+        opts?.roughVar ?? 0.08,
+      ),
+    );
+    const uRoughBase = uniform(roughness);
 
+    const grainMap = this.fabricGrains[family];
+    const grainSample = texture(grainMap, uv().mul(uParamsA.xy)).r;
+    const grainMod = grainSample.mul(uParamsA.z).add(float(1.0).sub(uParamsA.z.mul(0.5)));
+    const grained = uBaseColor.mul(grainMod);
+
+    // Realistic light snow dusting strictly on upper shoulders/hats when snowing
+    const snowMask = smoothstep(0.75, 0.97, normalWorld.y)
+      .mul(this.shaders.uniforms.snowCoverage)
+      .mul(uParamsA.w);
+    mat.colorNode = mix(grained, vec3(0.91, 0.94, 0.99), snowMask);
+
+    // Tactile fabric micro-roughness (weave recesses slightly rougher, raised fibers/scuffs subtly smoother)
+    mat.roughnessNode = clamp(
+      uRoughBase.add(float(0.5).sub(grainSample).mul(uParamsB.w)),
+      0.18,
+      0.98,
+    );
+
+    // Photorealistic edge-grazing velvet/wool peach-fuzz sheen + cool twilight rim
     const viewDir = normalize(cameraPosition.sub(positionWorld));
     const ndotv = max(dot(normalWorld, viewDir), 0.0);
     const oneMinus = float(1.0).sub(ndotv);
     const sheen = oneMinus.mul(oneMinus);
     const rim = sheen.mul(oneMinus);
-    const rimStrength = opts?.rimStrength ?? 0.08;
-    const ambientRim = this.shaders.uniforms.ambientTint.rgb.mul(rim).mul(rimStrength);
-
-    if (opts?.velvetTint) {
-      const [vr, vg, vb] = opts.velvetTint;
-      const velvetSheen = vec3(vr, vg, vb).mul(sheen.mul(0.82).add(rim.mul(0.32))).mul(0.24);
-      mat.emissiveNode = ambientRim.add(velvetSheen);
-    } else if (opts?.fuzzTint) {
-      const [fr, fg, fb] = opts.fuzzTint;
-      const fuzzRim = vec3(fr, fg, fb).mul(sheen).mul(0.13);
-      mat.emissiveNode = ambientRim.add(fuzzRim);
-    } else if (opts?.woolSheen && opts.woolSheen > 0) {
-      const woolRim = baseVec.mul(sheen).mul(opts.woolSheen);
-      mat.emissiveNode = ambientRim.add(woolRim);
-    } else if (rimStrength > 0) {
-      mat.emissiveNode = ambientRim;
-    }
+    const ambientRim = this.shaders.uniforms.ambientTint.rgb.mul(rim).mul(uParamsB.x);
+    const fabricSheen = uSheenColor.mul(sheen.add(rim.mul(uParamsB.z))).mul(uParamsB.y);
+    mat.emissiveNode = ambientRim.add(fabricSheen);
 
     return this.track(mat);
   }
@@ -463,29 +1100,19 @@ export class CharacterMaterialLibrary {
     const cached = this.cache.get(key);
     if (cached) return cached;
 
-    // Preserve baked COLOR_0 painterly blush, rosy nose tip, rose lips & warm eye-socket AO!
-    // Soft velvety Pixar-matte peach roughness (0.78) + gentle candlelit SSS bounce (zero plastic/orange shine!)
+    // Preserves baked COLOR_0 rosy winter blush, nose tip, lips & orbital AO.
+    // Shares ONE single WGSL pipeline across every skin tone via shared node refs!
     const mat = new THREE.MeshStandardNodeMaterial();
     mat.name = `Skinned_Skin_${skinHex.toString(16)}`;
     mat.color = new THREE.Color(skinHex);
     mat.vertexColors = true;
-    mat.roughness = 0.78;
+    mat.roughness = 0.76;
     mat.metalness = 0.0;
     mat.side = THREE.FrontSide;
-
-    const viewDir = normalize(cameraPosition.sub(positionWorld));
-    const ndotv = max(dot(normalWorld, viewDir), 0.0);
-    const oneMinus = float(1.0).sub(ndotv);
-    const sheen = oneMinus.mul(oneMinus);
-    const rim = sheen.mul(oneMinus);
-    const lanternWrap = max(dot(normalWorld, normalize(vec3(0.18, 0.34, 0.85))), 0.0)
-      .mul(0.50)
-      .add(0.50);
-    const warmSSS = vec3(0.068, 0.032, 0.024)
-      .mul(lanternWrap.mul(0.45).add(sheen.mul(0.55)))
-      .mul(0.48);
-    const ambientRim = this.shaders.uniforms.ambientTint.rgb.mul(rim).mul(0.042);
-    mat.emissiveNode = ambientRim.add(warmSSS);
+    mat.normalMap = this.skinNormalTex;
+    mat.normalScale = new THREE.Vector2(0.14, 0.14);
+    mat.emissiveNode = this.skinEmissiveNode;
+    mat.roughnessNode = this.skinRoughnessNode;
 
     this.cache.set(key, this.track(mat));
     return mat;
@@ -497,25 +1124,27 @@ export class CharacterMaterialLibrary {
     if (cached) return cached;
 
     const mat = isVelvet
-      ? this.createFabricMaterial(`Skinned_Velvet_${coatHex.toString(16)}`, coatHex, 0.72, 0.02, {
-          normalMap: this.textures.velvetNormal,
-          normalScale: 0.28,
-          grainMap: this.textures.velvetGrain,
-          grainRepeat: [2.4, 2.4],
-          grainContrast: 0.20,
-          snowDust: 0.16,
-          rimStrength: 0.10,
-          velvetTint: [0.82, 0.15, 0.18],
-        })
-      : this.createFabricMaterial(`Skinned_Coat_${coatHex.toString(16)}`, coatHex, 0.82, 0.02, {
-          normalMap: this.textures.woolNormal,
-          normalScale: 0.32,
-          grainMap: this.textures.woolGrain,
-          grainRepeat: [2.8, 2.8],
-          grainContrast: 0.22,
+      ? this.createFabricMaterial(`Skinned_Velvet_${coatHex.toString(16)}`, 'velvet', coatHex, 0.74, {
+          normalScale: 0.34,
+          grainRepeat: [2.6, 2.6],
+          grainContrast: 0.24,
+          roughVar: 0.12,
           snowDust: 0.14,
-          rimStrength: 0.085,
-          woolSheen: 0.09,
+          rimStrength: 0.08,
+          sheenColor: mixHexColor(coatHex, 0xe84852, 0.42),
+          sheenStrength: 0.16,
+          sheenRimBoost: 0.42,
+        })
+      : this.createFabricMaterial(`Skinned_Coat_${coatHex.toString(16)}`, 'wool', coatHex, 0.84, {
+          normalScale: 0.38,
+          grainRepeat: [3.0, 3.0],
+          grainContrast: 0.26,
+          roughVar: 0.10,
+          snowDust: 0.13,
+          rimStrength: 0.068,
+          sheenColor: mixHexColor(coatHex, 0xd8dce8, 0.22),
+          sheenStrength: 0.075,
+          sheenRimBoost: 0.18,
         });
 
     this.cache.set(key, mat);
@@ -527,14 +1156,16 @@ export class CharacterMaterialLibrary {
     const cached = this.cache.get(key);
     if (cached) return cached;
 
-    const mat = this.createFabricMaterial(`Skinned_CoatSec_${hexColor.toString(16)}`, hexColor, 0.78, 0.02, {
-      normalMap: this.textures.woolNormal,
-      normalScale: 0.28,
-      grainMap: this.textures.woolGrain,
-      grainRepeat: [3.0, 3.0],
-      grainContrast: 0.18,
-      rimStrength: 0.08,
-      woolSheen: 0.08,
+    const mat = this.createFabricMaterial(`Skinned_CoatSec_${hexColor.toString(16)}`, 'wool', hexColor, 0.80, {
+      normalScale: 0.32,
+      grainRepeat: [3.2, 3.2],
+      grainContrast: 0.22,
+      roughVar: 0.09,
+      snowDust: 0.05,
+      rimStrength: 0.065,
+      sheenColor: mixHexColor(hexColor, 0xd8dce8, 0.20),
+      sheenStrength: 0.065,
+      sheenRimBoost: 0.15,
     });
     this.cache.set(key, mat);
     return mat;
@@ -545,16 +1176,16 @@ export class CharacterMaterialLibrary {
     const cached = this.cache.get(key);
     if (cached) return cached;
 
-    const col = new THREE.Color(hexColor);
-    const mat = this.createFabricMaterial(`Skinned_Knit_${hexColor.toString(16)}`, hexColor, 0.88, 0.0, {
-      normalMap: this.textures.knitNormal,
-      normalScale: 0.38,
-      grainMap: this.textures.knitGrain,
-      grainRepeat: [2.2, 2.6],
-      grainContrast: 0.24,
+    const mat = this.createFabricMaterial(`Skinned_Knit_${hexColor.toString(16)}`, 'knit', hexColor, 0.90, {
+      normalScale: 0.44,
+      grainRepeat: [2.4, 2.8],
+      grainContrast: 0.28,
+      roughVar: 0.10,
       snowDust: 0.08,
-      rimStrength: 0.085,
-      fuzzTint: [col.r * 0.9, col.g * 0.9, col.b * 0.9],
+      rimStrength: 0.07,
+      sheenColor: mixHexColor(hexColor, 0xf2eee4, 0.28),
+      sheenStrength: 0.085,
+      sheenRimBoost: 0.18,
     });
     this.cache.set(key, mat);
     return mat;
@@ -575,16 +1206,16 @@ export class CharacterMaterialLibrary {
       const key = `hatfur:${hexColor.toString(16)}`;
       const cached = this.cache.get(key);
       if (cached) return cached;
-      const col = new THREE.Color(hexColor);
-      const mat = this.createFabricMaterial(`Skinned_HatFur_${hexColor.toString(16)}`, hexColor, 0.92, 0.0, {
-        normalMap: this.textures.furNormal,
-        normalScale: 0.44,
-        grainMap: this.textures.furGrain,
-        grainRepeat: [2.4, 2.4],
-        grainContrast: 0.22,
-        snowDust: 0.12,
-        rimStrength: 0.10,
-        fuzzTint: [col.r * 0.85, col.g * 0.85, col.b * 0.85],
+      const mat = this.createFabricMaterial(`Skinned_HatFur_${hexColor.toString(16)}`, 'fur', hexColor, 0.92, {
+        normalScale: 0.46,
+        grainRepeat: [2.6, 2.6],
+        grainContrast: 0.24,
+        roughVar: 0.08,
+        snowDust: 0.14,
+        rimStrength: 0.085,
+        sheenColor: mixHexColor(hexColor, 0xd8dce8, 0.25),
+        sheenStrength: 0.085,
+        sheenRimBoost: 0.18,
       });
       this.cache.set(key, mat);
       return mat;
@@ -594,12 +1225,16 @@ export class CharacterMaterialLibrary {
     const cached = this.cache.get(key);
     if (cached) return cached;
 
-    const mat = this.createFabricMaterial(`Skinned_Hat_${hexColor.toString(16)}`, hexColor, 0.74, 0.03, {
-      normalMap: this.textures.woolNormal,
-      normalScale: 0.22,
-      snowDust: 0.12,
-      rimStrength: 0.08,
-      woolSheen: 0.08,
+    const mat = this.createFabricMaterial(`Skinned_Hat_${hexColor.toString(16)}`, 'wool', hexColor, 0.78, {
+      normalScale: 0.24,
+      grainRepeat: [3.6, 3.6],
+      grainContrast: 0.16,
+      roughVar: 0.08,
+      snowDust: 0.15,
+      rimStrength: 0.065,
+      sheenColor: mixHexColor(hexColor, 0xd8dce8, 0.22),
+      sheenStrength: 0.065,
+      sheenRimBoost: 0.16,
     });
     this.cache.set(key, mat);
     return mat;
@@ -610,9 +1245,16 @@ export class CharacterMaterialLibrary {
     const cached = this.cache.get(key);
     if (cached) return cached;
 
-    const mat = this.createFabricMaterial(`Skinned_HatBand_${hexColor.toString(16)}`, hexColor, 0.52, 0.04, {
-      rimStrength: 0.08,
-      woolSheen: 0.10,
+    const mat = this.createFabricMaterial(`Skinned_HatBand_${hexColor.toString(16)}`, 'hair', hexColor, 0.54, {
+      normalScale: 0.16,
+      grainRepeat: [4.0, 2.0],
+      grainContrast: 0.12,
+      roughVar: 0.08,
+      snowDust: 0.02,
+      rimStrength: 0.065,
+      sheenColor: mixHexColor(hexColor, 0xf2e8d4, 0.24),
+      sheenStrength: 0.08,
+      sheenRimBoost: 0.22,
     });
     this.cache.set(key, mat);
     return mat;
@@ -623,9 +1265,16 @@ export class CharacterMaterialLibrary {
     const cached = this.cache.get(key);
     if (cached) return cached;
 
-    const mat = this.createFabricMaterial(`Skinned_Hair_${hexColor.toString(16)}`, hexColor, 0.62, 0.04, {
-      rimStrength: 0.075,
-      woolSheen: 0.08,
+    const mat = this.createFabricMaterial(`Skinned_Hair_${hexColor.toString(16)}`, 'hair', hexColor, 0.62, {
+      normalScale: 0.28,
+      grainRepeat: [3.2, 2.2],
+      grainContrast: 0.22,
+      roughVar: 0.12,
+      snowDust: 0.05,
+      rimStrength: 0.065,
+      sheenColor: mixHexColor(hexColor, 0xe8d8c0, 0.26),
+      sheenStrength: 0.075,
+      sheenRimBoost: 0.22,
     });
     this.cache.set(key, mat);
     return mat;
@@ -636,15 +1285,16 @@ export class CharacterMaterialLibrary {
     const cached = this.cache.get(key);
     if (cached) return cached;
 
-    const col = new THREE.Color(hexColor);
-    const mat = this.createFabricMaterial(`Skinned_Beard_${hexColor.toString(16)}`, hexColor, 0.88, 0.0, {
-      normalMap: this.textures.furNormal,
+    const mat = this.createFabricMaterial(`Skinned_Beard_${hexColor.toString(16)}`, 'fur', hexColor, 0.88, {
       normalScale: 0.42,
-      grainMap: this.textures.furGrain,
-      grainRepeat: [2.6, 2.6],
-      grainContrast: 0.18,
-      rimStrength: 0.11,
-      fuzzTint: [col.r * 0.9, col.g * 0.9, col.b * 0.9],
+      grainRepeat: [2.8, 2.8],
+      grainContrast: 0.20,
+      roughVar: 0.08,
+      snowDust: 0.02,
+      rimStrength: 0.09,
+      sheenColor: mixHexColor(hexColor, 0xf4f6fc, 0.35),
+      sheenStrength: 0.095,
+      sheenRimBoost: 0.18,
     });
     this.cache.set(key, mat);
     return mat;
@@ -655,14 +1305,16 @@ export class CharacterMaterialLibrary {
     const cached = this.cache.get(key);
     if (cached) return cached;
 
-    const mat = this.createFabricMaterial(`Skinned_Waistcoat_${hexColor.toString(16)}`, hexColor, 0.70, 0.03, {
-      normalMap: this.textures.woolNormal,
-      normalScale: 0.24,
-      grainMap: this.textures.woolGrain,
-      grainRepeat: [3.2, 3.2],
-      grainContrast: 0.20,
-      rimStrength: 0.075,
-      woolSheen: 0.09,
+    const mat = this.createFabricMaterial(`Skinned_Waistcoat_${hexColor.toString(16)}`, 'wool', hexColor, 0.72, {
+      normalScale: 0.26,
+      grainRepeat: [3.6, 3.6],
+      grainContrast: 0.22,
+      roughVar: 0.08,
+      snowDust: 0.0,
+      rimStrength: 0.06,
+      sheenColor: mixHexColor(hexColor, 0xe8d4b0, 0.22),
+      sheenStrength: 0.07,
+      sheenRimBoost: 0.18,
     });
     this.cache.set(key, mat);
     return mat;
@@ -673,13 +1325,17 @@ export class CharacterMaterialLibrary {
     const cached = this.cache.get(key);
     if (cached) return cached;
 
-    const mat = this.createFabricMaterial(`Skinned_Apron_${hexColor.toString(16)}`, hexColor, 0.86, 0.0, {
-      normalMap: this.textures.woolNormal,
-      normalScale: 0.18,
-      grainMap: this.textures.woolGrain,
-      grainRepeat: [3.4, 3.4],
-      grainContrast: 0.14,
-      rimStrength: 0.07,
+    // Warm unbleached natural linen apron (slightly toned down to prevent bright stall-light blowout!)
+    const mat = this.createFabricMaterial(`Skinned_Apron_${hexColor.toString(16)}`, 'wool', hexColor, 0.89, {
+      normalScale: 0.22,
+      grainRepeat: [3.8, 3.8],
+      grainContrast: 0.18,
+      roughVar: 0.08,
+      snowDust: 0.0,
+      rimStrength: 0.05,
+      sheenColor: mixHexColor(hexColor, 0xd8cbb8, 0.30),
+      sheenStrength: 0.04,
+      sheenRimBoost: 0.10,
     });
     this.cache.set(key, mat);
     return mat;
@@ -690,10 +1346,16 @@ export class CharacterMaterialLibrary {
       const key = `mitleath:${hexColor.toString(16)}`;
       const cached = this.cache.get(key);
       if (cached) return cached;
-      const mat = this.createFabricMaterial(`Skinned_MittenLeather_${hexColor.toString(16)}`, hexColor, 0.42, 0.06, {
-        normalMap: this.textures.leatherNormal,
-        normalScale: 0.22,
-        rimStrength: 0.075,
+      const mat = this.createFabricMaterial(`Skinned_MittenLeather_${hexColor.toString(16)}`, 'leather', hexColor, 0.43, {
+        normalScale: 0.24,
+        grainRepeat: [3.0, 3.0],
+        grainContrast: 0.14,
+        roughVar: 0.12,
+        snowDust: 0.02,
+        rimStrength: 0.06,
+        sheenColor: mixHexColor(hexColor, 0x483c34, 0.30),
+        sheenStrength: 0.045,
+        sheenRimBoost: 0.22,
       });
       this.cache.set(key, mat);
       return mat;
@@ -755,7 +1417,7 @@ export class CharacterMaterialLibrary {
         }
         return this.getHatBandMaterial(opts.hatBandColor ?? opts.scarfColor ?? 0xc42536);
       case 'Mat_Apron':
-        return this.getApronMaterial(opts.apronColor ?? 0xeee8d8);
+        return this.getApronMaterial(opts.apronColor ?? 0xe4dcc8);
       case 'Mat_Brass':
         return this.shaders.materials.brushedBrass;
       case 'Mat_Glass':
@@ -772,6 +1434,10 @@ export class CharacterMaterialLibrary {
       this.owned[i].dispose();
     }
     this.owned.length = 0;
+    for (let i = 0; i < this.ownedTextures.length; i++) {
+      this.ownedTextures[i].dispose();
+    }
+    this.ownedTextures.length = 0;
     this.cache.clear();
   }
 }
@@ -921,8 +1587,8 @@ export function cloneSkinnedCharacter(
   root.name = opts.name;
   const scale = opts.scale ?? 1.0;
   root.scale.setScalar(scale);
-  root.add(clonedArch);
 
+  // Keep clonedArch detached at identity (scale = 1) during bind-pose merging & rest-pose capture!
   // 1. Prune unused switchable hats (direct children of Head bone!), optional beard, and optional apron
   const desiredHat = resolveSelectedHatName(opts.archetype, opts.hatStyle);
   const toRemove: THREE.Object3D[] = [];
@@ -977,59 +1643,338 @@ export function cloneSkinnedCharacter(
     }
   }
 
-  // 2. Deduplicate Skeleton instances across multi-primitive SkinnedMeshes (12x less GPU bone upload!)
-  //    AND map all 17 GLB material slots onto cached WebGPU TSL NodeMaterials!
+  // 2. Runtime Multi-PBR SkinnedMesh Consolidation (60 FPS unlock!):
+  //    Merge ALL opaque garments (coat, secondary, fur trim, scarf, waistcoat, trousers, boots,
+  //    mittens, hair, beard, apron, brass, plus the selected Head-bone Hat & spectacle brass frame!)
+  //    into ONE indexed SkinnedMesh per character using `matLib.matUnifiedGarment`!
+  //    Keep `Mat_Skin`, `Mat_Eyes`, and translucent `Mat_Glass` separate for razor-sharp facial shading.
+  clonedArch.updateMatrixWorld(true);
+
   let sharedSkeleton: THREE.Skeleton | null = null;
-  const redundantSkeletons: THREE.Skeleton[] = [];
-  let assignedCoatShadow = false;
+  clonedArch.traverse((obj) => {
+    if (!sharedSkeleton && obj instanceof THREE.SkinnedMesh && obj.skeleton) {
+      sharedSkeleton = obj.skeleton;
+    }
+  });
+
+  const sharedBoneIndexMap = new Map<THREE.Bone, number>();
+  if (sharedSkeleton) {
+    const skel = sharedSkeleton as THREE.Skeleton;
+    for (let bi = 0; bi < skel.bones.length; bi++) {
+      sharedBoneIndexMap.set(skel.bones[bi], bi);
+    }
+  }
+  const headBoneIndex =
+    headBoneNode !== null ? (sharedBoneIndexMap.get(headBoneNode) ?? -1) : -1;
+
+  const isDescendantOf = (node: THREE.Object3D, ancestor: THREE.Object3D | null): boolean => {
+    if (!ancestor) return false;
+    let cur = node.parent;
+    while (cur) {
+      if (cur === ancestor) return true;
+      cur = cur.parent;
+    }
+    return false;
+  };
+
+  interface GarmentMergeSource {
+    mesh: THREE.Mesh;
+    isSkinned: boolean;
+    spec: GarmentSurfaceSpec;
+    matrix: THREE.Matrix4;
+    boneRemap: Uint16Array | null;
+  }
+
+  const garmentSources: GarmentMergeSource[] = [];
+  const redundantSkeletonSet = new Set<THREE.Skeleton>();
+  const ownedGeometries: THREE.BufferGeometry[] = [];
+  let assignedFallbackCoatShadow = false;
 
   clonedArch.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
 
     const origMatName = getSourceMaterialName(obj.material);
+    const isSeparateSlot =
+      origMatName === 'Mat_Skin' ||
+      origMatName === 'Mat_Eyes' ||
+      origMatName === 'Mat_Glass';
+    const garmentSpec =
+      !isSeparateSlot && sharedSkeleton
+        ? matLib.resolveGarmentSurface(origMatName, opts)
+        : null;
+
+    if (garmentSpec && sharedSkeleton) {
+      if (obj instanceof THREE.SkinnedMesh && obj.skeleton) {
+        const srcBones = obj.skeleton.bones;
+        const remap = new Uint16Array(srcBones.length);
+        let allMapped = true;
+        for (let bi = 0; bi < srcBones.length; bi++) {
+          const mappedIdx = sharedBoneIndexMap.get(srcBones[bi]);
+          if (mappedIdx === undefined) {
+            allMapped = false;
+            break;
+          }
+          remap[bi] = mappedIdx;
+        }
+        if (allMapped) {
+          garmentSources.push({
+            mesh: obj,
+            isSkinned: true,
+            spec: garmentSpec,
+            matrix: obj.bindMatrix.clone(),
+            boneRemap: remap,
+          });
+          if (obj.skeleton !== sharedSkeleton) {
+            redundantSkeletonSet.add(obj.skeleton);
+          }
+          return;
+        }
+      } else if (headBoneIndex >= 0 && isDescendantOf(obj, headBoneNode)) {
+        // Bake rigid Head-bone Hat / Spectacle Brass Frame directly onto Head bone!
+        garmentSources.push({
+          mesh: obj,
+          isSkinned: false,
+          spec: garmentSpec,
+          matrix: obj.matrixWorld.clone(),
+          boneRemap: null,
+        });
+        return;
+      }
+    }
+
+    // Separate kept meshes: Mat_Skin, Mat_Eyes, Mat_Glass (and any unmerged fallback)
     const mapped = matLib.resolveMaterialSlot(origMatName, opts);
     if (mapped) {
       obj.material = mapped;
     }
 
-    // Strict shadow budget: ONLY 1 shadow-casting coat SkinnedMesh on Hero Santa (castShadow = true)
     const isEyeOrGlass = origMatName === 'Mat_Eyes' || origMatName === 'Mat_Glass';
-    if (opts.castShadow && origMatName === 'Mat_Coat' && !assignedCoatShadow) {
+    if (
+      garmentSources.length === 0 &&
+      opts.castShadow &&
+      origMatName === 'Mat_Coat' &&
+      !assignedFallbackCoatShadow
+    ) {
       obj.castShadow = true;
-      assignedCoatShadow = true;
+      assignedFallbackCoatShadow = true;
     } else {
       obj.castShadow = false;
     }
     obj.receiveShadow = !isEyeOrGlass;
 
     if (obj instanceof THREE.SkinnedMesh) {
-      // Skinned animated meshes must never frustum-cull prematurely based on bind-pose bounds
-      obj.frustumCulled = false;
+      obj.boundingSphere = SKINNED_CHAR_BOUNDING_SPHERE;
+      obj.frustumCulled = true;
 
-      if (!sharedSkeleton) {
-        sharedSkeleton = obj.skeleton;
-      } else if (
-        obj.skeleton !== sharedSkeleton &&
-        obj.skeleton.bones.length === sharedSkeleton.bones.length
-      ) {
-        let sameBones = true;
-        for (let bi = 0; bi < sharedSkeleton.bones.length; bi++) {
-          if (obj.skeleton.bones[bi] !== sharedSkeleton.bones[bi]) {
-            sameBones = false;
-            break;
+      if (sharedSkeleton && obj.skeleton !== sharedSkeleton) {
+        const srcBones = obj.skeleton.bones;
+        const skel = sharedSkeleton as THREE.Skeleton;
+        if (srcBones.length === skel.bones.length) {
+          let sameBones = true;
+          for (let bi = 0; bi < skel.bones.length; bi++) {
+            if (srcBones[bi] !== skel.bones[bi]) {
+              sameBones = false;
+              break;
+            }
           }
-        }
-        if (sameBones) {
-          redundantSkeletons.push(obj.skeleton);
-          obj.bind(sharedSkeleton, obj.bindMatrix);
+          if (sameBones) {
+            redundantSkeletonSet.add(obj.skeleton);
+            obj.bind(skel, obj.bindMatrix);
+          }
         }
       }
     }
   });
 
+  // Build ONE indexed multi-PBR SkinnedMesh for all merged garments + hat + brass hardware
+  if (garmentSources.length > 0 && sharedSkeleton) {
+    let totalVerts = 0;
+    let totalIndices = 0;
+    for (let s = 0; s < garmentSources.length; s++) {
+      const geo = garmentSources[s].mesh.geometry;
+      const posAttr = geo.getAttribute('position');
+      if (!posAttr || posAttr.count === 0) continue;
+      totalVerts += posAttr.count;
+      totalIndices += geo.index ? geo.index.count : posAttr.count;
+    }
+
+    if (totalVerts > 0 && totalIndices > 0) {
+      const positions = new Float32Array(totalVerts * 3);
+      const normals = new Float32Array(totalVerts * 3);
+      const uvs = new Float32Array(totalVerts * 2);
+      const skinIndices = new Uint16Array(totalVerts * 4);
+      const skinWeights = new Float32Array(totalVerts * 4);
+      const charColors = new Float32Array(totalVerts * 3);
+      const charPbr = new Float32Array(totalVerts * 4);
+      const charTexMix = new Float32Array(totalVerts * 4);
+      const indices =
+        totalVerts <= 65535
+          ? new Uint16Array(totalIndices)
+          : new Uint32Array(totalIndices);
+
+      let vCursor = 0;
+      let iCursor = 0;
+
+      for (let s = 0; s < garmentSources.length; s++) {
+        const src = garmentSources[s];
+        const geo = src.mesh.geometry;
+        const posAttr = geo.getAttribute('position');
+        if (!posAttr || posAttr.count === 0) continue;
+
+        const normAttr = geo.getAttribute('normal');
+        const uvAttr = geo.getAttribute('uv');
+        const siAttr = src.isSkinned ? geo.getAttribute('skinIndex') : null;
+        const swAttr = src.isSkinned ? geo.getAttribute('skinWeight') : null;
+        const vCount = posAttr.count;
+
+        _mergeRelMat.copy(src.matrix);
+        _mergeNormMat.getNormalMatrix(_mergeRelMat);
+        _mergeCol.setHex(src.spec.hexColor);
+        const cr = _mergeCol.r;
+        const cg = _mergeCol.g;
+        const cb = _mergeCol.b;
+        const {
+          roughness,
+          metalness,
+          sheenStrength,
+          snowDust,
+          normalStrength,
+          grainContrast,
+          uvScale,
+          coarseWeight,
+        } = src.spec;
+
+        for (let vi = 0; vi < vCount; vi++) {
+          const vOut = vCursor + vi;
+          const o2 = vOut * 2;
+          const o3 = vOut * 3;
+          const o4 = vOut * 4;
+
+          _mergeVec
+            .set(posAttr.getX(vi), posAttr.getY(vi), posAttr.getZ(vi))
+            .applyMatrix4(_mergeRelMat);
+          positions[o3] = _mergeVec.x;
+          positions[o3 + 1] = _mergeVec.y;
+          positions[o3 + 2] = _mergeVec.z;
+
+          if (normAttr) {
+            _mergeVec
+              .set(normAttr.getX(vi), normAttr.getY(vi), normAttr.getZ(vi))
+              .applyMatrix3(_mergeNormMat);
+            const lenSq = _mergeVec.lengthSq();
+            if (lenSq > 1e-10) {
+              _mergeVec.divideScalar(Math.sqrt(lenSq));
+            } else {
+              _mergeVec.set(0, 1, 0);
+            }
+          } else {
+            _mergeVec.set(0, 1, 0);
+          }
+          normals[o3] = _mergeVec.x;
+          normals[o3 + 1] = _mergeVec.y;
+          normals[o3 + 2] = _mergeVec.z;
+
+          if (uvAttr) {
+            uvs[o2] = uvAttr.getX(vi);
+            uvs[o2 + 1] = uvAttr.getY(vi);
+          }
+
+          if (src.isSkinned && siAttr && swAttr && src.boneRemap) {
+            const remap = src.boneRemap;
+            skinIndices[o4] = remap[siAttr.getX(vi)] ?? 0;
+            skinIndices[o4 + 1] = remap[siAttr.getY(vi)] ?? 0;
+            skinIndices[o4 + 2] = remap[siAttr.getZ(vi)] ?? 0;
+            skinIndices[o4 + 3] = remap[siAttr.getW(vi)] ?? 0;
+            skinWeights[o4] = swAttr.getX(vi);
+            skinWeights[o4 + 1] = swAttr.getY(vi);
+            skinWeights[o4 + 2] = swAttr.getZ(vi);
+            skinWeights[o4 + 3] = swAttr.getW(vi);
+          } else {
+            skinIndices[o4] = headBoneIndex;
+            skinIndices[o4 + 1] = 0;
+            skinIndices[o4 + 2] = 0;
+            skinIndices[o4 + 3] = 0;
+            skinWeights[o4] = 1.0;
+            skinWeights[o4 + 1] = 0.0;
+            skinWeights[o4 + 2] = 0.0;
+            skinWeights[o4 + 3] = 0.0;
+          }
+
+          charColors[o3] = cr;
+          charColors[o3 + 1] = cg;
+          charColors[o3 + 2] = cb;
+
+          charPbr[o4] = roughness;
+          charPbr[o4 + 1] = metalness;
+          charPbr[o4 + 2] = sheenStrength;
+          charPbr[o4 + 3] = snowDust;
+
+          charTexMix[o4] = normalStrength;
+          charTexMix[o4 + 1] = grainContrast;
+          charTexMix[o4 + 2] = uvScale;
+          charTexMix[o4 + 3] = coarseWeight;
+        }
+
+        if (geo.index) {
+          const idxAttr = geo.index;
+          for (let ii = 0; ii < idxAttr.count; ii++) {
+            indices[iCursor++] = idxAttr.getX(ii) + vCursor;
+          }
+        } else {
+          for (let vi = 0; vi < vCount; vi++) {
+            indices[iCursor++] = vCursor + vi;
+          }
+        }
+
+        vCursor += vCount;
+      }
+
+      const mergedGeo = new THREE.BufferGeometry();
+      mergedGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      mergedGeo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+      mergedGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      mergedGeo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
+      mergedGeo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
+      mergedGeo.setAttribute('aCharColor', new THREE.BufferAttribute(charColors, 3));
+      mergedGeo.setAttribute('aCharPbr', new THREE.BufferAttribute(charPbr, 4));
+      mergedGeo.setAttribute('aCharTexMix', new THREE.BufferAttribute(charTexMix, 4));
+      mergedGeo.setIndex(new THREE.BufferAttribute(indices, 1));
+      mergedGeo.computeBoundingBox();
+      mergedGeo.boundingSphere = SKINNED_CHAR_BOUNDING_SPHERE;
+      ownedGeometries.push(mergedGeo);
+
+      const unifiedMesh = new THREE.SkinnedMesh(mergedGeo, matLib.matUnifiedGarment);
+      unifiedMesh.name = `${opts.name}_Garments`;
+      // Strict shadow budget: ONLY Hero Santa has castShadow = true (1 single full-garment shadow caster!)
+      unifiedMesh.castShadow = Boolean(opts.castShadow);
+      unifiedMesh.receiveShadow = true;
+      unifiedMesh.boundingSphere = SKINNED_CHAR_BOUNDING_SPHERE;
+      unifiedMesh.frustumCulled = true;
+      clonedArch.add(unifiedMesh);
+      unifiedMesh.bind(sharedSkeleton as THREE.Skeleton, _identityBindMat);
+
+      // Remove merged source sub-meshes & prune now-empty wrapper groups (e.g. Hat_*, Apron_*, Beard)
+      for (let s = 0; s < garmentSources.length; s++) {
+        const m = garmentSources[s].mesh;
+        const parent = m.parent;
+        if (parent) {
+          parent.remove(m);
+          if (
+            parent !== clonedArch &&
+            parent !== headBoneNode &&
+            parent.children.length === 0 &&
+            parent.parent
+          ) {
+            parent.parent.remove(parent);
+          }
+        }
+      }
+    }
+  }
+
   // Dispose redundant cloned skeletons that were consolidated into sharedSkeleton
-  for (let i = 0; i < redundantSkeletons.length; i++) {
-    redundantSkeletons[i].dispose();
+  for (const redSkel of redundantSkeletonSet) {
+    redSkel.dispose();
   }
 
   const skeletons: THREE.Skeleton[] = [];
@@ -1041,7 +1986,7 @@ export function cloneSkinnedCharacter(
     }
   });
 
-  // 3. Cache all 28 bone rest local + world orientations cleanly in character space (before adding to scene)
+  // 3. Cache all 28 bone rest local + world orientations cleanly in character space (still at scale = 1!)
   clonedArch.updateMatrixWorld(true);
 
   const boneMap = new Map<string, THREE.Bone>();
@@ -1244,13 +2189,18 @@ export function cloneSkinnedCharacter(
     }
   };
 
-  // Initialize into relaxed hanging pose (not A-pose!) immediately on clone
+  // Initialize into relaxed hanging pose (not A-pose!) and attach rig into scaled root group
   resetPose();
+  root.add(clonedArch);
 
   let disposed = false;
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
+    for (let i = 0; i < ownedGeometries.length; i++) {
+      ownedGeometries[i].dispose();
+    }
+    ownedGeometries.length = 0;
     for (let i = 0; i < skeletons.length; i++) {
       skeletons[i].dispose();
     }

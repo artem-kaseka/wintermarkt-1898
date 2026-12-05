@@ -51,22 +51,25 @@ const FOOTPRINT_GROUND_LIFT = 0.018; // m above sampled snow height
 const FOOTPRINT_WIDTH = 0.24; // m
 const FOOTPRINT_LENGTH = 0.42; // m
 
-// 3) Aurora Borealis
-const AURORA_STRENGTH_DEEP_NIGHT = 0.85;
-const AURORA_STRENGTH_BLUE_HOUR = 0.24;
-const AURORA_STRENGTH_BLIZZARD = 0.04;
+// 3) Aurora Borealis (subtle, high-altitude silky northern Alpine curtains)
+const AURORA_STRENGTH_DEEP_NIGHT = 0.56;
+const AURORA_STRENGTH_BLUE_HOUR = 0.16;
+const AURORA_STRENGTH_BLIZZARD = 0.025;
 
-// 4) Interactive Christmas Eve aerial fireworks
-const FIREWORK_PARTICLE_COUNT = 360;
+// 4) Interactive Christmas Eve aerial fireworks (gravity-trailed embers + gunpowder smoke wisps)
+const FIREWORK_PARTICLE_COUNT = 520;
+const FIREWORK_SMOKE_COUNT = 28;
 const MAX_CONCURRENT_SHELLS = 8;
 const MAX_QUEUED_LAUNCHES = 16;
-const STARS_PER_BURST = 44;
+const STARS_PER_BURST = 42;
 const SHELL_LAUNCH_Y = 8.0;
 const SHELL_GRAVITY = 6.2; // m/s^2 during rocket climb
-const STAR_GRAVITY = 3.85; // m/s^2 during starburst droop
-const STAR_DRAG = 1.32; // exponential aerodynamic drag
-const TRACER_GRAVITY = 2.4;
-const TRACER_DRAG = 2.8;
+const STAR_GRAVITY = 4.15; // m/s^2 during weeping starburst droop
+const STAR_DRAG = 1.38; // exponential aerodynamic drag
+const TRACER_GRAVITY = 2.6;
+const TRACER_DRAG = 2.85;
+const EMBER_TRAIL_GRAVITY = 3.2;
+const EMBER_TRAIL_DRAG = 2.4;
 
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
 const FLIP_X_QUAT = new THREE.Quaternion().setFromAxisAngle(
@@ -148,6 +151,7 @@ const enum FireworkParticleKind {
   Tracer = 0,
   Star = 1,
   Flash = 2,
+  EmberTrail = 3,
 }
 
 interface FireworkParticle {
@@ -172,6 +176,27 @@ interface FireworkParticle {
   twinkleFreq: number;
   twinklePhase: number;
   hasTwinkle: boolean;
+  trailAccum: number;
+}
+
+interface FireworkSmokePuff {
+  active: boolean;
+  age: number;
+  maxAge: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  startSize: number;
+  endSize: number;
+  flashR: number;
+  flashG: number;
+  flashB: number;
+  baseAlpha: number;
+  rotY: number;
+  rotSpeed: number;
 }
 
 // Pre-converted linear-RGB festive palettes (zero allocations at burst time)
@@ -716,10 +741,19 @@ export class WinterWonderEffects {
   private readonly auroraMat: THREE.MeshBasicNodeMaterial;
   private readonly auroraMeshes: THREE.Mesh[] = [];
 
-  // 4) Interactive Christmas Eve Aerial Fireworks Show
+  // 4) Interactive Christmas Eve Aerial Fireworks Show (+ gunpowder smoke wisps)
   private readonly fireworkGeo: THREE.SphereGeometry;
   private readonly fireworkMat: THREE.MeshBasicNodeMaterial;
   private readonly fireworkMesh: THREE.InstancedMesh;
+  private readonly fireworkSmokeGeo: THREE.IcosahedronGeometry;
+  private readonly fireworkSmokeMat: THREE.MeshBasicNodeMaterial;
+  private readonly fireworkSmokeMesh: THREE.InstancedMesh;
+  private readonly fireworkSmokeColorAlphaArray = new Float32Array(
+    FIREWORK_SMOKE_COUNT * 4,
+  );
+  private readonly fireworkSmokeColorAlphaAttr: THREE.InstancedBufferAttribute;
+  private readonly fireworkSmokes: FireworkSmokePuff[] = [];
+  private fireworkSmokeCursor = 0;
   private readonly shells: FireworkShell[] = [];
   private readonly salvoQueue: QueuedFireworkLaunch[] = [];
   private readonly fireworkParticles: FireworkParticle[] = [];
@@ -794,12 +828,21 @@ export class WinterWonderEffects {
       this.group.add(auroraBuilt.meshes[i]);
     }
 
-    // 4. Build pooled interactive Christmas Eve aerial fireworks show
+    // 4. Build pooled interactive Christmas Eve aerial fireworks show + gunpowder smoke wisps
+    this.fireworkSmokeColorAlphaAttr = new THREE.InstancedBufferAttribute(
+      this.fireworkSmokeColorAlphaArray,
+      4,
+    );
+    this.fireworkSmokeColorAlphaAttr.setUsage(THREE.DynamicDrawUsage);
     const fwBuilt = this.buildFireworkSystem();
     this.fireworkGeo = fwBuilt.geo;
     this.fireworkMat = fwBuilt.mat;
     this.fireworkMesh = fwBuilt.mesh;
+    this.fireworkSmokeGeo = fwBuilt.smokeGeo;
+    this.fireworkSmokeMat = fwBuilt.smokeMat;
+    this.fireworkSmokeMesh = fwBuilt.smokeMesh;
     this.group.add(this.fireworkMesh);
+    this.group.add(this.fireworkSmokeMesh);
   }
 
   // ---------------------------------------------------------------------------
@@ -847,6 +890,7 @@ export class WinterWonderEffects {
       this.footprintHighWater = idx + 1;
     }
     this.footprintMesh.count = this.footprintHighWater;
+    this.footprintMesh.visible = true;
 
     this.footprintMesh.instanceMatrix.clearUpdateRanges();
     this.footprintMesh.instanceMatrix.addUpdateRange(
@@ -981,6 +1025,8 @@ export class WinterWonderEffects {
 
     this.fireworkGeo.dispose();
     this.fireworkMat.dispose();
+    this.fireworkSmokeGeo.dispose();
+    this.fireworkSmokeMat.dispose();
 
     this.group.clear();
   }
@@ -1178,15 +1224,15 @@ export class WinterWonderEffects {
       float(1.0).sub(smoothstep(0.16, 0.76, v)),
     );
 
-    // Rich blackbody temperature ramp calibrated for 4 additive sheets under ACES + bloom:
-    // deep vermilion #d93208 -> fiery tangerine #ff7a14 -> warm golden amber #ffd268
-    const deepOrange = color('#d93208').rgb;
-    const goldenAmber = color('#ff7a14').rgb;
-    const creamCore = color('#ffd268').rgb;
+    // Rich blackbody temperature ramp calibrated for 4 additive sheets under AgX + Kawase bloom:
+    // deep crimson-vermilion #c92a06 -> glowing tangerine #f57618 -> luminous warm gold #ffe088
+    const deepOrange = color('#c92a06').rgb;
+    const goldenAmber = color('#f57618').rgb;
+    const creamCore = color('#ffe088').rgb;
 
     const amberMix = smoothstep(0.18, 0.68, flameField.add(vIsCore.mul(0.24)));
     const coreMix = clamp(
-      coreHeat.mul(0.78).add(vIsCore.mul(softFlame).mul(0.54)),
+      coreHeat.mul(0.76).add(vIsCore.mul(softFlame).mul(0.52)),
       0.0,
       1.0,
     );
@@ -1200,7 +1246,7 @@ export class WinterWonderEffects {
     const emberMod = clamp(this.uniforms.emberGlow, 0.65, 2.0)
       .mul(0.35)
       .add(0.65);
-    const sheetRadiance = mix(float(0.42), float(0.72), vIsCore);
+    const sheetRadiance = mix(float(0.38), float(0.68), vIsCore);
 
     mat.colorNode = flameCol
       .mul(softFlame)
@@ -1325,6 +1371,7 @@ export class WinterWonderEffects {
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     mesh.instanceMatrix.needsUpdate = true;
     mesh.count = 0;
+    mesh.visible = false;
 
     return { geo, mat, mesh };
   }
@@ -1358,6 +1405,7 @@ export class WinterWonderEffects {
       this.footprintHighWater = 0;
       this.footprintCursor = 0;
       this.footprintMesh.count = 0;
+      this.footprintMesh.visible = false;
       return;
     }
 
@@ -1375,35 +1423,35 @@ export class WinterWonderEffects {
     mat: THREE.MeshBasicNodeMaterial;
     meshes: THREE.Mesh[];
   } {
-    // 2 graceful sinuous curved vertical ribbon strips arching across northern alpine sky
-    // z ≈ -42..-34, y ≈ 24..46, span x ≈ -48..+48
+    // 2 graceful high-altitude sinuous Alpine Aurora Borealis silk curtains
+    // arching ethereally above the distant craggy summits (z ≈ -54..-44, y ≈ 27..52)
     const primaryGeo = createAuroraRibbonGeometry(
       0.0,
       96,
       20,
-      -48,
-      48,
-      -37.8,
-      3.4,
-      1.3,
+      -58,
+      58,
+      -46.5,
+      4.4,
+      1.6,
       0.35,
-      24.2,
-      3.8,
-      16.2,
+      27.2,
+      4.6,
+      19.5,
     );
     const secondaryGeo = createAuroraRibbonGeometry(
       1.0,
       84,
       18,
-      -46,
-      46,
-      -40.2,
-      3.1,
-      1.2,
-      2.45,
-      26.0,
-      3.4,
-      15.2,
+      -54,
+      54,
+      -51.0,
+      3.8,
+      1.4,
+      2.55,
+      29.6,
+      4.0,
+      18.2,
     );
 
     const mat = new THREE.MeshBasicNodeMaterial();
@@ -1423,15 +1471,15 @@ export class WinterWonderEffects {
 
     // Slow hypnotic geomagnetic curtain undulation in vertex stage
     const endAnchor = sin(vertU.mul(3.14159));
-    const waveZ = sin(vertU.mul(8.6).sub(t.mul(0.24)).add(aRibbonId.mul(2.8)))
-      .mul(1.9)
+    const waveZ = sin(vertU.mul(7.8).sub(t.mul(0.18)).add(aRibbonId.mul(2.8)))
+      .mul(2.4)
       .add(
-        cos(vertU.mul(16.2).add(t.mul(0.36)).add(aRibbonId.mul(4.1))).mul(0.95),
+        cos(vertU.mul(14.6).add(t.mul(0.27)).add(aRibbonId.mul(4.1))).mul(1.15),
       );
     const waveY = sin(
-      vertU.mul(6.2).add(t.mul(0.19)).add(aRibbonId.mul(1.7)),
-    ).mul(1.1);
-    const verticalDrift = float(0.62).add(vertV.mul(0.52));
+      vertU.mul(5.8).add(t.mul(0.15)).add(aRibbonId.mul(1.7)),
+    ).mul(1.35);
+    const verticalDrift = float(0.58).add(vertV.mul(0.56));
 
     mat.positionNode = positionLocal.add(
       vec3(
@@ -1443,94 +1491,95 @@ export class WinterWonderEffects {
 
     const vRid = varying(aRibbonId, 'vAuroraRibbonId');
 
-    // Fragment-stage undulating vertical magnetic curtain rays
+    // Fragment-stage silky draped geomagnetic curtain rays with organic varying ray reach
     const fragUV = uv();
     const u = fragUV.x;
     const v = fragUV.y;
-    const fold = sin(u.mul(7.2).sub(t.mul(0.21)).add(vRid.mul(2.4)))
-      .mul(0.075)
-      .add(cos(u.mul(13.5).add(t.mul(0.16)).sub(vRid.mul(1.8))).mul(0.042));
-    const su = u.add(fold.mul(float(0.38).add(v.mul(0.82))));
+    const fold = sin(u.mul(6.8).sub(t.mul(0.16)).add(vRid.mul(2.4)))
+      .mul(0.082)
+      .add(cos(u.mul(12.8).add(t.mul(0.13)).sub(vRid.mul(1.8))).mul(0.045));
+    const su = u.add(fold.mul(float(0.32).add(v.mul(0.86))));
 
-    const ray1 = sin(su.mul(42.0).sub(t.mul(0.62)).add(vRid.mul(3.1)))
+    const ray1 = sin(su.mul(36.0).sub(t.mul(0.46)).add(vRid.mul(3.1)))
       .mul(0.5)
       .add(0.5);
     const ray2 = sin(
-      su.mul(84.0).add(t.mul(0.88)).sub(v.mul(1.35)).add(vRid.mul(5.4)),
+      su.mul(76.0).add(t.mul(0.68)).sub(v.mul(1.2)).add(vRid.mul(5.4)),
     )
       .mul(0.5)
       .add(0.5);
     const ray3 = cos(
-      su.mul(138.0).sub(t.mul(1.22)).add(v.mul(2.1)).add(vRid.mul(1.3)),
+      su.mul(126.0).sub(t.mul(0.92)).add(v.mul(1.8)).add(vRid.mul(1.3)),
     )
       .mul(0.5)
       .add(0.5);
-    const shimmer = sin(
-      su.mul(18.0).add(t.mul(0.35)).sub(v.mul(2.4)).add(vRid.mul(3.9)),
+    const breathWave = sin(
+      su.mul(14.0).add(t.mul(0.24)).sub(v.mul(1.9)).add(vRid.mul(3.9)),
     )
       .mul(0.5)
       .add(0.5);
 
     const raySum = clamp(
-      ray1.mul(0.5).add(ray2.mul(0.34)).add(ray3.mul(0.16)),
+      ray1.mul(0.46).add(ray2.mul(0.36)).add(ray3.mul(0.18)),
       0.0001,
       1.0,
     );
-    const curtainRays = pow(raySum, 1.6).mul(float(0.52).add(shimmer.mul(0.68)));
+    const curtainRays = pow(raySum, 1.85).mul(float(0.44).add(breathWave.mul(0.72)));
 
-    // Luminous lower ionization skirt dissolving upward into ethereal vertical rays
-    const skirtRipple = sin(su.mul(22.0).sub(t.mul(0.42)).add(vRid.mul(2.1)))
-      .mul(0.055)
-      .add(cos(su.mul(39.0).add(t.mul(0.58))).mul(0.03));
-    const vWarp = clamp(v.add(skirtRipple), 0.0, 1.0);
+    // Luminous thin lower oxygen-emission skirt dissolving upward into gossamer shafts of varying height
+    const skirtRipple = sin(su.mul(19.0).sub(t.mul(0.32)).add(vRid.mul(2.1)))
+      .mul(0.058)
+      .add(cos(su.mul(34.0).add(t.mul(0.44))).mul(0.032));
+    const rayHeightMod = float(0.68).add(ray1.mul(0.24)).add(breathWave.mul(0.18));
+    const vWarp = clamp(v.add(skirtRipple).div(rayHeightMod), 0.0, 1.0);
 
-    const lowerSkirt = smoothstep(0.0, 0.22, vWarp).mul(
-      float(1.0).sub(smoothstep(0.24, 0.86, vWarp)),
+    const lowerSkirt = smoothstep(0.0, 0.16, vWarp).mul(
+      float(1.0).sub(smoothstep(0.19, 0.68, vWarp)),
     );
-    const upperRays = smoothstep(0.08, 0.3, vWarp)
-      .mul(float(1.0).sub(smoothstep(0.52, 0.97, vWarp)))
+    const upperRays = smoothstep(0.06, 0.24, vWarp)
+      .mul(float(1.0).sub(smoothstep(0.42, 0.94, vWarp)))
       .mul(curtainRays);
 
-    // Smooth feathering on all four edges (ZERO hard polygon seams)
-    const horizFade = smoothstep(0.0, 0.22, u).mul(
-      float(1.0).sub(smoothstep(0.78, 1.0, u)),
+    // Wide silky feathering on all four edges (ZERO geometric ribbon seams)
+    const horizFade = smoothstep(0.0, 0.26, u).mul(
+      float(1.0).sub(smoothstep(0.74, 1.0, u)),
     );
-    const vertFade = smoothstep(0.0, 0.14, v).mul(
-      float(1.0).sub(smoothstep(0.8, 1.0, v)),
+    const vertFade = smoothstep(0.0, 0.15, v).mul(
+      float(1.0).sub(smoothstep(0.72, 1.0, v)),
     );
-    const layerWeight = mix(float(1.0), float(0.68), vRid);
+    const layerWeight = mix(float(1.0), float(0.62), vRid);
 
     const curtainMask = clamp(
       lowerSkirt
-        .mul(float(0.5).add(curtainRays.mul(0.78)))
-        .add(upperRays.mul(0.92))
+        .mul(float(0.44).add(curtainRays.mul(0.82)))
+        .add(upperRays.mul(0.86))
         .mul(horizFade)
         .mul(vertFade)
         .mul(layerWeight),
       0.0,
-      1.25,
+      1.15,
     );
 
-    // Emerald-teal (#2ee8a5) -> Nordic aqua (#45c8ff) -> hints of magenta-violet (#a855f7) at upper tips
-    const colEmerald = color('#2ee8a5').rgb;
-    const colAqua = color('#45c8ff').rgb;
-    const colViolet = color('#a855f7').rgb;
+    // Physically grounded atmospheric aurora palette (soft celadon-emerald -> misty glacial teal -> faint plum-violet)
+    const colEmerald = color('#3ec994').rgb;
+    const colAqua = color('#48a6cc').rgb;
+    const colViolet = color('#7e4ea8').rgb;
 
-    const aquaBlend = smoothstep(0.18, 0.6, vWarp.add(ray2.sub(0.5).mul(0.12)));
+    const aquaBlend = smoothstep(0.18, 0.58, vWarp.add(ray2.sub(0.5).mul(0.1)));
     const violetBlend = smoothstep(
-      0.54,
-      0.9,
-      vWarp.add(ray1.sub(0.5).mul(0.1)),
+      0.52,
+      0.88,
+      vWarp.add(ray1.sub(0.5).mul(0.09)),
     );
     const auroraColor = mix(
       mix(colEmerald, colAqua, aquaBlend),
       colViolet,
-      violetBlend.mul(0.78),
+      violetBlend.mul(0.68),
     );
 
     const strength = this.uAuroraStrength;
-    mat.colorNode = auroraColor.mul(curtainMask).mul(strength).mul(1.22);
-    mat.opacityNode = clamp(curtainMask.mul(strength), 0.0, 0.92);
+    mat.colorNode = auroraColor.mul(curtainMask).mul(strength).mul(0.95);
+    mat.opacityNode = clamp(curtainMask.mul(strength).mul(0.85), 0.0, 0.72);
 
     const primaryMesh = new THREE.Mesh(primaryGeo, mat);
     primaryMesh.name = 'AuroraCurtainPrimary';
@@ -1576,6 +1625,9 @@ export class WinterWonderEffects {
     geo: THREE.SphereGeometry;
     mat: THREE.MeshBasicNodeMaterial;
     mesh: THREE.InstancedMesh;
+    smokeGeo: THREE.IcosahedronGeometry;
+    smokeMat: THREE.MeshBasicNodeMaterial;
+    smokeMesh: THREE.InstancedMesh;
   } {
     // Pre-allocate concurrent rocket shells (max 8)
     for (let i = 0; i < MAX_CONCURRENT_SHELLS; i++) {
@@ -1608,7 +1660,7 @@ export class WinterWonderEffects {
       });
     }
 
-    // Pre-allocate 360 star / tracer particles
+    // Pre-allocate 520 star / tracer / weeping ember-trail particles
     for (let i = 0; i < FIREWORK_PARTICLE_COUNT; i++) {
       this.fireworkParticles.push({
         active: false,
@@ -1632,6 +1684,30 @@ export class WinterWonderEffects {
         twinkleFreq: 18,
         twinklePhase: 0,
         hasTwinkle: false,
+        trailAccum: 0,
+      });
+    }
+
+    // Pre-allocate 28 illuminated gunpowder smoke wisps lingering after aerial bursts
+    for (let i = 0; i < FIREWORK_SMOKE_COUNT; i++) {
+      this.fireworkSmokes.push({
+        active: false,
+        age: 0,
+        maxAge: 3.5,
+        x: 0,
+        y: -50,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        startSize: 0.9,
+        endSize: 4.5,
+        flashR: 1,
+        flashG: 0.85,
+        flashB: 0.65,
+        baseAlpha: 0.24,
+        rotY: 0,
+        rotSpeed: 0.2,
       });
     }
 
@@ -1653,15 +1729,16 @@ export class WinterWonderEffects {
     const ndotv = max(dot(normalize(normalViewGeometry), viewDir), 0.0);
     const aura = ndotv.mul(ndotv);
     const core = aura.mul(aura).mul(aura);
-    const glowProfile = aura.mul(0.72).add(core.mul(1.85));
+    const glowProfile = aura.mul(0.68).add(core.mul(1.75));
 
     mat.colorNode = vec3(glowProfile);
-    mat.opacityNode = clamp(aura.mul(1.15), 0.0, 1.0);
+    mat.opacityNode = clamp(aura.mul(1.12), 0.0, 1.0);
 
     const mesh = new THREE.InstancedMesh(geo, mat, FIREWORK_PARTICLE_COUNT);
     mesh.name = 'FireworksInstancedMesh';
     mesh.frustumCulled = false;
     mesh.renderOrder = 5;
+    mesh.visible = false;
 
     this.tmpColor.setRGB(0, 0, 0);
     for (let i = 0; i < FIREWORK_PARTICLE_COUNT; i++) {
@@ -1676,7 +1753,51 @@ export class WinterWonderEffects {
     }
     mesh.count = 0;
 
-    return { geo, mat, mesh };
+    // Soft billowing gunpowder smoke clouds illuminated by burst flash, cooling into night haze
+    const smokeGeo = new THREE.IcosahedronGeometry(1, 1);
+    smokeGeo.setAttribute('aSmokeColorAlpha', this.fireworkSmokeColorAlphaAttr);
+
+    const smokeMat = new THREE.MeshBasicNodeMaterial();
+    smokeMat.name = 'FireworkSmokeWispsTSL';
+    smokeMat.transparent = true;
+    smokeMat.depthWrite = false;
+    smokeMat.blending = THREE.NormalBlending;
+    smokeMat.fog = false;
+    smokeMat.lights = false;
+    smokeMat.side = THREE.FrontSide;
+
+    const aSmokeCA = attribute('aSmokeColorAlpha', 'vec4');
+    const vSmokeCol = varying(aSmokeCA.rgb, 'vFwSmokeCol');
+    const vSmokeAlpha = varying(aSmokeCA.w, 'vFwSmokeAlpha');
+    const smokeView = normalize(positionView.negate());
+    const smokeNdotV = max(dot(normalize(normalViewGeometry), smokeView), 0.0);
+    const smokeBillow = smokeNdotV.mul(smokeNdotV).mul(smokeNdotV);
+    const smokeRipple = sin(
+      positionLocal.x.mul(3.8).add(positionLocal.y.mul(3.2)).add(this.uniforms.time.mul(0.8)),
+    )
+      .mul(0.14)
+      .add(0.92);
+
+    smokeMat.colorNode = vSmokeCol.mul(smokeRipple);
+    smokeMat.opacityNode = clamp(smokeBillow.mul(vSmokeAlpha), 0.0, 0.34);
+
+    const smokeMesh = new THREE.InstancedMesh(
+      smokeGeo,
+      smokeMat,
+      FIREWORK_SMOKE_COUNT,
+    );
+    smokeMesh.name = 'FireworkSmokeInstancedMesh';
+    smokeMesh.frustumCulled = false;
+    smokeMesh.renderOrder = 4;
+    smokeMesh.visible = false;
+    for (let i = 0; i < FIREWORK_SMOKE_COUNT; i++) {
+      smokeMesh.setMatrixAt(i, ZERO_MATRIX);
+    }
+    smokeMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    smokeMesh.instanceMatrix.needsUpdate = true;
+    smokeMesh.count = 0;
+
+    return { geo, mat, mesh, smokeGeo, smokeMat, smokeMesh };
   }
 
   private spawnRocketShell(
@@ -1782,6 +1903,70 @@ export class WinterWonderEffects {
     p.twinkleFreq = 22.0;
     p.twinklePhase = Math.random() * Math.PI * 2;
     p.hasTwinkle = !isHead;
+    p.trailAccum = 0;
+  }
+
+  private spawnFireworkSmoke(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    startSize: number,
+    endSize: number,
+    flashR: number,
+    flashG: number,
+    flashB: number,
+    baseAlpha: number,
+  ): void {
+    const idx = this.fireworkSmokeCursor;
+    this.fireworkSmokeCursor = (idx + 1) % FIREWORK_SMOKE_COUNT;
+    const s = this.fireworkSmokes[idx];
+    s.active = true;
+    s.age = 0;
+    s.maxAge = 3.2 + Math.random() * 1.6;
+    s.x = x;
+    s.y = y;
+    s.z = z;
+    s.vx = vx;
+    s.vy = vy;
+    s.vz = vz;
+    s.startSize = startSize;
+    s.endSize = endSize;
+    s.flashR = flashR;
+    s.flashG = flashG;
+    s.flashB = flashB;
+    s.baseAlpha = baseAlpha;
+    s.rotY = Math.random() * Math.PI * 2;
+    s.rotSpeed = (Math.random() - 0.5) * 0.45;
+  }
+
+  private spawnEmberTrailSpark(parent: FireworkParticle): void {
+    const p = this.allocFireworkParticle();
+    p.active = true;
+    p.kind = FireworkParticleKind.EmberTrail;
+    p.age = 0;
+    p.maxAge = 0.32 + Math.random() * 0.28;
+    p.x = parent.x + (Math.random() - 0.5) * 0.08;
+    p.y = parent.y + (Math.random() - 0.5) * 0.08;
+    p.z = parent.z + (Math.random() - 0.5) * 0.08;
+    p.vx = parent.vx * 0.24 + (Math.random() - 0.5) * 0.65;
+    p.vy = parent.vy * 0.24 - 0.35 - Math.random() * 0.45;
+    p.vz = parent.vz * 0.24 + (Math.random() - 0.5) * 0.65;
+    // Warm incandescent charcoal-gold spark cooling naturally into ember amber
+    p.r = parent.r * 0.5 + 0.5;
+    p.g = parent.g * 0.45 + 0.34;
+    p.b = parent.b * 0.35 + 0.12;
+    p.twinkleR = 1.0;
+    p.twinkleG = 0.72;
+    p.twinkleB = 0.32;
+    p.baseSize = 0.048 + Math.random() * 0.028;
+    p.brightness = 1.15;
+    p.twinkleFreq = 26.0;
+    p.twinklePhase = Math.random() * Math.PI * 2;
+    p.hasTwinkle = true;
+    p.trailAccum = 0;
   }
 
   private detonateShell(shell: FireworkShell): void {
@@ -1793,6 +1978,26 @@ export class WinterWonderEffects {
     }
 
     const pal = FIREWORK_PALETTES[shell.paletteIndex];
+
+    // Spawn 4 soft illuminated gunpowder smoke billows at burst core
+    for (let k = 0; k < 4; k++) {
+      const ang = (k / 4) * Math.PI * 2 + Math.random() * 0.8;
+      const spread = 0.55 + Math.random() * 0.75;
+      this.spawnFireworkSmoke(
+        shell.x + Math.cos(ang) * 0.45,
+        shell.y + (Math.random() - 0.5) * 0.45,
+        shell.z + Math.sin(ang) * 0.45,
+        Math.cos(ang) * spread + shell.vx * 0.12,
+        0.35 + Math.random() * 0.5,
+        Math.sin(ang) * spread + shell.vz * 0.12,
+        shell.isFinale ? 1.15 : 0.88,
+        shell.isFinale ? 5.2 : 4.1,
+        pal.primaryR * 0.6 + 0.4,
+        pal.primaryG * 0.6 + 0.36,
+        pal.primaryB * 0.6 + 0.28,
+        shell.isFinale ? 0.26 : 0.2,
+      );
+    }
 
     // Random 3D orientation of the Fibonacci burst sphere (using 2 simple angles, zero allocations)
     const rotY = Math.random() * Math.PI * 2;
@@ -1809,7 +2014,7 @@ export class WinterWonderEffects {
     flash.active = true;
     flash.kind = FireworkParticleKind.Flash;
     flash.age = 0;
-    flash.maxAge = 0.26;
+    flash.maxAge = 0.24;
     flash.x = shell.x;
     flash.y = shell.y;
     flash.z = shell.z;
@@ -1822,13 +2027,14 @@ export class WinterWonderEffects {
     flash.twinkleR = pal.flashR;
     flash.twinkleG = pal.flashG;
     flash.twinkleB = pal.flashB;
-    flash.baseSize = shell.isFinale ? 1.05 : 0.82;
-    flash.brightness = shell.isFinale ? 2.8 : 2.3;
+    flash.baseSize = shell.isFinale ? 0.98 : 0.78;
+    flash.brightness = shell.isFinale ? 2.5 : 2.1;
     flash.twinkleFreq = 0;
     flash.twinklePhase = 0;
     flash.hasTwinkle = false;
+    flash.trailAccum = 0;
 
-    // Explode into 44 radial starburst trails (dual-layer chrysanthemum + glittering tips)
+    // Explode into 42 radial starburst trails (dual-layer chrysanthemum + weeping ember tails)
     for (let i = 0; i < STARS_PER_BURST; i++) {
       const p = this.allocFireworkParticle();
 
@@ -1880,12 +2086,13 @@ export class WinterWonderEffects {
 
       p.baseSize =
         (isInnerRing
-          ? 0.12 + Math.random() * 0.04
-          : 0.14 + Math.random() * 0.055) * finaleBoost;
-      p.brightness = isInnerRing ? 2.15 : 2.35;
+          ? 0.115 + Math.random() * 0.035
+          : 0.135 + Math.random() * 0.05) * finaleBoost;
+      p.brightness = isInnerRing ? 2.05 : 2.25;
       p.twinkleFreq = 16.0 + Math.random() * 18.0;
       p.twinklePhase = Math.random() * Math.PI * 2;
       p.hasTwinkle = true;
+      p.trailAccum = Math.random() * 0.18;
     }
   }
 
@@ -1955,9 +2162,10 @@ export class WinterWonderEffects {
       }
     }
 
-    // 3) Integrate active stars/tracers and compact contiguous active instances [0 .. activeCount - 1]
+    // 3) Integrate active stars/tracers/ember-trails and compact contiguous active instances
     const starDragFactor = Math.exp(-STAR_DRAG * dt);
     const tracerDragFactor = Math.exp(-TRACER_DRAG * dt);
+    const emberDragFactor = Math.exp(-EMBER_TRAIL_DRAG * dt);
     const windX =
       this.uniforms.windDirection.value.x *
       this.uniforms.windStrength.value *
@@ -1986,10 +2194,22 @@ export class WinterWonderEffects {
         p.vx = p.vx * starDragFactor + windX * dt;
         p.vz = p.vz * starDragFactor + windZ * dt;
         p.vy = p.vy * starDragFactor - STAR_GRAVITY * dt;
+        // Shed delicate weeping gravity-trailed ember sparks during main starburst arc
+        if (life > 0.08 && life < 0.72) {
+          p.trailAccum += dt;
+          if (p.trailAccum >= 0.24) {
+            p.trailAccum -= 0.24;
+            this.spawnEmberTrailSpark(p);
+          }
+        }
       } else if (p.kind === FireworkParticleKind.Tracer) {
         p.vx *= tracerDragFactor;
         p.vz *= tracerDragFactor;
         p.vy = p.vy * tracerDragFactor - TRACER_GRAVITY * dt;
+      } else if (p.kind === FireworkParticleKind.EmberTrail) {
+        p.vx = p.vx * emberDragFactor + windX * 0.8 * dt;
+        p.vz = p.vz * emberDragFactor + windZ * 0.8 * dt;
+        p.vy = p.vy * emberDragFactor - EMBER_TRAIL_GRAVITY * dt;
       }
 
       p.x += p.vx * dt;
@@ -2010,6 +2230,15 @@ export class WinterWonderEffects {
       } else if (p.kind === FireworkParticleKind.Tracer) {
         radius = p.baseSize * (0.4 + 0.6 * oneMinusLife);
         lum = p.brightness * oneMinusLife * oneMinusLife;
+      } else if (p.kind === FireworkParticleKind.EmberTrail) {
+        radius = p.baseSize * (0.35 + 0.65 * oneMinusLife);
+        const emberFlicker =
+          0.75 + 0.25 * Math.sin(elapsed * p.twinkleFreq + p.twinklePhase);
+        // Cool gradually from golden spark to deep orange-red ember ash
+        colR = p.r;
+        colG = p.g * (0.4 + 0.6 * oneMinusLife);
+        colB = p.b * (0.2 + 0.8 * oneMinusLife * oneMinusLife);
+        lum = p.brightness * oneMinusLife * oneMinusLife * emberFlicker;
       } else {
         // Starburst trail: crisp bright launch -> weeping arcing glow -> glittering secondary twinkle
         const fadeOut = Math.pow(oneMinusLife, 1.38);
@@ -2046,7 +2275,12 @@ export class WinterWonderEffects {
         } else {
           this.tmpQuat.setFromUnitVectors(UP_AXIS, this.tmpDir);
         }
-        const maxStretch = p.kind === FireworkParticleKind.Tracer ? 3.8 : 3.2;
+        const maxStretch =
+          p.kind === FireworkParticleKind.Tracer
+            ? 3.8
+            : p.kind === FireworkParticleKind.EmberTrail
+              ? 2.2
+              : 3.2;
         stretch = 1.0 + Math.min(maxStretch, spd * 0.32);
       } else {
         this.tmpQuat.identity();
@@ -2064,6 +2298,7 @@ export class WinterWonderEffects {
     }
 
     this.fireworkMesh.count = activeCount;
+    this.fireworkMesh.visible = activeCount > 0;
     if (activeCount > 0) {
       this.fireworkMesh.instanceMatrix.clearUpdateRanges();
       this.fireworkMesh.instanceMatrix.addUpdateRange(0, activeCount * 16);
@@ -2074,6 +2309,70 @@ export class WinterWonderEffects {
         this.fireworkMesh.instanceColor.addUpdateRange(0, activeCount * 3);
         this.fireworkMesh.instanceColor.needsUpdate = true;
       }
+    }
+
+    // 4) Update expanding illuminated gunpowder smoke wisps (zero cost when idle)
+    const smokeDrag = Math.exp(-0.95 * dt);
+    let activeSmokeCount = 0;
+    for (let i = 0; i < FIREWORK_SMOKE_COUNT; i++) {
+      const s = this.fireworkSmokes[i];
+      if (!s.active) continue;
+
+      s.age += dt;
+      if (s.age >= s.maxAge) {
+        s.active = false;
+        continue;
+      }
+
+      const life = s.age / s.maxAge;
+      const oneMinusLife = 1.0 - life;
+      s.vx = s.vx * smokeDrag + windX * 0.85 * dt;
+      s.vz = s.vz * smokeDrag + windZ * 0.85 * dt;
+      s.vy = s.vy * smokeDrag + 0.16 * dt;
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.z += s.vz * dt;
+      s.rotY += s.rotSpeed * dt;
+
+      const expandT = 1.0 - Math.pow(oneMinusLife, 2.1);
+      const scale = s.startSize + (s.endSize - s.startSize) * expandT;
+      const fadeIn = Math.min(1.0, life / 0.12);
+      const fadeOut = Math.pow(oneMinusLife, 1.55);
+      const alpha = s.baseAlpha * fadeIn * fadeOut;
+
+      // Illuminated by bright burst palette right after detonation, cooling into moonlit slate smoke
+      const flashDecay = Math.exp(-life * 4.8);
+      const colR = 0.24 + (s.flashR - 0.24) * flashDecay;
+      const colG = 0.3 + (s.flashG - 0.3) * flashDecay;
+      const colB = 0.42 + (s.flashB - 0.42) * flashDecay;
+
+      this.tmpPos.set(s.x, s.y, s.z);
+      this.tmpEuler.set(0, s.rotY, 0, 'YXZ');
+      this.tmpQuat.setFromEuler(this.tmpEuler);
+      this.tmpScale.set(scale, scale * 0.78, scale);
+      this.tmpMatrix.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+      this.fireworkSmokeMesh.setMatrixAt(activeSmokeCount, this.tmpMatrix);
+
+      const i4 = activeSmokeCount * 4;
+      this.fireworkSmokeColorAlphaArray[i4] = colR;
+      this.fireworkSmokeColorAlphaArray[i4 + 1] = colG;
+      this.fireworkSmokeColorAlphaArray[i4 + 2] = colB;
+      this.fireworkSmokeColorAlphaArray[i4 + 3] = alpha;
+      activeSmokeCount++;
+    }
+
+    this.fireworkSmokeMesh.count = activeSmokeCount;
+    this.fireworkSmokeMesh.visible = activeSmokeCount > 0;
+    if (activeSmokeCount > 0) {
+      this.fireworkSmokeMesh.instanceMatrix.clearUpdateRanges();
+      this.fireworkSmokeMesh.instanceMatrix.addUpdateRange(
+        0,
+        activeSmokeCount * 16,
+      );
+      this.fireworkSmokeMesh.instanceMatrix.needsUpdate = true;
+      this.fireworkSmokeColorAlphaAttr.clearUpdateRanges();
+      this.fireworkSmokeColorAlphaAttr.addUpdateRange(0, activeSmokeCount * 4);
+      this.fireworkSmokeColorAlphaAttr.needsUpdate = true;
     }
   }
 }

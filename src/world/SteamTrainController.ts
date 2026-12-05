@@ -1,4 +1,24 @@
 import * as THREE from 'three/webgpu';
+import {
+  attribute,
+  cameraPosition,
+  clamp,
+  dot,
+  float,
+  max,
+  mix,
+  normalWorld,
+  normalize,
+  positionLocal,
+  positionWorld,
+  sin,
+  smoothstep,
+  uniform,
+  uv,
+  varying,
+  vec3,
+  vertexColor,
+} from 'three/tsl';
 import type {
   StaticCollider,
   TrackSplineData,
@@ -14,7 +34,8 @@ const STATION_HOLD_DURATION = 12.0; // seconds stopped at Winterbahn platform
 const DEPARTURE_WHISTLE_TIME = 1.5; // seconds before departure
 const ACCEL_DURATION = 6.5; // seconds to ramp from 0 to cruise speed
 const BRAKE_STEAM_SPEED_THRESHOLD = 1.6; // m/s
-const TAKEOFF_STEAM_SPEED_THRESHOLD = 1.8; // m/s
+const TAKEOFF_STEAM_SPEED_THRESHOLD = 1.95; // m/s
+const STOP_CONDENSATE_STEAM_DURATION = 1.35; // seconds of cylinder-cock purge hiss upon halting
 const RAIL_JOINT_SPACING = 6.0; // m between rail click joints
 
 // Default car arc-length offsets behind locomotive center (meters),
@@ -148,13 +169,25 @@ export class SteamTrainController {
   private stationStopRemaining = 0;
   private departureWhistleFired = false;
   private railClickAccum = 0;
+  private stopSteamTimer = 0;
   private stoppedPoseSettled = false;
   private chuffSideSign = 1;
+  private chuffDraftBoost = 0;
+
+  // Owned GPU resources created by SteamTrainController (firebox ember hearth + merged hardware)
+  private readonly ownedGeometries: THREE.BufferGeometry[] = [];
+  private readonly ownedMaterials: THREE.Material[] = [];
+  private fireboxEmberMesh: THREE.Mesh | null = null;
+  private readonly uFireboxTime = uniform(0.0);
+  private readonly uFireboxHeat = uniform(0.75);
 
   // Organic leaf-spring suspension state per train car (mutated in-place, zero allocations)
   private readonly locoSusp: CarSuspensionState;
   private readonly tenderSusp: CarSuspensionState;
   private readonly carriageSusp: CarSuspensionState;
+  private locoCurveKappa = 0;
+  private tenderCurveKappa = 0;
+  private carriageCurveKappa = 0;
 
   // Braking state (cubic smoothstep velocity profile)
   private brakeStartDistance = 0;
@@ -212,6 +245,8 @@ export class SteamTrainController {
   private readonly tmpInward = new THREE.Vector3();
   private readonly tmpSuspEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   private readonly tmpSuspQuat = new THREE.Quaternion();
+  private readonly tmpTanFront = new THREE.Vector3();
+  private readonly tmpTanRear = new THREE.Vector3();
 
   // Reusable frame event payload
   private readonly frameEvent: TrainFrameEvent;
@@ -269,6 +304,11 @@ export class SteamTrainController {
     }
     this.collectOptionalAuxWheels(sockets.tender, ['TenderWheel_FL', 'TenderWheel_FR', 'TenderWheel_RL', 'TenderWheel_RR'], 0.29);
     this.collectOptionalAuxWheels(sockets.carriage, ['CarriageWheel_FL', 'CarriageWheel_FR', 'CarriageWheel_RL', 'CarriageWheel_RR'], 0.30);
+
+    // Consolidate multi-material driving wheel & coupling rod sub-meshes (18 moving meshes -> 6!)
+    // plus any unbatched identical-material static car sub-meshes, and add cab firebox ember glow
+    this.consolidateTrainHardwareMeshes();
+    this.installCabFireboxGlow();
 
     // 1. Build closed centripetal Catmull-Rom perimeter spline
     const controlPoints = this.buildControlPoints(trackData.points);
@@ -630,10 +670,9 @@ export class SteamTrainController {
       }
     }
 
-    // 2. Exact wheel rotation & piston exhaust chuff pulses (4 per revolution)
-    const omega = this.speed / this.wheelRadius;
+    // 2. Exact wheel rotation locked to track arc distance (0mm slip through acceleration & braking!)
     const prevPhase = this.wheelPhase;
-    this.wheelPhase += omega * clampedDt;
+    this.wheelPhase += deltaArc / this.wheelRadius;
 
     const quarterTurn = Math.PI * 0.5;
     const prevQuarter = Math.floor(prevPhase / quarterTurn);
@@ -648,15 +687,48 @@ export class SteamTrainController {
       railClick = true;
     }
 
-    // 4. Lateral cylinder steam bursts during final braking & initial takeoff
+    // 4. Realistic cylinder-cock steam bursts during takeoff, final braking, and brief halt condensate purge
+    if (justStopped) {
+      this.stopSteamTimer = STOP_CONDENSATE_STEAM_DURATION;
+    } else if (this.stopSteamTimer > 0) {
+      this.stopSteamTimer = Math.max(0, this.stopSteamTimer - clampedDt);
+    }
+
+    // During slow departure, pulse cylinder-cock bleed rhythmically around piston dead-centers
+    const takeoffBleedPulse =
+      this.state === 'accelerating' &&
+      this.speed < TAKEOFF_STEAM_SPEED_THRESHOLD &&
+      (this.speed < 0.45 || Math.abs(Math.sin(this.wheelPhase * 2.0)) > 0.42);
     const cylinderSteam =
+      this.stopSteamTimer > 0 ||
       (this.state === 'decelerating' &&
         this.speed > 0.02 &&
         this.speed < BRAKE_STEAM_SPEED_THRESHOLD) ||
-      (this.state === 'accelerating' &&
-        this.speed < TAKEOFF_STEAM_SPEED_THRESHOLD);
+      takeoffBleedPulse;
 
-    // 5. Step organic leaf-spring suspension (rail-joint bounce, brake-dive, boiler-torque lift)
+    // 5. Update animated cab firebox draft & ember flicker uniforms (zero heap allocations)
+    this.uFireboxTime.value += clampedDt;
+    if (chuffPulse) {
+      this.chuffDraftBoost = Math.min(
+        1.0,
+        this.chuffDraftBoost + (this.state === 'accelerating' ? 0.55 : 0.24),
+      );
+    } else {
+      this.chuffDraftBoost *= Math.exp(-3.8 * clampedDt);
+    }
+    const baseFireHeat =
+      this.state === 'accelerating'
+        ? 0.96 + takeoffEffort * 0.24
+        : this.state === 'cruising'
+          ? 0.84
+          : this.state === 'decelerating'
+            ? 0.68
+            : 0.58; // cozy banked glowing coal bed while parked at Winterbahn station
+    const targetFireHeat = Math.min(1.35, baseFireHeat + this.chuffDraftBoost * 0.28);
+    this.uFireboxHeat.value +=
+      (targetFireHeat - this.uFireboxHeat.value) * (1 - Math.exp(-6.5 * clampedDt));
+
+    // 6. Step organic leaf-spring suspension (rail-joint bounce, curve lean, brake-dive, boiler-torque lift)
     if (this.state !== 'stopped' || !this.stoppedPoseSettled) {
       this.updateSuspension(
         clampedDt,
@@ -807,6 +879,21 @@ export class SteamTrainController {
   public dispose(): void {
     this.disposed = true;
     this.speed = 0;
+
+    if (this.fireboxEmberMesh) {
+      this.fireboxEmberMesh.parent?.remove(this.fireboxEmberMesh);
+      this.fireboxEmberMesh = null;
+    }
+
+    for (let i = 0; i < this.ownedGeometries.length; i++) {
+      this.ownedGeometries[i].dispose();
+    }
+    this.ownedGeometries.length = 0;
+
+    for (let i = 0; i < this.ownedMaterials.length; i++) {
+      this.ownedMaterials[i].dispose();
+    }
+    this.ownedMaterials.length = 0;
   }
 
   private buildControlPoints(
@@ -1133,11 +1220,15 @@ export class SteamTrainController {
     const tenderTargetPitch = locoTargetPitch * 0.58;
     const carriageTargetPitch = locoTargetPitch * 0.28;
 
-    // Subtle harmonic piston/track cadence roll when underway
+    // Subtle harmonic piston/track cadence roll + realistic centrifugal curve body lean
     const pistonRoll =
       speedRatio > 0.02
-        ? Math.sin(this.wheelPhase) * 0.0026 * speedRatio
+        ? Math.sin(this.wheelPhase) * 0.0032 * speedRatio
         : 0;
+    const vSq = this.speed * this.speed;
+    const locoCurveRoll = clampValue(this.locoCurveKappa * vSq * 0.011, -0.018, 0.018);
+    const tenderCurveRoll = clampValue(this.tenderCurveKappa * vSq * 0.0085, -0.014, 0.014);
+    const carriageCurveRoll = clampValue(this.carriageCurveKappa * vSq * 0.006, -0.010, 0.010);
 
     // 5. Integrate leaf-spring damped oscillators
     this.stepSuspensionCar(
@@ -1145,48 +1236,48 @@ export class SteamTrainController {
       dt,
       0,
       locoTargetPitch,
-      pistonRoll,
+      pistonRoll + locoCurveRoll,
       LOCO_HEAVE_WN,
       LOCO_HEAVE_ZETA,
       LOCO_PITCH_WN,
       LOCO_PITCH_ZETA,
       LOCO_ROLL_WN,
       LOCO_ROLL_ZETA,
-      0.008,
+      0.009,
       0.026,
-      0.022,
+      0.028,
     );
     this.stepSuspensionCar(
       this.tenderSusp,
       dt,
       0,
       tenderTargetPitch,
-      pistonRoll * 0.65,
+      pistonRoll * 0.65 + tenderCurveRoll,
       TENDER_HEAVE_WN,
       TENDER_HEAVE_ZETA,
       TENDER_PITCH_WN,
       TENDER_PITCH_ZETA,
       TENDER_ROLL_WN,
       TENDER_ROLL_ZETA,
-      0.006,
+      0.0065,
       0.018,
-      0.018,
+      0.022,
     );
     this.stepSuspensionCar(
       this.carriageSusp,
       dt,
       0,
       carriageTargetPitch,
-      pistonRoll * 0.3,
+      pistonRoll * 0.3 + carriageCurveRoll,
       CARRIAGE_HEAVE_WN,
       CARRIAGE_HEAVE_ZETA,
       CARRIAGE_PITCH_WN,
       CARRIAGE_PITCH_ZETA,
       CARRIAGE_ROLL_WN,
       CARRIAGE_ROLL_ZETA,
-      0.004,
-      0.009,
-      0.009,
+      0.0045,
+      0.010,
+      0.014,
     );
   }
 
@@ -1229,7 +1320,7 @@ export class SteamTrainController {
     const tenderS = this.wrapDistance(this.distance - this.tenderOffset);
     const carriageS = this.wrapDistance(this.distance - this.carriageOffset);
 
-    this.alignCarOnTrack(
+    this.locoCurveKappa = this.alignCarOnTrack(
       this.sockets.locomotive,
       locoS,
       LOCO_HALF_WHEELBASE,
@@ -1238,7 +1329,7 @@ export class SteamTrainController {
       this.locoWorldForward,
       this.locoWorldQuat,
     );
-    this.alignCarOnTrack(
+    this.tenderCurveKappa = this.alignCarOnTrack(
       this.sockets.tender,
       tenderS,
       TENDER_HALF_WHEELBASE,
@@ -1247,7 +1338,7 @@ export class SteamTrainController {
       this.tenderWorldForward,
       this.tenderWorldQuat,
     );
-    this.alignCarOnTrack(
+    this.carriageCurveKappa = this.alignCarOnTrack(
       this.sockets.carriage,
       carriageS,
       CARRIAGE_HALF_WHEELBASE,
@@ -1266,9 +1357,15 @@ export class SteamTrainController {
     posOut: THREE.Vector3,
     forwardOut: THREE.Vector3,
     quatOut: THREE.Quaternion,
-  ): void {
-    this.sampleAtDistanceInto(centerArcS + halfWheelbase, this.tmpFront, null);
-    this.sampleAtDistanceInto(centerArcS - halfWheelbase, this.tmpRear, null);
+  ): number {
+    this.sampleAtDistanceInto(centerArcS + halfWheelbase, this.tmpFront, this.tmpTanFront);
+    this.sampleAtDistanceInto(centerArcS - halfWheelbase, this.tmpRear, this.tmpTanRear);
+
+    // Signed horizontal curvature kappa (+left turn -> outward lean to right)
+    const crossY =
+      this.tmpTanRear.z * this.tmpTanFront.x -
+      this.tmpTanRear.x * this.tmpTanFront.z;
+    const kappa = crossY / Math.max(0.5, 2 * halfWheelbase);
 
     this.tmpFront.y = this.getRailY(this.tmpFront.y);
     this.tmpRear.y = this.getRailY(this.tmpRear.y);
@@ -1295,7 +1392,7 @@ export class SteamTrainController {
     this.tmpBasis.makeBasis(this.tmpRight, this.tmpUp, forwardOut);
     quatOut.setFromRotationMatrix(this.tmpBasis);
 
-    // Apply organic leaf-spring heave, pitch (brake-dive / boiler-torque lift), and staggered rail-joint roll
+    // Apply organic leaf-spring heave, pitch (brake-dive / boiler-torque lift), and rail-joint / curve roll
     if (
       Math.abs(susp.heave) > 1e-6 ||
       Math.abs(susp.pitch) > 1e-6 ||
@@ -1319,6 +1416,7 @@ export class SteamTrainController {
       car.position.copy(posOut);
       car.quaternion.copy(quatOut);
     }
+    return kappa;
   }
 
   private applyWheelAndRodKinematics(): void {
@@ -1497,5 +1595,489 @@ export class SteamTrainController {
       Math.abs(e[13]) < 1e-6 &&
       Math.abs(e[14]) < 1e-6
     );
+  }
+
+  // -------------------------------------------------------------------------
+  // Hardware Mesh Consolidation & Animated Cab Firebox Glow (WebGPU TSL)
+  // -------------------------------------------------------------------------
+
+  private createUnifiedTrainHardwareMaterial(): THREE.MeshStandardNodeMaterial {
+    const mat = new THREE.MeshStandardNodeMaterial();
+    mat.name = 'TrainHardwareUnifiedTSL';
+    mat.roughness = 1.0;
+    mat.metalness = 1.0;
+    mat.envMapIntensity = 1.2;
+    mat.side = THREE.FrontSide;
+
+    const vPbr = varying(attribute('aTrainPbr', 'vec2'), 'vTrainPbr');
+    const baseRough = vPbr.x;
+    const baseMetal = vPbr.y;
+
+    // Subtle oiled-machinery micro-sheen across wheel spokes, steel tires & antique brass crankpins
+    const grain = sin(positionLocal.y.mul(48.0).add(positionLocal.z.mul(48.0)))
+      .mul(0.035)
+      .add(1.0);
+    mat.colorNode = vertexColor().rgb.mul(grain);
+    mat.roughnessNode = clamp(baseRough.add(float(1.0).sub(grain).mul(0.5)), 0.14, 0.82);
+    mat.metalnessNode = baseMetal;
+
+    const viewDir = normalize(cameraPosition.sub(positionWorld));
+    const oneMinus = float(1.0).sub(max(dot(normalWorld, viewDir), 0.0));
+    const rim = oneMinus.mul(oneMinus).mul(oneMinus);
+    mat.emissiveNode = vec3(0.08, 0.065, 0.05).mul(rim).mul(baseMetal.mul(0.6).add(0.4));
+
+    this.ownedMaterials.push(mat);
+    return mat;
+  }
+
+  private resolveHardwarePartPbr(
+    mat: THREE.Material | null,
+    outColor: THREE.Color,
+  ): [number, number] {
+    const name = (mat?.name ?? '').toLowerCase();
+    if (name.includes('brass')) {
+      outColor.setHex(0xcda557);
+      return [0.28, 0.90];
+    }
+    if (name.includes('steel') || name.includes('rail')) {
+      outColor.setHex(0x9098a4);
+      return [0.24, 0.90];
+    }
+    if (name.includes('iron') || name.includes('boiler')) {
+      outColor.setHex(0x25282e);
+      return [0.50, 0.68];
+    }
+    if (name.includes('crimson')) {
+      outColor.setHex(0x7c1418);
+      return [0.28, 0.22];
+    }
+    if (mat && 'color' in mat && (mat as THREE.MeshStandardMaterial).color) {
+      outColor.copy((mat as THREE.MeshStandardMaterial).color);
+    } else {
+      outColor.setHex(0x7c1418);
+    }
+    const rough =
+      mat && 'roughness' in mat && typeof (mat as THREE.MeshStandardMaterial).roughness === 'number'
+        ? (mat as THREE.MeshStandardMaterial).roughness
+        : 0.34;
+    const metal =
+      mat && 'metalness' in mat && typeof (mat as THREE.MeshStandardMaterial).metalness === 'number'
+        ? (mat as THREE.MeshStandardMaterial).metalness
+        : 0.25;
+    return [rough, metal];
+  }
+
+  private consolidateTrainHardwareMeshes(): void {
+    const { wheels, rods } = this.sockets;
+    const assemblies: THREE.Object3D[] = [
+      wheels.fl,
+      wheels.fr,
+      wheels.rl,
+      wheels.rr,
+      rods.left,
+      rods.right,
+    ];
+    for (let i = 0; i < this.auxWheels.length; i++) {
+      assemblies.push(this.auxWheels[i].node);
+    }
+
+    let hardwareMat: THREE.MeshStandardNodeMaterial | null = null;
+    for (let i = 0; i < assemblies.length; i++) {
+      const asm = assemblies[i];
+      if (!asm) continue;
+      hardwareMat = this.mergeHardwareAssembly(asm, hardwareMat);
+    }
+
+    // Also consolidate any unbatched identical-material static siblings on each car (e.g. procedural fallback)
+    const excluded = new Set<THREE.Object3D>([
+      wheels.fl,
+      wheels.fr,
+      wheels.rl,
+      wheels.rr,
+      rods.left,
+      rods.right,
+      this.sockets.chimney,
+      this.sockets.firebox,
+      this.sockets.headlamp,
+      this.sockets.cylinderL,
+      this.sockets.cylinderR,
+    ]);
+    if (this.sockets.passengerSeat) excluded.add(this.sockets.passengerSeat);
+    if (this.pistonLeft) excluded.add(this.pistonLeft);
+    if (this.pistonRight) excluded.add(this.pistonRight);
+    if (this.mainRodLeft) excluded.add(this.mainRodLeft);
+    if (this.mainRodRight) excluded.add(this.mainRodRight);
+    for (let i = 0; i < this.auxWheels.length; i++) {
+      excluded.add(this.auxWheels[i].node);
+    }
+    if (this.sockets.carriageLanterns) {
+      for (let i = 0; i < this.sockets.carriageLanterns.length; i++) {
+        excluded.add(this.sockets.carriageLanterns[i]);
+      }
+    }
+
+    this.mergeDuplicateStaticSiblings(this.sockets.locomotive, excluded, 'LocoStatic');
+    this.mergeDuplicateStaticSiblings(this.sockets.tender, excluded, 'TenderStatic');
+    this.mergeDuplicateStaticSiblings(this.sockets.carriage, excluded, 'CarriageStatic');
+  }
+
+  private mergeHardwareAssembly(
+    assembly: THREE.Object3D,
+    sharedMat: THREE.MeshStandardNodeMaterial | null,
+  ): THREE.MeshStandardNodeMaterial | null {
+    const meshes: THREE.Mesh[] = [];
+    assembly.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && !(obj instanceof THREE.SkinnedMesh)) {
+        if (!Array.isArray(obj.material) && obj.geometry) {
+          meshes.push(obj);
+        }
+      }
+    });
+    if (meshes.length < 2) return sharedMat;
+
+    assembly.updateMatrixWorld(true);
+    const invAsm = new THREE.Matrix4().copy(assembly.matrixWorld).invert();
+    const relMat = new THREE.Matrix4();
+    const normMat = new THREE.Matrix3();
+    const vTmp = new THREE.Vector3();
+    const colTmp = new THREE.Color();
+
+    let totalVerts = 0;
+    const prepared: Array<{
+      geo: THREE.BufferGeometry;
+      disposeTemp: boolean;
+      matrix: THREE.Matrix4;
+      r: number;
+      g: number;
+      b: number;
+      rough: number;
+      metal: number;
+    }> = [];
+
+    for (let i = 0; i < meshes.length; i++) {
+      const m = meshes[i];
+      const srcGeo = m.geometry;
+      const nonIdx = srcGeo.index ? srcGeo.toNonIndexed() : srcGeo;
+      const posAttr = nonIdx.getAttribute('position');
+      if (!posAttr || posAttr.count === 0) {
+        if (nonIdx !== srcGeo) nonIdx.dispose();
+        continue;
+      }
+      relMat.multiplyMatrices(invAsm, m.matrixWorld);
+      const [rough, metal] = this.resolveHardwarePartPbr(
+        m.material as THREE.Material | null,
+        colTmp,
+      );
+      prepared.push({
+        geo: nonIdx,
+        disposeTemp: nonIdx !== srcGeo,
+        matrix: relMat.clone(),
+        r: colTmp.r,
+        g: colTmp.g,
+        b: colTmp.b,
+        rough,
+        metal,
+      });
+      totalVerts += posAttr.count;
+    }
+
+    if (prepared.length < 2 || totalVerts === 0) {
+      for (let i = 0; i < prepared.length; i++) {
+        if (prepared[i].disposeTemp) prepared[i].geo.dispose();
+      }
+      return sharedMat;
+    }
+
+    const positions = new Float32Array(totalVerts * 3);
+    const normals = new Float32Array(totalVerts * 3);
+    const uvs = new Float32Array(totalVerts * 2);
+    const colors = new Float32Array(totalVerts * 3);
+    const pbrs = new Float32Array(totalVerts * 2);
+
+    let cursor = 0;
+    for (let pIdx = 0; pIdx < prepared.length; pIdx++) {
+      const p = prepared[pIdx];
+      const posAttr = p.geo.getAttribute('position');
+      const normAttr = p.geo.getAttribute('normal');
+      const uvAttr = p.geo.getAttribute('uv');
+      const count = posAttr.count;
+      normMat.getNormalMatrix(p.matrix);
+
+      for (let i = 0; i < count; i++) {
+        const o3 = (cursor + i) * 3;
+        const o2 = (cursor + i) * 2;
+        vTmp.set(posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i)).applyMatrix4(p.matrix);
+        positions[o3] = vTmp.x;
+        positions[o3 + 1] = vTmp.y;
+        positions[o3 + 2] = vTmp.z;
+
+        if (normAttr) {
+          vTmp.set(normAttr.getX(i), normAttr.getY(i), normAttr.getZ(i)).applyMatrix3(normMat);
+          const lenSq = vTmp.lengthSq();
+          if (lenSq > 1e-10) vTmp.divideScalar(Math.sqrt(lenSq));
+          else vTmp.set(0, 1, 0);
+        } else {
+          vTmp.set(0, 1, 0);
+        }
+        normals[o3] = vTmp.x;
+        normals[o3 + 1] = vTmp.y;
+        normals[o3 + 2] = vTmp.z;
+
+        if (uvAttr) {
+          uvs[o2] = uvAttr.getX(i);
+          uvs[o2 + 1] = uvAttr.getY(i);
+        }
+
+        colors[o3] = p.r;
+        colors[o3 + 1] = p.g;
+        colors[o3 + 2] = p.b;
+        pbrs[o2] = p.rough;
+        pbrs[o2 + 1] = p.metal;
+      }
+
+      cursor += count;
+      if (p.disposeTemp) p.geo.dispose();
+    }
+
+    const mergedGeo = new THREE.BufferGeometry();
+    mergedGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    mergedGeo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    mergedGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    mergedGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    mergedGeo.setAttribute('aTrainPbr', new THREE.BufferAttribute(pbrs, 2));
+    mergedGeo.computeBoundingBox();
+    mergedGeo.computeBoundingSphere();
+    this.ownedGeometries.push(mergedGeo);
+
+    const mat = sharedMat ?? this.createUnifiedTrainHardwareMaterial();
+    const mergedMesh = new THREE.Mesh(mergedGeo, mat);
+    mergedMesh.name = `${assembly.name || 'TrainHardware'}_Merged`;
+    mergedMesh.castShadow = false;
+    mergedMesh.receiveShadow = true;
+    mergedMesh.frustumCulled = true;
+
+    for (let i = 0; i < meshes.length; i++) {
+      const oldMesh = meshes[i];
+      if (oldMesh === assembly) {
+        oldMesh.geometry.dispose();
+        oldMesh.geometry = mergedGeo;
+        oldMesh.material = mat;
+      } else {
+        oldMesh.parent?.remove(oldMesh);
+        oldMesh.geometry.dispose();
+      }
+    }
+    if (!(assembly instanceof THREE.Mesh)) {
+      assembly.add(mergedMesh);
+    }
+    return mat;
+  }
+
+  private mergeDuplicateStaticSiblings(
+    carRoot: THREE.Object3D,
+    excluded: Set<THREE.Object3D>,
+    prefix: string,
+  ): void {
+    const groups = new Map<
+      string,
+      { mat: THREE.Material; castShadow: boolean; receiveShadow: boolean; meshes: THREE.Mesh[] }
+    >();
+
+    const visit = (node: THREE.Object3D) => {
+      if (excluded.has(node)) return;
+      const lower = (node.name ?? '').toLowerCase();
+      if (
+        lower.startsWith('socket_') ||
+        lower.startsWith('wheel_') ||
+        lower.startsWith('rod_') ||
+        lower.includes('engineer')
+      ) {
+        return;
+      }
+      if (node instanceof THREE.SkinnedMesh) return;
+      if (node instanceof THREE.Mesh && !Array.isArray(node.material) && node.geometry) {
+        const key = `${node.material.uuid}_${node.castShadow ? 1 : 0}_${node.receiveShadow ? 1 : 0}`;
+        let entry = groups.get(key);
+        if (!entry) {
+          entry = {
+            mat: node.material,
+            castShadow: node.castShadow,
+            receiveShadow: node.receiveShadow,
+            meshes: [],
+          };
+          groups.set(key, entry);
+        }
+        entry.meshes.push(node);
+      }
+      for (let i = 0; i < node.children.length; i++) {
+        visit(node.children[i]);
+      }
+    };
+    visit(carRoot);
+
+    carRoot.updateMatrixWorld(true);
+    const invCar = new THREE.Matrix4().copy(carRoot.matrixWorld).invert();
+    const relMat = new THREE.Matrix4();
+    const normMat = new THREE.Matrix3();
+    const vTmp = new THREE.Vector3();
+
+    let batchIdx = 0;
+    for (const entry of groups.values()) {
+      if (entry.meshes.length < 2) continue;
+
+      let totalVerts = 0;
+      let allHaveColor = true;
+      const parts: Array<{ geo: THREE.BufferGeometry; disposeTemp: boolean; matrix: THREE.Matrix4 }> = [];
+
+      for (let i = 0; i < entry.meshes.length; i++) {
+        const m = entry.meshes[i];
+        const srcGeo = m.geometry;
+        const nonIdx = srcGeo.index ? srcGeo.toNonIndexed() : srcGeo;
+        const posAttr = nonIdx.getAttribute('position');
+        if (!posAttr || posAttr.count === 0) {
+          if (nonIdx !== srcGeo) nonIdx.dispose();
+          continue;
+        }
+        if (!nonIdx.getAttribute('color')) allHaveColor = false;
+        relMat.multiplyMatrices(invCar, m.matrixWorld);
+        parts.push({ geo: nonIdx, disposeTemp: nonIdx !== srcGeo, matrix: relMat.clone() });
+        totalVerts += posAttr.count;
+      }
+
+      if (parts.length < 2 || totalVerts === 0) {
+        for (let i = 0; i < parts.length; i++) {
+          if (parts[i].disposeTemp) parts[i].geo.dispose();
+        }
+        continue;
+      }
+
+      const positions = new Float32Array(totalVerts * 3);
+      const normals = new Float32Array(totalVerts * 3);
+      const uvs = new Float32Array(totalVerts * 2);
+      const colors = allHaveColor ? new Float32Array(totalVerts * 3) : null;
+
+      let cursor = 0;
+      for (let pIdx = 0; pIdx < parts.length; pIdx++) {
+        const p = parts[pIdx];
+        const posAttr = p.geo.getAttribute('position');
+        const normAttr = p.geo.getAttribute('normal');
+        const uvAttr = p.geo.getAttribute('uv');
+        const colAttr = colors ? p.geo.getAttribute('color') : null;
+        const count = posAttr.count;
+        normMat.getNormalMatrix(p.matrix);
+
+        for (let i = 0; i < count; i++) {
+          const o3 = (cursor + i) * 3;
+          const o2 = (cursor + i) * 2;
+          vTmp.set(posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i)).applyMatrix4(p.matrix);
+          positions[o3] = vTmp.x;
+          positions[o3 + 1] = vTmp.y;
+          positions[o3 + 2] = vTmp.z;
+
+          if (normAttr) {
+            vTmp.set(normAttr.getX(i), normAttr.getY(i), normAttr.getZ(i)).applyMatrix3(normMat);
+            const lenSq = vTmp.lengthSq();
+            if (lenSq > 1e-10) vTmp.divideScalar(Math.sqrt(lenSq));
+            else vTmp.set(0, 1, 0);
+          } else {
+            vTmp.set(0, 1, 0);
+          }
+          normals[o3] = vTmp.x;
+          normals[o3 + 1] = vTmp.y;
+          normals[o3 + 2] = vTmp.z;
+
+          if (uvAttr) {
+            uvs[o2] = uvAttr.getX(i);
+            uvs[o2 + 1] = uvAttr.getY(i);
+          }
+          if (colors && colAttr) {
+            colors[o3] = colAttr.getX(i);
+            colors[o3 + 1] = colAttr.getY(i);
+            colors[o3 + 2] = colAttr.getZ(i);
+          }
+        }
+
+        cursor += count;
+        if (p.disposeTemp) p.geo.dispose();
+      }
+
+      const mergedGeo = new THREE.BufferGeometry();
+      mergedGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      mergedGeo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+      mergedGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      if (colors) {
+        mergedGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      }
+      mergedGeo.computeBoundingBox();
+      mergedGeo.computeBoundingSphere();
+      this.ownedGeometries.push(mergedGeo);
+
+      const mergedMesh = new THREE.Mesh(mergedGeo, entry.mat);
+      mergedMesh.name = `${prefix}_Merged_${batchIdx++}`;
+      mergedMesh.castShadow = entry.castShadow;
+      mergedMesh.receiveShadow = entry.receiveShadow;
+      mergedMesh.updateMatrix();
+      mergedMesh.matrixAutoUpdate = false;
+      carRoot.add(mergedMesh);
+
+      for (let i = 0; i < entry.meshes.length; i++) {
+        const old = entry.meshes[i];
+        old.parent?.remove(old);
+        old.geometry.dispose();
+      }
+    }
+  }
+
+  /**
+   * Mounts a compact flickering incandescent coal-ember firebox hearth inside `sockets.firebox`
+   * (zero extra PointLights; pairs seamlessly with App.ts's dynamic firebox PointLight!).
+   */
+  private installCabFireboxGlow(): void {
+    const firebox = this.sockets.firebox;
+    if (!firebox) return;
+
+    const geo = new THREE.SphereGeometry(0.18, 12, 8);
+    geo.scale(1.18, 0.72, 0.56);
+    this.ownedGeometries.push(geo);
+
+    const mat = new THREE.MeshBasicNodeMaterial();
+    mat.name = 'TrainFireboxGlowTSL';
+    mat.fog = false;
+    mat.lights = false;
+    mat.side = THREE.FrontSide;
+
+    const t = this.uFireboxTime;
+    const p = uv();
+    // Multi-frequency turbulent coal-bed flicker + forced-draft chuff flare
+    const waveA = sin(p.x.mul(14.0).add(t.mul(5.8)))
+      .mul(sin(p.y.mul(11.0).sub(t.mul(4.1))))
+      .mul(0.5)
+      .add(0.5);
+    const waveB = sin(p.x.mul(23.0).sub(p.y.mul(19.0)).add(t.mul(9.2)))
+      .mul(0.5)
+      .add(0.5);
+    const draftFlicker = sin(t.mul(7.4)).mul(0.09).add(sin(t.mul(16.2)).mul(0.05)).add(0.92);
+    const emberMix = clamp(waveA.mul(0.62).add(waveB.mul(0.38)), 0.0, 1.0);
+    const centerCore = smoothstep(0.08, 0.72, float(1.0).sub(p.y.sub(0.42).abs().mul(1.8)));
+
+    const deepCoal = vec3(0.42, 0.045, 0.008);
+    const brightOrange = vec3(1.25, 0.34, 0.045);
+    const whiteGold = vec3(1.65, 0.92, 0.28);
+
+    const baseGlow = mix(deepCoal, brightOrange, emberMix);
+    const hotCore = mix(baseGlow, whiteGold, smoothstep(0.62, 0.96, emberMix).mul(centerCore));
+    mat.colorNode = hotCore.mul(this.uFireboxHeat).mul(draftFlicker);
+    this.ownedMaterials.push(mat);
+
+    const hearth = new THREE.Mesh(geo, mat);
+    hearth.name = 'Train_FireboxEmberHearth';
+    hearth.position.set(0, -0.02, 0.02);
+    hearth.castShadow = false;
+    hearth.receiveShadow = false;
+    hearth.frustumCulled = true;
+    hearth.updateMatrix();
+    hearth.matrixAutoUpdate = false;
+    firebox.add(hearth);
+    this.fireboxEmberMesh = hearth;
   }
 }

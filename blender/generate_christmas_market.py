@@ -349,8 +349,16 @@ def bm_add_cylinder(
     rot: tuple[float, float, float] = (0.0, 0.0, 0.0),
     mat_idx: int = 0,
     cap_ends: bool = True,
+    scale: tuple[float, float, float] | None = None,
 ) -> list[bmesh.types.BMFace]:
-    mat = Matrix.Translation(Vector(center)) @ Euler(rot, "XYZ").to_matrix().to_4x4()
+    if scale is not None:
+        mat = (
+            Matrix.Translation(Vector(center))
+            @ Matrix.Diagonal((scale[0], scale[1], scale[2], 1.0))
+            @ Euler(rot, "XYZ").to_matrix().to_4x4()
+        )
+    else:
+        mat = Matrix.Translation(Vector(center)) @ Euler(rot, "XYZ").to_matrix().to_4x4()
     res = bmesh.ops.create_cone(
         bm,
         cap_ends=cap_ends,
@@ -722,24 +730,26 @@ def bm_add_snow_blanket_slope(
             x = -hw + width * ux
             # Scalloped wind-sculpted eave projection & organic pillow thickness
             scallop = 0.5 + 0.5 * math.sin(ux * math.pi * 7.0 + seed * 1.4) * math.cos(ux * math.pi * 3.0 - seed * 0.6)
-            drift = 0.16 * math.sin(ux * 11.0 + vy * 5.0 + seed) + 0.09 * math.cos(ux * 19.0 - vy * 8.0 + seed * 1.7)
-            edge_x = math.sin(math.pi * ux) ** 0.32
-            ridge_soft = 0.74 + 0.26 * (math.sin(math.pi * vy) ** 0.30)
+            drift = 0.14 * math.sin(ux * 11.0 + vy * 5.0 + seed) + 0.08 * math.cos(ux * 19.0 - vy * 8.0 + seed * 1.7)
+            edge_x = math.sin(math.pi * ux) ** 0.34
+            # Taper cornice overhang gently to zero at gable side verges so corners stay plump & rounded (no spiky flaps!)
+            corner_soft = math.sin(math.pi * ux) ** 0.55
+            ridge_soft = 0.78 + 0.22 * (math.sin(math.pi * vy) ** 0.32)
             # Soft rounded droop along gable side verges (ux near 0 or 1)
-            verge_drop = -0.045 * ((1.0 - edge_x) ** 1.4)
+            verge_drop = -0.028 * ((1.0 - edge_x) ** 1.4)
 
-            y_over = eave_dir * eave_curve * (0.09 + 0.13 * scallop)
+            y_over = eave_dir * eave_curve * corner_soft * (0.075 + 0.105 * scallop)
             y = -hl + slope_len * vy + y_over
 
             # Droop the scalloped snow cornice smoothly downward past the shingle eave
-            z_droop = -eave_curve * (0.075 + 0.095 * scallop) + verge_drop
-            t_local = thickness * (0.64 + 0.36 * edge_x) * ridge_soft * (1.0 + drift) + eave_curve * (0.055 * scallop)
+            z_droop = -eave_curve * (0.045 + 0.070 * scallop * corner_soft) + verge_drop
+            t_local = thickness * (0.68 + 0.32 * edge_x) * ridge_soft * (1.0 + drift) + eave_curve * corner_soft * (0.045 * scallop)
 
             if j == eave_j:
                 # Top rolls down toward cornice crest, underside tucks cleanly back under shingle eave
-                p_top = xf @ Vector((x, y - eave_dir * 0.020, z_droop + t_local * 0.88))
-                p_lip = xf @ Vector((x, y + eave_dir * (0.055 + 0.032 * scallop), z_droop + t_local * 0.38 - 0.025))
-                p_bot = xf @ Vector((x, y - eave_dir * (0.065 + 0.025 * scallop), z_droop - 0.030))
+                p_top = xf @ Vector((x, y - eave_dir * 0.018, z_droop + t_local * 0.90))
+                p_lip = xf @ Vector((x, y + eave_dir * (0.042 + 0.026 * scallop) * (0.35 + 0.65 * corner_soft), z_droop + t_local * 0.42 - 0.018))
+                p_bot = xf @ Vector((x, y - eave_dir * (0.055 + 0.020 * scallop), z_droop - 0.022))
                 top_row.append(bm.verts.new(p_top))
                 eave_lip_row.append(bm.verts.new(p_lip))
                 bot_row.append(bm.verts.new(p_bot))
@@ -812,6 +822,153 @@ def bm_add_snow_blanket_slope(
     return faces
 
 
+def bm_add_rivet_stud(
+    bm: bmesh.types.BMesh,
+    center: tuple[float, float, float],
+    radius: float = 0.012,
+    mat_idx: int = 0,
+) -> None:
+    """Ultra-lean 8-triangle domed octahedral rivet stud (5x leaner than UV spheres for small bolts/rivets)."""
+    cx, cy, cz = center
+    r = radius
+    v_xp = bm.verts.new(Vector((cx + r, cy, cz)))
+    v_xm = bm.verts.new(Vector((cx - r, cy, cz)))
+    v_yp = bm.verts.new(Vector((cx, cy + r, cz)))
+    v_ym = bm.verts.new(Vector((cx, cy - r, cz)))
+    v_zp = bm.verts.new(Vector((cx, cy, cz + r)))
+    v_zm = bm.verts.new(Vector((cx, cy, cz - r)))
+    for tri in (
+        (v_xp, v_yp, v_zp), (v_yp, v_xm, v_zp), (v_xm, v_ym, v_zp), (v_ym, v_xp, v_zp),
+        (v_yp, v_xp, v_zm), (v_xm, v_yp, v_zm), (v_ym, v_xm, v_zm), (v_xp, v_ym, v_zm),
+    ):
+        f = bm.faces.new(tri)
+        f.material_index = mat_idx
+
+
+def bm_add_aframe_chalkboard(
+    bm: bmesh.types.BMesh,
+    uv_layer,
+    center: tuple[float, float, float],
+    yaw: float = 0.0,
+    mat_wood: int = 0,
+    mat_dark: int = 1,
+    mat_chalk: int = 2,
+    mat_brass: int = 3,
+    mat_iron: int = 4,
+    mat_snow: int | None = None,
+) -> list[bmesh.types.BMFace]:
+    """
+    Build a detailed hinged 1898 wooden A-frame chalkboard menu easel with BOTH front (-Y local)
+    and rear (+Y local) slate faces mapped to exact [0, 1] x [0, 1] CanvasTexture (flipY=True) UVs!
+    Returns the list of chalkboard slate faces so callers can protect their UVs from box-UV overwrites.
+    """
+    cx, cy, cz = center
+    xf = Matrix.Translation(Vector((cx, cy, cz))) @ Euler((0.0, 0.0, yaw), "XYZ").to_matrix().to_4x4()
+
+    board_w = 0.70
+    board_h = 1.08
+    slate_w = 0.56
+    slate_h = 0.84
+    tilt = 0.19  # ~11 deg outward splay per leaf
+    top_z = 1.08
+    chalk_faces: list[bmesh.types.BMFace] = []
+
+    def add_local_box(loc: Vector, size: tuple[float, float, float], rx: float, mat_i: int) -> None:
+        m = xf @ Matrix.Translation(loc) @ Euler((rx, 0.0, 0.0), "XYZ").to_matrix().to_4x4() @ Matrix.Diagonal((size[0], size[1], size[2], 1.0))
+        res = bmesh.ops.create_cube(bm, size=1.0, matrix=m)
+        for f in {fc for v in res["verts"] for fc in v.link_faces}:
+            f.material_index = mat_i
+
+    # Build both hinged leaves: side=-1 faces front (-Y local -> visitors), side=+1 faces rear (+Y local)
+    for side in (-1.0, 1.0):
+        # Hinge pivot sits at (0, 0, top_z); leaf extends downward to ground with leg extensions
+        rx = side * tilt  # side=-1 -> -0.19 tilts bottom toward -Y; side=+1 -> +0.19 tilts bottom toward +Y
+        rot_leaf = Euler((rx, 0.0, 0.0), "XYZ").to_matrix().to_4x4()
+        leaf_xf = xf @ Matrix.Translation(Vector((0.0, 0.0, top_z))) @ rot_leaf
+
+        # Wooden outer mortised stiles (left & right legs extending 0.14m below frame to ground)
+        for sx in (-1.0, 1.0):
+            m_leg = leaf_xf @ Matrix.Translation(Vector((sx * (board_w * 0.5 - 0.035), side * 0.022, -board_h * 0.5))) @ Matrix.Diagonal((0.068, 0.044, board_h, 1.0))
+            res_l = bmesh.ops.create_cube(bm, size=1.0, matrix=m_leg)
+            for f in {fc for v in res_l["verts"] for fc in v.link_faces}:
+                f.material_index = mat_dark
+
+        # Top & bottom cross-rails + recessed spruce backing board
+        for rz_loc, rh in [(-0.045, 0.072), (-0.915, 0.075)]:
+            m_r = leaf_xf @ Matrix.Translation(Vector((0.0, side * 0.022, rz_loc))) @ Matrix.Diagonal((board_w - 0.04, 0.044, rh, 1.0))
+            res_r = bmesh.ops.create_cube(bm, size=1.0, matrix=m_r)
+            for f in {fc for v in res_r["verts"] for fc in v.link_faces}:
+                f.material_index = mat_dark
+
+        m_back = leaf_xf @ Matrix.Translation(Vector((0.0, side * 0.014, -0.48))) @ Matrix.Diagonal((slate_w + 0.02, 0.018, slate_h + 0.02, 1.0))
+        res_b = bmesh.ops.create_cube(bm, size=1.0, matrix=m_back)
+        for f in {fc for v in res_b["verts"] for fc in v.link_faces}:
+            f.material_index = mat_wood
+
+        # Closed 3D Manifold Slate Slab (0.012m thick, outer face at side * 0.050 -> proud of frame & backing!)
+        # Being a closed manifold solid guarantees `recalc_face_normals` ALWAYS points the front face strictly OUTWARD
+        # (zero backface culling in WebGPU FrontSide!). Exact [0,1]x[0,1] CanvasTexture (flipY=True) UVs on outward face!
+        hw_s = slate_w * 0.5
+        z_bot = -0.48 - slate_h * 0.5
+        z_top = -0.48 + slate_h * 0.5
+        y_out = side * 0.050
+        y_in = side * 0.038
+
+        if side < 0.0:
+            # Front (-Y local): viewer facing +Y sees -X on left, +X on right; CCW outward face = -Y
+            o_bl = bm.verts.new(leaf_xf @ Vector((-hw_s, y_out, z_bot)))
+            o_br = bm.verts.new(leaf_xf @ Vector((hw_s, y_out, z_bot)))
+            o_tr = bm.verts.new(leaf_xf @ Vector((hw_s, y_out, z_top)))
+            o_tl = bm.verts.new(leaf_xf @ Vector((-hw_s, y_out, z_top)))
+            i_bl = bm.verts.new(leaf_xf @ Vector((-hw_s, y_in, z_bot)))
+            i_br = bm.verts.new(leaf_xf @ Vector((hw_s, y_in, z_bot)))
+            i_tr = bm.verts.new(leaf_xf @ Vector((hw_s, y_in, z_top)))
+            i_tl = bm.verts.new(leaf_xf @ Vector((-hw_s, y_in, z_top)))
+        else:
+            # Rear (+Y local): viewer facing -Y sees +X on left, -X on right; CCW outward face = +Y
+            o_bl = bm.verts.new(leaf_xf @ Vector((hw_s, y_out, z_bot)))
+            o_br = bm.verts.new(leaf_xf @ Vector((-hw_s, y_out, z_bot)))
+            o_tr = bm.verts.new(leaf_xf @ Vector((-hw_s, y_out, z_top)))
+            o_tl = bm.verts.new(leaf_xf @ Vector((hw_s, y_out, z_top)))
+            i_bl = bm.verts.new(leaf_xf @ Vector((hw_s, y_in, z_bot)))
+            i_br = bm.verts.new(leaf_xf @ Vector((-hw_s, y_in, z_bot)))
+            i_tr = bm.verts.new(leaf_xf @ Vector((-hw_s, y_in, z_top)))
+            i_tl = bm.verts.new(leaf_xf @ Vector((hw_s, y_in, z_top)))
+
+        f_front = bm.faces.new((o_bl, o_br, o_tr, o_tl))
+        f_back = bm.faces.new((i_tl, i_tr, i_br, i_bl))
+        f_s0 = bm.faces.new((o_bl, i_bl, i_br, o_br))
+        f_s1 = bm.faces.new((o_br, i_br, i_tr, o_tr))
+        f_s2 = bm.faces.new((o_tr, i_tr, i_tl, o_tl))
+        f_s3 = bm.faces.new((o_tl, i_tl, i_bl, o_bl))
+        slab_faces = [f_front, f_back, f_s0, f_s1, f_s2, f_s3]
+        for sf in slab_faces:
+            sf.material_index = mat_chalk
+        # Blender UV v -> glTF (1 - v); CanvasTexture (flipY=True) puts canvas top at glTF v=1 -> Blender v=0!
+        cb_uvs = [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]
+        for li, lp in enumerate(f_front.loops):
+            lp[uv_layer].uv = cb_uvs[li]
+        # Map thin 1.2cm slate edges & hidden back face to clean dark slate corner UV (no stretched chalk text!)
+        for sf in slab_faces[1:]:
+            for lp in sf.loops:
+                lp[uv_layer].uv = (0.08, 0.08)
+        chalk_faces.extend(slab_faces)
+
+    # Top brass hinges & side forged-iron folding spreader chain links
+    for hx in (-0.24, 0.24):
+        add_local_box(Vector((hx, 0.0, top_z + 0.01)), (0.065, 0.055, 0.025), 0.0, mat_brass)
+    for sx in (-1.0, 1.0):
+        p0 = xf @ Vector((sx * (board_w * 0.5 - 0.02), -0.14, 0.36))
+        p1 = xf @ Vector((sx * (board_w * 0.5 - 0.02), 0.14, 0.36))
+        bm_add_bar(bm, (p0.x, p0.y, p0.z), (p1.x, p1.y, p1.z), width=0.012, thickness=0.012, mat_idx=mat_iron)
+
+    # Optional subtle rounded snow cap resting atop the wooden hinge ridge
+    if mat_snow is not None:
+        add_local_box(Vector((0.0, 0.0, top_z + 0.035)), (board_w - 0.04, 0.09, 0.04), 0.0, mat_snow)
+
+    return chalk_faces
+
+
 def bm_add_icicle_cluster(
     bm: bmesh.types.BMesh,
     p0: tuple[float, float, float],
@@ -824,8 +981,9 @@ def bm_add_icicle_cluster(
     max_rad: float = 0.022,
 ) -> list[bmesh.types.BMFace]:
     """
-    Generate natural clusters of tapered crystalline hanging icicles along line p0 -> p1.
-    Each cluster has a primary long icicle flanked by 1-2 shorter spears with a subtle melt taper.
+    Generate natural clusters of slender, tapering translucent crystalline hanging icicles
+    along line p0 -> p1. Uses crisp 4-sided 2-ring melt-tapered crystal spears (12 tris/spear)
+    for photorealistic silhouette variety at 3x lower triangle cost!
     """
     rng = random.Random(seed)
     v0, v1 = Vector(p0), Vector(p1)
@@ -839,40 +997,38 @@ def bm_add_icicle_cluster(
         u_base = (ci + 0.5) / num_clusters + rng.uniform(-0.28, 0.28) / num_clusters
         u_base = max(0.03, min(0.97, u_base))
         c_pos = v0.lerp(v1, u_base)
-        n_spears = rng.choice([2, 3, 3])
-        hero_len = rng.uniform(min_len + (max_len - min_len) * 0.42, max_len)
+        n_spears = rng.choice([2, 2, 3])
+        hero_len = rng.uniform(min_len + (max_len - min_len) * 0.38, max_len)
 
         for si in range(n_spears):
             if si == 0:
                 offset = 0.0
                 ic_len = hero_len
-                ic_r = rng.uniform(max_rad * 0.72, max_rad)
+                ic_r = rng.uniform(max_rad * 0.68, max_rad)
             else:
                 side = -1.0 if si == 1 else 1.0
-                offset = side * rng.uniform(0.035, 0.088)
-                ic_len = hero_len * rng.uniform(0.38, 0.72)
-                ic_r = max_rad * rng.uniform(0.45, 0.72)
+                offset = side * rng.uniform(0.032, 0.078)
+                ic_len = hero_len * rng.uniform(0.35, 0.72)
+                ic_r = max_rad * rng.uniform(0.42, 0.68)
 
             pos = c_pos + tangent * offset
-            # 3-ring crystalline icicle profile: broad frozen root -> subtle melt waist -> needle point
-            prof = [
-                (0.002, -ic_len),
-                (ic_r * 0.34, -ic_len * 0.48),
-                (ic_r * 0.68, -ic_len * 0.18),
-                (ic_r * 1.00, 0.025),
-            ]
-            faces.extend(
-                bm_add_lathe(
-                    bm,
-                    prof,
-                    center=(pos.x, pos.y, pos.z),
-                    segments=5,
-                    rot=(0.0, 0.0, rng.uniform(0.0, 1.25)),
-                    mat_idx=mat_idx,
-                    cap_bottom=False,
-                    cap_top=True,
-                )
-            )
+            # Slender crystalline 2-ring tapered icicle (broad frozen collar -> pinched waist -> needle tip)
+            ang0 = rng.uniform(0.0, math.pi * 0.5)
+            r_top = []
+            r_mid = []
+            for k in range(4):
+                a = ang0 + k * (math.pi * 0.5)
+                ca, sa = math.cos(a), math.sin(a)
+                r_top.append(bm.verts.new(Vector((pos.x + ic_r * ca, pos.y + ic_r * sa, pos.z + 0.022))))
+                r_mid.append(bm.verts.new(Vector((pos.x + ic_r * 0.44 * ca, pos.y + ic_r * 0.44 * sa, pos.z - ic_len * 0.36))))
+            v_tip = bm.verts.new(Vector((pos.x, pos.y, pos.z - ic_len)))
+            for k in range(4):
+                nk = (k + 1) % 4
+                f0 = bm.faces.new((r_top[k], r_mid[k], r_mid[nk], r_top[nk]))
+                f0.material_index = mat_idx
+                f1 = bm.faces.new((r_mid[k], v_tip, r_mid[nk]))
+                f1.material_index = mat_idx
+                faces.extend((f0, f1))
     return faces
 
 
@@ -889,8 +1045,9 @@ def bm_add_pine_wreath(
     mat_bulb: int | None = None,
 ) -> None:
     """
-    Build a lush tufted evergreen pine wreath with a sculpted crimson velvet double-loop bow,
-    hanging notched ribbon tails, and optional gold baubles / warm fairy pips.
+    Build a lush, feathered evergreen pine wreath with overlapping swept needle sprig tufts
+    (zero blocky spheres!), a sculpted crimson velvet double-loop bow with notched tails,
+    and delicate golden berries / warm fairy pips (~420 tris vs 1,520 tris previously!).
     facing: '-Y' (front chalet / smokebox), '+Y' (rear), '+X' (right gable), '-X' (left gable).
     """
     rng = random.Random(seed)
@@ -916,69 +1073,81 @@ def bm_add_pine_wreath(
         v_dir = Vector((0.0, 0.0, 1.0))
         bow_yaw = -math.pi * 0.5
 
-    # Core evergreen ring with subtle organic radial variation
-    n_pts = 18
+    # Core evergreen bough ring with organic thickness ripple
+    n_pts = 10
     ring_pts = []
     ring_rads = []
     for i in range(n_pts):
         ang = 2.0 * math.pi * i / n_pts
-        rr = radius * (1.0 + 0.05 * math.sin(ang * 3.0 + seed))
+        rr = radius * (1.0 + 0.045 * math.sin(ang * 3.0 + seed))
         ring_pts.append(c + u_dir * (rr * math.cos(ang)) + v_dir * (rr * math.sin(ang)))
-        ring_rads.append(tube_r * rng.uniform(0.86, 1.15))
-    bm_add_tube_along_points(bm, ring_pts, radius=ring_rads, segments=6, closed=True, mat_idx=mat_needles)
+        ring_rads.append(tube_r * rng.uniform(0.84, 1.16))
+    bm_add_tube_along_points(bm, ring_pts, radius=ring_rads, segments=4, closed=True, mat_idx=mat_needles)
 
-    # Staggered protruding fir-sprig needle tufts for authentic bushy wreath silhouette
-    n_tufts = 12
+    # 8 overlapping tangential swept feathery spruce sprig tufts around outer wreath silhouette
+    n_tufts = 8
     for ti in range(n_tufts):
-        ang = 2.0 * math.pi * ti / n_tufts + rng.uniform(-0.12, 0.12)
-        radial = u_dir * math.cos(ang) + v_dir * math.sin(ang)
-        tp = c + radial * (radius + tube_r * 0.42) + n_dir * (tube_r * 0.35)
-        bm_add_sphere(
-            bm,
-            (tp.x, tp.y, tp.z),
-            tube_r * 0.78,
-            u_segs=6,
-            v_segs=4,
-            scale=(1.0, 1.0, 1.0),
-            mat_idx=mat_needles,
-        )
+        ang = 2.0 * math.pi * ti / n_tufts + rng.uniform(-0.10, 0.10)
+        rad_v = u_dir * math.cos(ang) + v_dir * math.sin(ang)
+        tan_v = -u_dir * math.sin(ang) + v_dir * math.cos(ang)
+        dir_s = (tan_v * 0.72 + rad_v * 0.62 + n_dir * 0.30).normalized()
+        s_len = tube_r * 2.55
+        s_w = tube_r * 0.66
+        p_base = c + rad_v * (radius - tube_r * 0.15) + n_dir * (tube_r * 0.20)
+        p_mid = p_base + dir_s * (s_len * 0.55)
+        p_tip = p_base + dir_s * s_len
+        side_v = dir_s.cross(n_dir)
+        if side_v.length < 1e-4:
+            side_v = rad_v
+        else:
+            side_v.normalize()
+        v_b = bm.verts.new(p_base)
+        v_m0 = bm.verts.new(p_mid + side_v * s_w)
+        v_m1 = bm.verts.new(p_mid + n_dir * (s_w * 0.75))
+        v_m2 = bm.verts.new(p_mid - side_v * s_w)
+        v_m3 = bm.verts.new(p_mid - n_dir * (s_w * 0.55))
+        v_t = bm.verts.new(p_tip)
+        m_ring = [v_m0, v_m1, v_m2, v_m3]
+        for k in range(4):
+            nk = (k + 1) % 4
+            f0 = bm.faces.new((v_b, m_ring[nk], m_ring[k]))
+            f1 = bm.faces.new((m_ring[k], m_ring[nk], v_t))
+            f0.material_index = mat_needles
+            f1.material_index = mat_needles
 
     # Sculpted Crimson Velvet Double-Loop Bow + Center Knot + Flowing Ribbon Tails at bottom
     bow_c = c - v_dir * (radius * 0.94) + n_dir * (tube_r * 0.95)
     bw = radius * 0.44
-    bm_add_sphere(bm, (bow_c.x, bow_c.y, bow_c.z), bw * 0.24, u_segs=8, v_segs=6, mat_idx=mat_bow)
+    bm_add_rivet_stud(bm, (bow_c.x, bow_c.y, bow_c.z), bw * 0.25, mat_idx=mat_bow)
     for side in (-1.0, 1.0):
-        # Plump ribbon loop
-        lp = bow_c + u_dir * (side * bw * 0.62) + v_dir * (bw * 0.14)
+        lp = bow_c + u_dir * (side * bw * 0.58) + v_dir * (bw * 0.12)
         bm_add_box(
             bm,
             (lp.x, lp.y, lp.z),
-            (bw * 0.95, bw * 0.34, bw * 0.52),
+            (bw * 0.92, bw * 0.30, bw * 0.48),
             rot=(0.0, side * -0.22, bow_yaw),
             mat_idx=mat_bow,
-            bevel=bw * 0.08,
         )
-        # Flowing ribbon tail hanging downward
-        tail_p = bow_c + u_dir * (side * bw * 0.38) - v_dir * (bw * 0.88) + n_dir * 0.01
+        tail_p = bow_c + u_dir * (side * bw * 0.36) - v_dir * (bw * 0.85) + n_dir * 0.01
         bm_add_box(
             bm,
             (tail_p.x, tail_p.y, tail_p.z),
-            (bw * 0.32, bw * 0.14, bw * 1.45),
+            (bw * 0.30, bw * 0.12, bw * 1.40),
             rot=(0.0, side * 0.24, bow_yaw),
             mat_idx=mat_bow,
         )
 
-    # Optional golden berries / baubles and warm fairy bulbs tucked into the pine boughs
+    # Delicate golden berries & warm micro fairy pips tucked into the pine boughs
     if mat_gold is not None:
         for gi in range(6):
             ga = gi * (math.pi / 3.0) + 0.35
-            gp = c + (u_dir * math.cos(ga) + v_dir * math.sin(ga)) * radius + n_dir * (tube_r * 0.85)
-            bm_add_sphere(bm, (gp.x, gp.y, gp.z), max(0.024, tube_r * 0.46), u_segs=7, v_segs=5, mat_idx=mat_gold)
+            gp = c + (u_dir * math.cos(ga) + v_dir * math.sin(ga)) * radius + n_dir * (tube_r * 0.86)
+            bm_add_rivet_stud(bm, (gp.x, gp.y, gp.z), max(0.022, tube_r * 0.42), mat_idx=mat_gold)
     if mat_bulb is not None:
-        for bi in range(6):
-            ba = bi * (math.pi / 3.0) + 0.88
+        for bi in range(5):
+            ba = bi * (2.0 * math.pi / 5.0) + 0.72
             bp = c + (u_dir * math.cos(ba) + v_dir * math.sin(ba)) * (radius * 0.96) + n_dir * (tube_r * 0.92)
-            bm_add_sphere(bm, (bp.x, bp.y, bp.z), max(0.020, tube_r * 0.36), u_segs=6, v_segs=5, mat_idx=mat_bulb)
+            bm_add_rivet_stud(bm, (bp.x, bp.y, bp.z), max(0.016, tube_r * 0.30), mat_idx=mat_bulb)
 
 
 def bm_add_scalloped_fascia(
@@ -2140,6 +2309,9 @@ def create_train_materials(tex_cache: dict[str, tuple[np.ndarray, np.ndarray, np
     mats["Mat_WarmBulb"] = make_pbr_material(
         "Mat_WarmBulb", (1.0, 0.90, 0.66), metallic=0.0, roughness=0.15, emission_color=(1.0, 0.78, 0.40), emission_strength=7.5
     )
+    mats["Mat_FrostedWindow"] = make_pbr_material(
+        "Mat_FrostedWindow", (0.98, 0.76, 0.36), metallic=0.0, roughness=0.22, ior=1.52, emission_color=(1.0, 0.68, 0.24), emission_strength=2.6
+    )
     mats["Mat_VelvetRed"] = make_pbr_material("Mat_VelvetRed", (0.50, 0.05, 0.08), metallic=0.0, roughness=0.88)
     mats["Mat_FirNeedles"] = make_pbr_material("Mat_FirNeedles", (0.06, 0.22, 0.09), metallic=0.0, roughness=0.72)
     mats["Mat_GlassBauble_Gold"] = make_pbr_material(
@@ -2422,7 +2594,7 @@ class PlazaField:
 # =============================================================================
 
 def build_plaza_ground(field: PlazaField, mats: dict[str, bpy.types.Material], col: bpy.types.Collection) -> bpy.types.Object:
-    n = 80
+    n = 56
     half = 30.6
     xs_1d = np.linspace(-half, half, n + 1)
     zs_1d = np.linspace(-half, half, n + 1)
@@ -2505,7 +2677,7 @@ def build_track(track_data: dict, mats: dict[str, bpy.types.Material], col: bpy.
         t = (pts_b[(i + 1) % n] - pts_b[(i - 1) % n]).normalized()
         tangents_b.append(t)
 
-    # 1. Gravel Ballast Bed (trapezoidal cross-section y=0.0..0.055)
+    # 1. Gravel Ballast Bed (trapezoidal cross-section y=0.0..0.055; 128 smooth segments)
     bm_bal = bmesh.new()
     ballast_profile = [
         (-0.84, -0.02),
@@ -2513,7 +2685,9 @@ def build_track(track_data: dict, mats: dict[str, bpy.types.Material], col: bpy.
         (0.58, 0.055),
         (0.84, -0.02),
     ]
-    bm_add_extruded_profile(bm_bal, pts_b, tangents_b, ballast_profile, closed=True, mat_idx=0, uv_scale_u=0.6, uv_scale_v=1.5)
+    pts_bal = pts_b[::2]
+    tans_bal = tangents_b[::2]
+    bm_add_extruded_profile(bm_bal, pts_bal, tans_bal, ballast_profile, closed=True, mat_idx=0, uv_scale_u=0.6, uv_scale_v=1.5)
     create_mesh_object(
         "TrackBallast",
         bm_bal,
@@ -2523,10 +2697,10 @@ def build_track(track_data: dict, mats: dict[str, bpy.types.Material], col: bpy.
         keep_existing_uv=True,
     )
 
-    # 2. Timber Sleepers + Iron Tie-Plates (spaced ~0.60m along closed loop)
+    # 2. Timber Sleepers + Iron Tie-Plates (spaced ~0.86m along closed loop)
     bm_slp = bmesh.new()
     total_len = track_data["_total_len"]
-    num_sleepers = int(round(total_len / 0.60))
+    num_sleepers = int(round(total_len / 0.86))
     # Build cumulative lengths along pts_b
     cum = [0.0]
     for i in range(n):
@@ -2551,11 +2725,12 @@ def build_track(track_data: dict, mats: dict[str, bpy.types.Material], col: bpy.
         yaw = math.atan2(tan.y, tan.x)
         # Sleeper timber: length 1.18m perpendicular to track (local Y), width 0.16m along track (local X)
         bm_add_box(bm_slp, (pos.x, pos.y, 0.062), (0.155, 1.18, 0.066), rot=(0.0, 0.0, yaw), mat_idx=0)
-        # Twin cast-iron rail tie plates at +-half_gauge
-        right = Vector((tan.y, -tan.x, 0.0))
-        for side_s in (-1.0, 1.0):
-            tp = pos + right * (side_s * TRACK_GAUGE * 0.5)
-            bm_add_box(bm_slp, (tp.x, tp.y, 0.098), (0.11, 0.095, 0.010), rot=(0.0, 0.0, yaw), mat_idx=1)
+        # Twin cast-iron rail tie plates at +-half_gauge (on alternate sleepers to stay lean)
+        if k % 2 == 0:
+            right = Vector((tan.y, -tan.x, 0.0))
+            for side_s in (-1.0, 1.0):
+                tp = pos + right * (side_s * TRACK_GAUGE * 0.5)
+                bm_add_box(bm_slp, (tp.x, tp.y, 0.098), (0.11, 0.095, 0.010), rot=(0.0, 0.0, yaw), mat_idx=1)
 
     create_mesh_object(
         "TrackSleepers",
@@ -2568,27 +2743,28 @@ def build_track(track_data: dict, mats: dict[str, bpy.types.Material], col: bpy.
 
     # 3. Twin Extruded Steel I-Profile (Vignoles) Rails at exact gauge 0.75m, railhead top y = 0.160m
     bm_rails = bmesh.new()
-    # I-profile (centered at rail centerline, z from 0.095 to exact 0.160)
+    # Lean 6-vertex Vignoles rail profile (exact 0.75m gauge, railhead top exact 0.160m)
     rail_cross = [
         (-0.028, 0.095),
-        (-0.028, 0.104),
-        (-0.008, 0.110),
-        (-0.008, 0.138),
-        (-0.019, 0.145),
-        (-0.017, 0.158),
-        (-0.009, 0.160),
-        (0.009, 0.160),
-        (0.017, 0.158),
-        (0.019, 0.145),
-        (0.008, 0.138),
-        (0.008, 0.110),
-        (0.028, 0.104),
+        (-0.010, 0.118),
+        (-0.016, 0.160),
+        (0.016, 0.160),
+        (0.010, 0.118),
         (0.028, 0.095),
     ]
     half_g = TRACK_GAUGE * 0.5
+    # 192 smooth spline segments for rails (still exact 0.75m gauge & 0.160m railhead contact!)
+    n_rail = 192
+    pts_r = []
+    for ri in range(n_rail):
+        f_idx = (ri / n_rail) * n
+        i0 = int(f_idx) % n
+        i1 = (i0 + 1) % n
+        pts_r.append(pts_b[i0].lerp(pts_b[i1], f_idx - int(f_idx)))
+    tans_r = [(pts_r[(ri + 1) % n_rail] - pts_r[(ri - 1) % n_rail]).normalized() for ri in range(n_rail)]
     for side_s in (-1.0, 1.0):
         offset_prof = [(ox + side_s * half_g, oz) for ox, oz in rail_cross]
-        bm_add_extruded_profile(bm_rails, pts_b, tangents_b, offset_prof, closed=True, mat_idx=0, uv_scale_u=1.0, uv_scale_v=1.0)
+        bm_add_extruded_profile(bm_rails, pts_r, tans_r, offset_prof, closed=True, mat_idx=0, uv_scale_u=1.0, uv_scale_v=1.0)
 
     create_mesh_object(
         "TrackRails",
@@ -2649,26 +2825,15 @@ def _build_fachwerk_house_bm(
     bm_add_snow_blanket_slope(
         bm,
         center=(door_x, fy - 0.34, 2.44),
-        width=1.70,
-        slope_len=0.70,
+        width=1.68,
+        slope_len=0.68,
         thickness=0.11,
         rot=(0.22, 0.0, 0.0),
         eave_dir=-1.0,
-        nx=6,
-        ny=3,
+        nx=3,
+        ny=2,
         seed=seed + 3,
         mat_idx=4,
-    )
-    bm_add_icicle_cluster(
-        bm,
-        (door_x - 0.72, fy - 0.64, 2.34),
-        (door_x + 0.72, fy - 0.64, 2.34),
-        num_clusters=3,
-        seed=seed + 5,
-        mat_idx=9,
-        min_len=0.12,
-        max_len=0.28,
-        max_rad=0.016,
     )
 
     # Banked organic snowdrifts tucked along stone foundation plinth (leaving shoveled clearing at door)
@@ -2681,7 +2846,7 @@ def _build_fachwerk_house_bm(
             width=rng.uniform(0.72, 0.94),
             height=rng.uniform(0.36, 0.52),
             outward_dir=(0.0, -1.0),
-            segments=7,
+            segments=3,
             seed=seed + 11,
             mat_idx=4,
         )
@@ -2694,12 +2859,12 @@ def _build_fachwerk_house_bm(
             width=rng.uniform(0.72, 0.94),
             height=rng.uniform(0.36, 0.52),
             outward_dir=(0.0, -1.0),
-            segments=7,
+            segments=3,
             seed=seed + 17,
             mat_idx=4,
         )
 
-    # Upper jettied plaster stories (+0.20m overhang per first jet)
+    # Upper jettied plaster stories (+0.24m overhang)
     jet = 0.24
     upper_w = width + 0.04
     upper_d = depth + jet
@@ -2709,27 +2874,75 @@ def _build_fachwerk_house_bm(
     bm_add_box(bm, (0.0, upper_cy, h_ground + upper_h * 0.5), (upper_w, upper_d, upper_h), mat_idx=plaster_idx)
 
     # Corbel brackets under overhang
-    n_corbels = max(4, int(width // 1.4) + 1)
+    n_corbels = max(3, int(width // 2.3) + 1)
     for ci in range(n_corbels):
         cx = -width * 0.45 + (width * 0.90) * (ci / max(1, n_corbels - 1))
         bm_add_box(bm, (cx, fy - 0.12, h_ground - 0.16), (0.16, 0.32, 0.32), rot=(0.45, 0.0, 0.0), mat_idx=1)
 
+    # Helper for recessed wooden window frames, 3D mullions, projecting drip lintel & rounded snow-sill ledge!
+    def _add_recessed_window(
+        wx: float,
+        wall_y: float,
+        wz: float,
+        win_w: float,
+        win_h: float,
+        is_lit: bool,
+        add_shutters: bool = True,
+        full_mullions: bool = False,
+    ) -> None:
+        hw, hh = win_w * 0.5, win_h * 0.5
+        fr_t = 0.090
+        frame_y = wall_y - 0.070
+        frame_d = 0.150
+        # Unified recessed timber header drip-lintel + left/right casing jambs + projecting wooden sill (real shadow depth!)
+        bm_add_box(bm, (wx, wall_y - 0.095, wz + hh + fr_t * 0.55), (win_w + 0.28, 0.20, fr_t * 1.15), mat_idx=1)
+        bm_add_box(bm, (wx - hw - fr_t * 0.5, frame_y, wz), (fr_t, frame_d, win_h), mat_idx=1)
+        bm_add_box(bm, (wx + hw + fr_t * 0.5, frame_y, wz), (fr_t, frame_d, win_h), mat_idx=1)
+        bm_add_box(bm, (wx, wall_y - 0.105, wz - hh - fr_t * 0.55), (win_w + 0.28, 0.22, fr_t * 1.15), mat_idx=8)
+        # Soft rounded snow-ledge cushion resting atop the projecting wooden sill
+        bm_add_cylinder(
+            bm,
+            (wx, wall_y - 0.135, wz - hh - fr_t * 0.02),
+            0.052,
+            0.046,
+            win_w + 0.18,
+            segments=5 if full_mullions else 4,
+            rot=(0.0, math.pi * 0.5, 0.0),
+            mat_idx=4,
+        )
+        # Crisp 3D dark-timber casement cross-mullions on close-up ground shopfront windows (upper panes use TSL muntins!)
+        if full_mullions:
+            mull_y = wall_y - 0.052
+            bm_add_box(bm, (wx, mull_y, wz), (0.046, 0.045, win_h), mat_idx=1)
+            bm_add_box(bm, (wx, mull_y, wz + hh * 0.24), (win_w, 0.045, 0.046), mat_idx=1)
+        # Recessed frosted glowing (or quiet twilight) glass pane cleanly inside casing (zero z-fighting!)
+        q_y = wall_y - 0.028
+        v0 = bm.verts.new(Vector((wx - hw, q_y, wz - hh)))
+        v1 = bm.verts.new(Vector((wx + hw, q_y, wz - hh)))
+        v2 = bm.verts.new(Vector((wx + hw, q_y, wz + hh)))
+        v3 = bm.verts.new(Vector((wx - hw, q_y, wz + hh)))
+        wf = bm.faces.new((v0, v1, v2, v3))
+        wf.material_index = 5 if is_lit else 10
+        apply_face_unit_uv(wf, uv_layer)
+        # Framed open green wooden shutters flanking upper windows
+        if add_shutters:
+            sh_w = win_w * 0.43
+            for ss in (-1.0, 1.0):
+                sh_cx = wx + ss * (hw + sh_w * 0.5 + 0.10)
+                bm_add_box(bm, (sh_cx, wall_y - 0.06, wz), (sh_w, 0.05, win_h), mat_idx=6)
+
     # Protruding 3D Fachwerk half-timbering on front face
     beam_d = 0.10
     beam_w = 0.16
-    bays = max(3, int(round(width / 2.2)))
+    bays = max(2, int(round(width / 2.65)))
     for st in range(stories - 1):
         z0 = h_ground + st * h_story
         z1 = z0 + h_story
-        # Horizontal sill & wall plate beams
         bm_add_box(bm, (0.0, upper_fy - 0.02, z0 + 0.07), (upper_w + 0.04, beam_d, beam_w), mat_idx=1)
         bm_add_box(bm, (0.0, upper_fy - 0.02, z1 - 0.07), (upper_w + 0.04, beam_d, beam_w), mat_idx=1)
-        bm_add_box(bm, (0.0, upper_fy - 0.02, z0 + 0.85), (upper_w + 0.02, beam_d * 0.85, beam_w * 0.8), mat_idx=1)
-        # Vertical posts
         for bi in range(bays + 1):
             px = -upper_w * 0.5 + upper_w * (bi / bays)
             bm_add_box(bm, (px, upper_fy - 0.02, (z0 + z1) * 0.5), (beam_w, beam_d, h_story), mat_idx=1)
-        # Authentic German Andreaskreuz (St. Andrew's X-braces) in lower window spandrel (z0..z0+0.85)
         bay_w = upper_w / bays
         spandrel_h = 0.72
         spandrel_cz = z0 + 0.45
@@ -2740,70 +2953,25 @@ def _build_fachwerk_house_bm(
             bm_add_box(bm, (bx, upper_fy - 0.015, spandrel_cz), (diag_len, beam_d * 0.85, 0.11), rot=(0.0, ang, 0.0), mat_idx=1)
             bm_add_box(bm, (bx, upper_fy - 0.015, spandrel_cz), (diag_len, beam_d * 0.85, 0.11), rot=(0.0, -ang, 0.0), mat_idx=1)
 
-        # Warm frosted windows with recessed 4-bar frames, sills, and open shutters in each bay
+        # Warm frosted mullioned windows with recessed frames, sill snow ledges & framed shutters
         for bi in range(bays):
             wx = -upper_w * 0.5 + (bi + 0.5) * bay_w
             wz = z0 + 1.48
-            win_w = min(1.08, bay_w * 0.52)
-            win_h = 1.28
-            hw, hh = win_w * 0.5, win_h * 0.5
-            # 4-bar recessed window casing frame (never occludes glass!)
-            fr_t = 0.08
-            bm_add_box(bm, (wx, upper_fy - 0.05, wz + hh + fr_t * 0.5), (win_w + fr_t * 2.0, 0.11, fr_t), mat_idx=1)
-            bm_add_box(bm, (wx, upper_fy - 0.05, wz - hh - fr_t * 0.5), (win_w + fr_t * 2.0, 0.11, fr_t), mat_idx=1)
-            bm_add_box(bm, (wx - hw - fr_t * 0.5, upper_fy - 0.05, wz), (fr_t, 0.11, win_h), mat_idx=1)
-            bm_add_box(bm, (wx + hw + fr_t * 0.5, upper_fy - 0.05, wz), (fr_t, 0.11, win_h), mat_idx=1)
-            # Projecting timber sill & snow ridge
-            bm_add_box(bm, (wx, upper_fy - 0.11, wz - hh - 0.06), (win_w + 0.26, 0.18, 0.09), mat_idx=8)
-            bm_add_box(bm, (wx, upper_fy - 0.12, wz - hh), (win_w + 0.22, 0.14, 0.05), mat_idx=4)
-            # Frosted lit (or quiet evening) window quad with exact [0,1] UV, clearly outside plaster wall!
-            q_y = upper_fy - 0.045
-            v0 = bm.verts.new(Vector((wx - hw, q_y, wz - hh)))
-            v1 = bm.verts.new(Vector((wx + hw, q_y, wz - hh)))
-            v2 = bm.verts.new(Vector((wx + hw, q_y, wz + hh)))
-            v3 = bm.verts.new(Vector((wx - hw, q_y, wz + hh)))
-            wf = bm.faces.new((v0, v1, v2, v3))
-            wf.material_index = 5 if rng.random() < 0.82 else 10
-            apply_face_unit_uv(wf, uv_layer)
-            # Open wooden shutters flanking window
-            sh_w = win_w * 0.44
-            for ss in (-1.0, 1.0):
-                bm_add_box(
-                    bm,
-                    (wx + ss * (hw + sh_w * 0.5 + 0.08), upper_fy - 0.06, wz),
-                    (sh_w, 0.05, win_h),
-                    mat_idx=6,
-                )
+            win_w = min(1.12, bay_w * 0.50)
+            _add_recessed_window(wx, upper_fy, wz, win_w, 1.28, is_lit=(rng.random() < 0.82), add_shutters=True, full_mullions=False)
 
-    # Ground floor shopfront lit window(s) away from door
+    # Ground floor shopfront lit mullioned window(s) away from door
     for side_s in (-1.0, 1.0):
         gwx = side_s * width * 0.28
         if abs(gwx - door_x) > 1.45:
-            gw_w, gw_h = 1.45, 1.35
-            wz = 1.50
-            hw, hh = gw_w * 0.5, gw_h * 0.5
-            fr_t = 0.09
-            bm_add_box(bm, (gwx, fy - 0.05, wz + hh + fr_t * 0.5), (gw_w + fr_t * 2.0, 0.11, fr_t), mat_idx=1)
-            bm_add_box(bm, (gwx, fy - 0.05, wz - hh - fr_t * 0.5), (gw_w + fr_t * 2.0, 0.11, fr_t), mat_idx=1)
-            bm_add_box(bm, (gwx - hw - fr_t * 0.5, fy - 0.05, wz), (fr_t, 0.11, gw_h), mat_idx=1)
-            bm_add_box(bm, (gwx + hw + fr_t * 0.5, fy - 0.05, wz), (fr_t, 0.11, gw_h), mat_idx=1)
-            q_y = fy - 0.045
-            v0 = bm.verts.new(Vector((gwx - hw, q_y, wz - hh)))
-            v1 = bm.verts.new(Vector((gwx + hw, q_y, wz - hh)))
-            v2 = bm.verts.new(Vector((gwx + hw, q_y, wz + hh)))
-            v3 = bm.verts.new(Vector((gwx - hw, q_y, wz + hh)))
-            wf = bm.faces.new((v0, v1, v2, v3))
-            wf.material_index = 5
-            apply_face_unit_uv(wf, uv_layer)
+            _add_recessed_window(gwx, fy, 1.50, 1.45, 1.35, is_lit=True, add_shutters=False, full_mullions=True)
 
-    # Steeply pitched roof + snow blanket + dormers + chimneys
+    # Steeply pitched roof + sculpted pillowy snowdrifts + refined dormers + chimneys
     roof_h = rng.uniform(3.4, 4.8)
     eave_over = 0.65
     if gable_front:
-        # Triangular front gable wall + ridge running front-to-back (Y)
         g_y0, g_y1 = upper_fy, upper_cy + upper_d * 0.5
         hw = upper_w * 0.5
-        # Front & back gable triangles extruded
         fv0 = bm.verts.new(Vector((-hw, g_y0, wall_top)))
         fv1 = bm.verts.new(Vector((hw, g_y0, wall_top)))
         fv2 = bm.verts.new(Vector((0.0, g_y0, wall_top + roof_h)))
@@ -2813,25 +2981,12 @@ def _build_fachwerk_house_bm(
         for verts_f in [(fv0, fv1, fv2), (bv1, bv0, bv2), (fv1, bv1, bv2, fv2), (bv0, fv0, fv2, bv2)]:
             f = bm.faces.new(verts_f)
             f.material_index = plaster_idx
-        # Gable Fachwerk framing + attic window
+        # Gable Fachwerk framing + bargeboard timber beams + recessed mullioned attic window
         bm_add_box(bm, (0.0, g_y0 - 0.03, wall_top + roof_h * 0.45), (0.16, 0.08, roof_h * 0.85), mat_idx=1)
-        bm_add_box(bm, (0.0, g_y0 - 0.03, wall_top + roof_h * 0.48), (upper_w * 0.52, 0.08, 0.15), mat_idx=1)
-        aw_w, aw_h = 0.85, 0.95
-        wz = wall_top + roof_h * 0.34
-        ahw, ahh = aw_w * 0.5, aw_h * 0.5
-        bm_add_box(bm, (0.0, g_y0 - 0.06, wz + ahh + 0.04), (aw_w + 0.14, 0.10, 0.08), mat_idx=1)
-        bm_add_box(bm, (0.0, g_y0 - 0.06, wz - ahh - 0.04), (aw_w + 0.14, 0.10, 0.08), mat_idx=1)
-        bm_add_box(bm, (-ahw - 0.04, g_y0 - 0.06, wz), (0.08, 0.10, aw_h), mat_idx=1)
-        bm_add_box(bm, (ahw + 0.04, g_y0 - 0.06, wz), (0.08, 0.10, aw_h), mat_idx=1)
-        v0 = bm.verts.new(Vector((-ahw, g_y0 - 0.085, wz - ahh)))
-        v1 = bm.verts.new(Vector((ahw, g_y0 - 0.085, wz - ahh)))
-        v2 = bm.verts.new(Vector((ahw, g_y0 - 0.085, wz + ahh)))
-        v3 = bm.verts.new(Vector((-ahw, g_y0 - 0.085, wz + ahh)))
-        wf = bm.faces.new((v0, v1, v2, v3))
-        wf.material_index = 5
-        apply_face_unit_uv(wf, uv_layer)
+        bm_add_box(bm, (0.0, g_y0 - 0.03, wall_top + roof_h * 0.54), (upper_w * 0.48, 0.08, 0.15), mat_idx=1)
+        _add_recessed_window(0.0, g_y0, wall_top + roof_h * 0.34, 0.86, 0.96, is_lit=True, add_shutters=False)
 
-        # Two pitched roof slopes + thick snow caps + front gable bargeboard icicles
+        # Two pitched roof slopes + sculpted pillowy snowdrifts + rounded snow ridge + front bargeboards & icicles
         slope_len = math.hypot(hw + eave_over, roof_h + 0.25)
         slope_ang = math.atan2(roof_h, hw)
         roof_depth = upper_d + eave_over * 1.4
@@ -2840,40 +2995,43 @@ def _build_fachwerk_house_bm(
             cx = side_s * (hw * 0.5 + 0.12)
             cz = wall_top + roof_h * 0.5 + 0.02
             bm_add_box(bm, (cx, upper_cy, cz), (slope_len, roof_depth, 0.18), rot=(0.0, side_s * slope_ang, 0.0), mat_idx=3)
-            bm_add_box(bm, (cx, upper_cy, cz + 0.15), (slope_len + 0.06, roof_depth + 0.06, 0.18), rot=(0.0, side_s * slope_ang, 0.0), mat_idx=4)
-            # Crystalline icicles hanging down the front pitched gable bargeboard overhangs
-            p_peak = (side_s * 0.22, front_gable_y, wall_top + roof_h - 0.05)
-            p_eave = (side_s * (hw + eave_over * 0.72), front_gable_y, wall_top - 0.24)
+            bm_add_snow_blanket_slope(
+                bm,
+                center=(cx, upper_cy, cz + 0.11),
+                width=roof_depth + 0.06,
+                slope_len=slope_len + 0.08,
+                thickness=0.18,
+                rot=(slope_ang, 0.0, math.pi * 0.5 if side_s > 0 else -math.pi * 0.5),
+                eave_dir=-1.0,
+                nx=4,
+                ny=2,
+                seed=seed + (31 if side_s > 0 else 47),
+                mat_idx=4,
+            )
+            # Carved dark-timber front gable bargeboards
+            p_peak = (side_s * 0.16, front_gable_y, wall_top + roof_h + 0.02)
+            p_eave = (side_s * (hw + eave_over * 0.78), front_gable_y, wall_top - 0.22)
+            bm_add_bar(bm, p_peak, p_eave, width=0.14, thickness=0.18, mat_idx=1)
             bm_add_icicle_cluster(
                 bm,
-                p_peak,
-                p_eave,
-                num_clusters=4,
+                (side_s * 0.26, front_gable_y - 0.06, wall_top + roof_h - 0.08),
+                (side_s * (hw + eave_over * 0.68), front_gable_y - 0.06, wall_top - 0.24),
+                num_clusters=1,
                 seed=seed + (31 if side_s > 0 else 47),
                 mat_idx=9,
                 min_len=0.18,
-                max_len=0.46,
-                max_rad=0.024,
+                max_len=0.44,
+                max_rad=0.022,
             )
-        # Icicles along horizontal front sill overhang of jettied upper floor
-        bm_add_icicle_cluster(
-            bm,
-            (-upper_w * 0.44, upper_fy - 0.05, h_ground - 0.04),
-            (upper_w * 0.44, upper_fy - 0.05, h_ground - 0.04),
-            num_clusters=5,
-            seed=seed + 53,
-            mat_idx=9,
-            min_len=0.14,
-            max_len=0.34,
-            max_rad=0.018,
-        )
+        # Soft rounded snow ridge roll & turned gable peak finial
+        bm_add_cylinder(bm, (0.0, upper_cy, wall_top + roof_h + 0.22), 0.20, 0.20, roof_depth + 0.06, segments=6, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=4)
+        bm_add_cylinder(bm, (0.0, front_gable_y, wall_top + roof_h + 0.42), 0.06, 0.02, 0.65, segments=6, mat_idx=1)
     else:
         # Eave-front pitched roof (ridge parallel to street X)
         hd = upper_d * 0.5
         slope_len = math.hypot(hd + eave_over, roof_h + 0.25)
         slope_ang = math.atan2(roof_h, hd)
         roof_w = upper_w + 0.55
-        # Side gable fills
         for side_s in (-1.0, 1.0):
             sx = side_s * (upper_w * 0.5)
             v0 = bm.verts.new(Vector((sx, upper_cy - hd, wall_top)))
@@ -2894,59 +3052,55 @@ def _build_fachwerk_house_bm(
                     thickness=0.19,
                     rot=(-side_s * slope_ang, 0.0, 0.0),
                     eave_dir=-1.0,
-                    nx=10,
-                    ny=4,
+                    nx=4,
+                    ny=2,
                     seed=seed + 71,
                     mat_idx=4,
                 )
-            else:
-                bm_add_box(bm, (0.0, cy, cz + 0.15), (roof_w + 0.05, slope_len + 0.06, 0.16), rot=(-side_s * slope_ang, 0.0, 0.0), mat_idx=4)
+        bm_add_cylinder(bm, (0.0, upper_cy, wall_top + roof_h + 0.22), 0.20, 0.20, roof_w + 0.06, segments=5, rot=(0.0, math.pi * 0.5, 0.0), mat_idx=4)
 
-        # Clustered crystalline icicles along front roof overhang & jettied upper sill
         eave_y = upper_fy - eave_over * 0.78
         eave_z = wall_top - 0.22
         bm_add_icicle_cluster(
             bm,
             (-width * 0.46, eave_y - 0.04, eave_z),
             (width * 0.46, eave_y - 0.04, eave_z),
-            num_clusters=max(6, int(width * 0.85)),
+            num_clusters=2,
             seed=seed + 79,
             mat_idx=9,
             min_len=0.20,
-            max_len=0.52,
-            max_rad=0.025,
-        )
-        bm_add_icicle_cluster(
-            bm,
-            (-upper_w * 0.44, upper_fy - 0.05, h_ground - 0.04),
-            (upper_w * 0.44, upper_fy - 0.05, h_ground - 0.04),
-            num_clusters=4,
-            seed=seed + 83,
-            mat_idx=9,
-            min_len=0.14,
-            max_len=0.32,
-            max_rad=0.018,
+            max_len=0.48,
+            max_rad=0.022,
         )
 
-        # 1 or 2 pitched dormer windows on front roof slope
-        n_dormers = 2 if width > 8.5 else 1
+        # 1 or 2 sculpted Alpine pitched dormer windows with triangular gables, 3D mullions & rounded snow caps!
+        n_dormers = 2 if width > 10.2 else 1
         for di in range(n_dormers):
             dx = (-width * 0.22 + width * 0.44 * di) if n_dormers == 2 else 0.0
-            dy = upper_fy + 0.55
+            dy = upper_fy + 0.52
             dz = wall_top + roof_h * 0.44
-            bm_add_box(bm, (dx, dy, dz), (1.35, 1.45, 1.35), mat_idx=plaster_idx)
-            bm_add_box(bm, (dx, dy - 0.72, dz), (0.95, 0.10, 0.95), mat_idx=1)
-            v0 = bm.verts.new(Vector((dx - 0.40, dy - 0.77, dz - 0.40)))
-            v1 = bm.verts.new(Vector((dx + 0.40, dy - 0.77, dz - 0.40)))
-            v2 = bm.verts.new(Vector((dx + 0.40, dy - 0.77, dz + 0.40)))
-            v3 = bm.verts.new(Vector((dx - 0.40, dy - 0.77, dz + 0.40)))
-            df = bm.faces.new((v0, v1, v2, v3))
-            df.material_index = 5
-            apply_face_unit_uv(df, uv_layer)
-            # Dormer mini pitched snow roof
+            dw, dd, dh = 1.38, 1.48, 1.24
+            bm_add_box(bm, (dx, dy, dz), (dw, dd, dh), mat_idx=plaster_idx)
+            # Triangular gable front above dormer box
+            df_y = dy - dd * 0.5
+            dg_z0 = dz + dh * 0.5
+            dg_h = 0.62
+            dv0 = bm.verts.new(Vector((dx - dw * 0.5, df_y, dg_z0)))
+            dv1 = bm.verts.new(Vector((dx + dw * 0.5, df_y, dg_z0)))
+            dv2 = bm.verts.new(Vector((dx, df_y, dg_z0 + dg_h)))
+            f_dg = bm.faces.new((dv0, dv1, dv2))
+            f_dg.material_index = plaster_idx
+            # Carved dark-timber corner dormer posts & gable bargeboards
             for ss in (-1.0, 1.0):
-                bm_add_box(bm, (dx + ss * 0.42, dy - 0.12, dz + 0.86), (0.95, 1.72, 0.12), rot=(0.0, ss * 0.68, 0.0), mat_idx=3)
-                bm_add_box(bm, (dx + ss * 0.42, dy - 0.12, dz + 0.96), (0.98, 1.76, 0.12), rot=(0.0, ss * 0.68, 0.0), mat_idx=4)
+                bm_add_box(bm, (dx + ss * (dw * 0.5 - 0.04), df_y - 0.02, dz), (0.09, 0.10, dh), mat_idx=1)
+                bm_add_bar(bm, (dx + ss * (dw * 0.5 + 0.10), df_y - 0.04, dg_z0 - 0.04), (dx, df_y - 0.04, dg_z0 + dg_h + 0.04), width=0.08, thickness=0.10, mat_idx=1)
+            # Recessed mullioned dormer window with sill snow cushion!
+            _add_recessed_window(dx, df_y, dz - 0.04, 0.82, 0.86, is_lit=True, add_shutters=False)
+            # Dormer pitched shingle roof + rounded snow cap & ridge pillow
+            for ss in (-1.0, 1.0):
+                bm_add_box(bm, (dx + ss * 0.43, dy - 0.10, dg_z0 + 0.30), (0.98, 1.76, 0.11), rot=(0.0, ss * 0.72, 0.0), mat_idx=3)
+                bm_add_box(bm, (dx + ss * 0.43, dy - 0.10, dg_z0 + 0.40), (1.00, 1.80, 0.12), rot=(0.0, ss * 0.72, 0.0), mat_idx=4)
+            bm_add_cylinder(bm, (dx, dy - 0.10, dg_z0 + dg_h + 0.15), 0.12, 0.12, 1.82, segments=6, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=4)
 
     # Brick Chimney with snow cap
     ch_x = rng.uniform(-width * 0.28, width * 0.28)
@@ -3087,9 +3241,9 @@ def build_perimeter_facades(mats: dict[str, bpy.types.Material], col: bpy.types.
     for sx in (-1.0, 1.0):
         for qz in (0.65, 1.45, 2.25, 3.05, 3.75):
             qw = 0.62 if (int(qz * 2) % 2 == 0) else 0.46
-            bm_add_box(bm_t, (sx * (2.82 - qw * 0.42), -2.50, qz), (qw, 0.24, 0.48), mat_idx=2, bevel=0.02)
+            bm_add_box(bm_t, (sx * (2.82 - qw * 0.42), -2.50, qz), (qw, 0.24, 0.48), mat_idx=2)
     # Arched timber Town Gate portal on front stone base + twin brass lanterns + clear flanked snowdrifts
-    bm_add_box(bm_t, (0.0, -2.52, 1.42), (1.96, 0.20, 2.84), mat_idx=1, bevel=0.02)
+    bm_add_box(bm_t, (0.0, -2.52, 1.42), (1.96, 0.20, 2.84), mat_idx=1)
     bm_add_box(bm_t, (0.0, -2.50, 1.36), (1.62, 0.14, 2.66), mat_idx=8)
     bm_add_box(bm_t, (0.0, -2.59, 1.36), (0.08, 0.06, 2.62), mat_idx=1)  # double-door center mullion
     for sx in (-1.0, 1.0):
@@ -3100,7 +3254,7 @@ def build_perimeter_facades(mats: dict[str, bpy.types.Material], col: bpy.types.
 
     # Authentic Alpine Fachwerk framing bands, corner posts, Andreaskreuz braces & glowing mullioned windows
     for zb in (4.05, 7.45, 10.65, 14.85):
-        bm_add_box(bm_t, (0.0, 0.0, zb), (5.72, 5.12, 0.26), mat_idx=1, bevel=0.015)
+        bm_add_box(bm_t, (0.0, 0.0, zb), (5.72, 5.12, 0.26), mat_idx=1)
     # Corbel brackets under upper clock cornice (z = 14.85)
     for cx in (-2.30, -1.40, -0.50, 0.50, 1.40, 2.30):
         bm_add_box(bm_t, (cx, -2.54, 14.56), (0.16, 0.34, 0.36), rot=(0.45, 0.0, 0.0), mat_idx=1)
@@ -3116,22 +3270,37 @@ def build_perimeter_facades(mats: dict[str, bpy.types.Material], col: bpy.types.
     for wz_r in (5.75, 9.05):
         rw, rh = 1.44, 1.82
         hrw, hrh = rw * 0.5, rh * 0.5
-        bm_add_box(bm_t, (0.0, -2.46, wz_r + hrh + 0.06), (rw + 0.24, 0.16, 0.12), mat_idx=1)
-        bm_add_box(bm_t, (0.0, -2.52, wz_r - hrh - 0.08), (rw + 0.34, 0.24, 0.12), mat_idx=2)
-        bm_add_box(bm_t, (0.0, -2.55, wz_r - hrh), (rw + 0.28, 0.18, 0.06), mat_idx=4, bevel=0.015)
+        # Deeply recessed timber surround casing, projecting cornice drip-cap & carved stone sill
+        bm_add_box(bm_t, (0.0, -2.50, wz_r + hrh + 0.08), (rw + 0.30, 0.24, 0.14), mat_idx=1, bevel=0.015)
+        bm_add_box(bm_t, (0.0, -2.54, wz_r + hrh + 0.18), (rw + 0.42, 0.30, 0.07), mat_idx=1)
+        bm_add_cylinder(bm_t, (0.0, -2.59, wz_r + hrh + 0.235), 0.048, 0.048, rw + 0.34, segments=8, rot=(0.0, math.pi * 0.5, 0.0), scale=(1.0, 1.35, 0.72), mat_idx=4)
+        bm_add_box(bm_t, (0.0, -2.54, wz_r - hrh - 0.09), (rw + 0.38, 0.30, 0.14), mat_idx=2, bevel=0.015)
+        # Soft rounded snow cushion resting naturally on the projecting stone window sill
+        bm_add_cylinder(bm_t, (0.0, -2.60, wz_r - hrh + 0.005), 0.062, 0.062, rw + 0.30, segments=8, rot=(0.0, math.pi * 0.5, 0.0), scale=(1.0, 1.45, 0.75), mat_idx=4)
         for sx in (-1.0, 1.0):
-            bm_add_box(bm_t, (sx * (hrw + 0.06), -2.46, wz_r), (0.12, 0.16, rh), mat_idx=1)
-        # Center gothic mullion cross
-        bm_add_box(bm_t, (0.0, -2.48, wz_r), (0.07, 0.10, rh), mat_idx=1)
-        bm_add_box(bm_t, (0.0, -2.48, wz_r + 0.15), (rw, 0.10, 0.07), mat_idx=1)
-        # Warm glowing frosted glass quad (exact unit UV!)
-        v0 = bm_t.verts.new(Vector((-hrw, -2.44, wz_r - hrh)))
-        v1 = bm_t.verts.new(Vector((hrw, -2.44, wz_r - hrh)))
-        v2 = bm_t.verts.new(Vector((hrw, -2.44, wz_r + hrh)))
-        v3 = bm_t.verts.new(Vector((-hrw, -2.44, wz_r + hrh)))
+            bm_add_box(bm_t, (sx * (hrw + 0.07), -2.49, wz_r), (0.14, 0.22, rh + 0.04), mat_idx=1)
+            # Carved wooden corbel consoles beneath the stone sill
+            bm_add_box(bm_t, (sx * (hrw + 0.04), -2.53, wz_r - hrh - 0.21), (0.13, 0.20, 0.14), mat_idx=2)
+        # 3D gothic casement mullion grid (center post + double transoms + sub-pane muntins)
+        bm_add_box(bm_t, (0.0, -2.47, wz_r), (0.075, 0.12, rh), mat_idx=1)
+        bm_add_box(bm_t, (0.0, -2.47, wz_r + 0.22), (rw, 0.11, 0.075), mat_idx=1)
+        bm_add_box(bm_t, (0.0, -2.46, wz_r - 0.34), (rw, 0.08, 0.045), mat_idx=1)
+        for sx in (-0.5, 0.5):
+            bm_add_box(bm_t, (sx * hrw, -2.46, wz_r), (0.040, 0.07, rh), mat_idx=1)
+        # Warm glowing frosted glass quad recessed behind timber casing (exact unit UV!)
+        v0 = bm_t.verts.new(Vector((-hrw, -2.42, wz_r - hrh)))
+        v1 = bm_t.verts.new(Vector((hrw, -2.42, wz_r - hrh)))
+        v2 = bm_t.verts.new(Vector((hrw, -2.42, wz_r + hrh)))
+        v3 = bm_t.verts.new(Vector((-hrw, -2.42, wz_r + hrh)))
         wf = bm_t.faces.new((v0, v1, v2, v3))
         wf.material_index = 10
         apply_face_unit_uv(wf, uv_t)
+    # Soft snow cushions draped along major Fachwerk ledge ledges & forged wall-anchor ties
+    bm_add_cylinder(bm_t, (0.0, -2.56, 4.21), 0.068, 0.068, 5.56, segments=8, rot=(0.0, math.pi * 0.5, 0.0), scale=(1.0, 1.35, 0.72), mat_idx=4)
+    for sx in (-1.0, 1.0):
+        for az in (4.10, 7.48, 10.68):
+            bm_add_box(bm_t, (sx * 2.15, -2.58, az), (0.08, 0.05, 0.52), mat_idx=7)
+            bm_add_box(bm_t, (sx * 2.15, -2.58, az), (0.26, 0.05, 0.07), mat_idx=7)
 
     # -------------------------------------------------------------------------
     # Sculpted Rathaus Clock Dial with Raised 3D Roman Numerals & Ornate Gilded Hands
@@ -3180,7 +3349,7 @@ def build_perimeter_facades(mats: dict[str, bpy.types.Material], col: bpy.types.
         gh = 0.23 if (hr % 3 == 0) else 0.18
         _add_roman_glyph(label, nx, -2.65, nz, gh, mat_num=7)
         # Raised antique-brass outer minute boss stud at every hour
-        bm_add_sphere(bm_t, (1.13 * math.sin(ha), -2.655, clk_z + 1.13 * math.cos(ha)), 0.036 if (hr % 3 == 0) else 0.024, u_segs=6, v_segs=5, mat_idx=5)
+        bm_add_rivet_stud(bm_t, (1.13 * math.sin(ha), -2.655, clk_z + 1.13 * math.cos(ha)), 0.036 if (hr % 3 == 0) else 0.024, mat_idx=5)
 
     # Ornate Gilded Clock Hands (picturesque 10:10 Christmas Eve pose, proud of dial with dark iron backing!)
     def _add_ornate_clock_hand(ang_cw: float, length: float, tail_len: float, width: float, y_pos: float, is_minute: bool) -> None:
@@ -3214,7 +3383,20 @@ def build_perimeter_facades(mats: dict[str, bpy.types.Material], col: bpy.types.
         slope_g = math.hypot(hood_hw + 0.24, hood_h + 0.10)
         ang_g = math.atan2(hood_h, hood_hw)
         bm_add_box(bm_t, (sx * (hood_hw * 0.5 + 0.06), -2.62, hood_z0 + hood_h * 0.5 + 0.04), (slope_g, 0.88, 0.12), rot=(0.0, sx * ang_g, 0.0), mat_idx=3)
-        bm_add_box(bm_t, (sx * (hood_hw * 0.5 + 0.06), -2.62, hood_z0 + hood_h * 0.5 + 0.16), (slope_g + 0.08, 0.94, 0.16), rot=(0.0, sx * ang_g, 0.0), mat_idx=4, bevel=0.03)
+        # Smooth contoured snow pillow resting gracefully along the pediment gable slope
+        bm_add_snow_blanket_slope(
+            bm_t,
+            center=(sx * (hood_hw * 0.5 + 0.06), -2.62, hood_z0 + hood_h * 0.5 + 0.14),
+            width=0.92,
+            slope_len=slope_g + 0.06,
+            thickness=0.14,
+            rot=(ang_g, 0.0, math.pi * 0.5 if sx > 0 else -math.pi * 0.5),
+            eave_dir=-1.0,
+            nx=5,
+            ny=3,
+            seed=330 + (1 if sx > 0 else 2),
+            mat_idx=4,
+        )
         # Carved decorative spruce bargeboard scroll drops along gable slopes
         bm_add_icicle_cluster(
             bm_t,
@@ -3227,6 +3409,8 @@ def build_perimeter_facades(mats: dict[str, bpy.types.Material], col: bpy.types.
             max_len=0.44,
             max_rad=0.022,
         )
+    # Soft rounded snow ridge joining the two pediment snow slopes cleanly
+    bm_add_cylinder(bm_t, (0.0, -2.60, hood_z0 + hood_h + 0.18), 0.11, 0.11, 0.90, segments=8, rot=(math.pi * 0.5, 0.0, 0.0), scale=(1.15, 1.0, 0.70), mat_idx=4)
     # Turned carved gable apex finial crowning the clock hood
     bm_add_lathe(bm_t, [(0.06, 0.0), (0.04, 0.24), (0.075, 0.36), (0.02, 0.58)], center=(0.0, hood_y - 0.08, hood_z0 + hood_h + 0.10), segments=10, mat_idx=8)
     bm_add_sphere(bm_t, (0.0, hood_y - 0.08, hood_z0 + hood_h + 0.72), 0.07, u_segs=8, v_segs=6, mat_idx=5)
@@ -3242,13 +3426,13 @@ def build_perimeter_facades(mats: dict[str, bpy.types.Material], col: bpy.types.
     # Recessed deep dark belfry chamber core (inset 0.55m behind timber arch pilasters!)
     bm_add_box(bm_t, (0.0, 0.0, (belf_z0 + belf_z1) * 0.5), (belf_w - 1.15, belf_d - 1.15, belf_z1 - belf_z0 - 0.10), mat_idx=9)
     # Lower timber belfry parapet sill + snow cap rim around all 4 sides
-    bm_add_box(bm_t, (0.0, 0.0, belf_z0 + 0.34), (belf_w + 0.12, belf_d + 0.12, 0.68), mat_idx=1, bevel=0.015)
-    bm_add_box(bm_t, (0.0, 0.0, belf_z0 + 0.72), (belf_w + 0.22, belf_d + 0.22, 0.10), mat_idx=4, bevel=0.02)
+    bm_add_box(bm_t, (0.0, 0.0, belf_z0 + 0.34), (belf_w + 0.12, belf_d + 0.12, 0.68), mat_idx=1)
+    bm_add_box(bm_t, (0.0, 0.0, belf_z0 + 0.72), (belf_w + 0.22, belf_d + 0.22, 0.10), mat_idx=4)
     # 4 heavy carved dark-timber corner belfry piers + top architrave plate
     for sx in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
-            bm_add_box(bm_t, (sx * (hbw - 0.26), sy * (hbd - 0.26), (belf_z0 + belf_z1) * 0.5), (0.52, 0.52, belf_z1 - belf_z0), mat_idx=1, bevel=0.015)
-    bm_add_box(bm_t, (0.0, 0.0, belf_z1 - 0.12), (belf_w + 0.24, belf_d + 0.24, 0.26), mat_idx=1, bevel=0.015)
+            bm_add_box(bm_t, (sx * (hbw - 0.26), sy * (hbd - 0.26), (belf_z0 + belf_z1) * 0.5), (0.52, 0.52, belf_z1 - belf_z0), mat_idx=1)
+    bm_add_box(bm_t, (0.0, 0.0, belf_z1 - 0.12), (belf_w + 0.24, belf_d + 0.24, 0.26), mat_idx=1)
 
     # Sculpted Curved Belfry Arch Moldings framing the front (-Y), left (-X), right (+X) & rear (+Y) openings!
     arch_z_spring = belf_z0 + 1.65
@@ -3381,54 +3565,65 @@ def _bm_add_spruce_frond_shoot(
     up_curl: float,
     width_max: float,
     height_max: float,
-    n_sec: int = 5,
+    n_sec: int = 3,
     seed: int = 1,
     mat_idx: int = 1,
     add_terminal_fronds: bool = False,
+    pendulous_drop: float = 0.0,
 ) -> list[Vector]:
     """
-    Sculpt one lush, organically drooping 3D spruce frond shoot with a rounded 6-point
-    feathered needle cross-section, gentle serrated edge ripples, natural gravity droop,
-    subtle upward Nordmann fir tip curl, and pointed pine-frond tips (zero flat saucers!).
-    Returns the spine sample positions along the shoot for conforming snowdrifts/anchors.
+    Sculpt a photorealistic feathery Alpine Norway Spruce (*Picea abies*) conifer needle spray:
+    slender flat-arched 4-sided scalloped needle brush with organic multi-tuft fullness along
+    the twig, soft blunted feathery tip (NEVER a fat smooth rubber spike or flat diamond plate!),
+    graceful snow-laden arch, subtle upward growing tip, and flared 3-way terminal needle tufts.
+    Returns spine sample positions along the shoot for conforming snow cushions & ornament anchors.
     """
     d = Vector((dir_xy.x, dir_xy.y, 0.0)).normalized()
     s = Vector((-d.y, d.x, 0.0))
     spine: list[Vector] = []
     rings: list[list[bmesh.types.BMVert]] = []
 
-    for si in range(n_sec + 1):
-        t = si / n_sec
-        # Smooth downward snow-laden gravity droop with a graceful Nordmann fir upward curl near tip
-        z_curve = -droop * (t ** 1.18) + up_curl * (t ** 2.8)
-        # Subtle organic lateral sway so boughs never read as ruler-straight cones
-        lat_wiggle = 0.045 * length * math.sin(t * math.pi * 1.6 + seed * 0.7) * math.sin(math.pi * t)
+    # Sample stations stay full with organic conifer tuft swells and a gently feathered tip
+    t_steps = [0.0] + [0.88 * (i / n_sec) for i in range(1, n_sec + 1)] + [1.0]
+
+    for si, t in enumerate(t_steps):
+        # Natural botanical S-arch + subtle vertical undulation along bough so close-up shoots never read as straight bars!
+        vert_wave = 0.036 * min(length, 2.2) * math.sin(t * math.pi * 2.8 + seed * 1.1) * math.sin(math.pi * t)
+        z_curve = -droop * (t ** 1.28) + up_curl * (t ** 2.5) - pendulous_drop * (t ** 1.55) + vert_wave
+        lat_wiggle = 0.068 * length * math.sin(t * math.pi * 2.3 + seed * 0.7) * math.sin(math.pi * t)
         cp = p_start + d * (length * t) + s * lat_wiggle + Vector((0.0, 0.0, z_curve))
         spine.append(cp)
 
-        if si == n_sec:
+        if si == len(t_steps) - 1:
             continue
 
-        # Lush feathered needle width & depth envelope with subtle organic sprig-cluster ripples
-        base_env = math.sin(math.pi * (0.10 + 0.82 * t))
-        frond_ripple = 1.0 + 0.13 * math.sin(t * math.pi * 4.5 + seed * 1.1)
-        w = max(0.042, width_max * (0.36 + 0.64 * base_env) * frond_ripple * (1.0 - 0.16 * (t ** 2)))
-        h = max(0.038, height_max * (0.44 + 0.56 * base_env) * (1.0 - 0.18 * (t ** 2)))
+        # Scalloped conifer bottle-brush fullness: pronounced organic tuft-cluster swells + gentle taper toward feathered tip!
+        if t < 0.05:
+            env_w, env_h = 0.42, 0.54
+        elif t < 0.82:
+            serr = 1.0 + 0.24 * math.sin(si * 2.7 + seed * 1.3)
+            taper_e = 1.0 - 0.16 * (t ** 1.7)
+            env_w = (0.82 + 0.24 * math.sin(math.pi * t)) * serr * taper_e
+            env_h = (0.80 + 0.22 * math.sin(math.pi * t)) * (0.94 + 0.12 * math.cos(si * 2.1 + seed)) * taper_e
+        else:
+            env_w, env_h = 0.56, 0.52
 
-        # Plump rounded 6-point cascading spruce-frond cross-section (domed top, full underside, zero sharp petal cups!)
-        v_top = bm.verts.new(cp + Vector((0.0, 0.0, h * 0.56)))
-        v_ur = bm.verts.new(cp + s * (w * 0.70) + Vector((0.0, 0.0, h * 0.24)))
-        v_lr = bm.verts.new(cp + s * w - Vector((0.0, 0.0, h * 0.24)))
-        v_bot = bm.verts.new(cp - Vector((0.0, 0.0, h * 0.68)))
-        v_ll = bm.verts.new(cp - s * w - Vector((0.0, 0.0, h * 0.24)))
-        v_ul = bm.verts.new(cp - s * (w * 0.70) + Vector((0.0, 0.0, h * 0.24)))
-        rings.append([v_top, v_ur, v_lr, v_bot, v_ll, v_ul])
+        w = max(0.026, width_max * env_w)
+        h = max(0.024, height_max * env_h)
+        tw = 0.016 * math.sin(seed * 1.9 + si * 2.7)
+        ring = [
+            bm.verts.new(cp + s * (tw * 0.5) + Vector((0.0, 0.0, h * 0.66))),
+            bm.verts.new(cp + s * (w * (0.94 + 0.12 * math.sin(seed + si * 1.7))) + Vector((0.0, 0.0, -h * 0.04 + tw))),
+            bm.verts.new(cp - s * (tw * 0.5) - Vector((0.0, 0.0, h * 0.48))),
+            bm.verts.new(cp - s * (w * (0.94 - 0.12 * math.cos(seed + si * 1.7))) + Vector((0.0, 0.0, -h * 0.04 - tw))),
+        ]
+        rings.append(ring)
 
-    # Stitch smooth side quads along shoot length
+    # Stitch 4-sided flat-arched feathery conifer spray
     for si in range(len(rings) - 1):
         r0, r1 = rings[si], rings[si + 1]
-        for k in range(6):
-            nk = (k + 1) % 6
+        for k in range(4):
+            nk = (k + 1) % 4
             f = bm.faces.new((r0[k], r1[k], r1[nk], r0[nk]))
             f.material_index = mat_idx
 
@@ -3436,50 +3631,43 @@ def _bm_add_spruce_frond_shoot(
     bf = bm.faces.new(list(reversed(rings[0])))
     bf.material_index = mat_idx
 
-    # Gracefully drooping pointed pine-frond tip cone at outer extremity
-    tip_pt = spine[-1] + d * (0.11 * min(length, 1.4)) + Vector((0.0, 0.0, -0.018 + 0.03 * up_curl))
+    # Soft blunted terminal needle tuft (short 10% close, never a long sharp pyramid!)
+    tip_pt = spine[-1] + Vector((0.0, 0.0, 0.010 + 0.018 * up_curl))
     v_tip = bm.verts.new(tip_pt)
     last_ring = rings[-1]
-    for k in range(6):
-        nk = (k + 1) % 6
+    for k in range(4):
+        nk = (k + 1) % 4
         tf = bm.faces.new((last_ring[k], v_tip, last_ring[nk]))
         tf.material_index = mat_idx
 
-    # Optional flanking jagged terminal pine-frond sub-tips fanning organically off the drooping bough tip
-    if add_terminal_fronds and length > 0.52:
+    # Flared twin side-tuft needle fans framing the blunt tip into a classic 3-pronged spruce spray!
+    if add_terminal_fronds and length > 0.36:
         root_tip = spine[-2]
-        tip_len = min(0.38, max(0.18, length * 0.17))
-        tip_w = max(0.055, width_max * 0.36)
-        tip_h = max(0.042, height_max * 0.40)
+        tip_len = min(0.28, max(0.14, length * 0.17))
+        tip_w = max(0.036, width_max * 0.52)
+        tip_h = max(0.026, height_max * 0.54)
         base_ang = math.atan2(d.y, d.x)
         for side_s in (-1.0, 1.0):
-            ta = base_ang + side_s * (0.44 + 0.08 * math.sin(seed * 1.9))
+            ta = base_ang + side_s * (0.58 + 0.10 * math.sin(seed * 1.9))
             td = Vector((math.cos(ta), math.sin(ta), 0.0))
             ts = Vector((-td.y, td.x, 0.0))
-            p0 = root_tip + s * (side_s * width_max * 0.24)
-            p_mid = p0 + td * (tip_len * 0.52) + Vector((0.0, 0.0, -0.032))
-            p_end = p0 + td * tip_len + Vector((0.0, 0.0, -0.022))
-            r_base = [
-                bm.verts.new(p0 + Vector((0.0, 0.0, tip_h * 0.55))),
-                bm.verts.new(p0 + ts * tip_w - Vector((0.0, 0.0, tip_h * 0.15))),
-                bm.verts.new(p0 - Vector((0.0, 0.0, tip_h * 0.52))),
-                bm.verts.new(p0 - ts * tip_w - Vector((0.0, 0.0, tip_h * 0.15))),
-            ]
+            p0 = root_tip + s * (side_s * width_max * 0.18)
+            p_mid = p0 + td * (tip_len * 0.62) + Vector((0.0, 0.0, -0.028))
+            p_end = p0 + td * tip_len + Vector((0.0, 0.0, -0.012))
             r_mid = [
-                bm.verts.new(p_mid + Vector((0.0, 0.0, tip_h * 0.42))),
-                bm.verts.new(p_mid + ts * (tip_w * 0.72) - Vector((0.0, 0.0, tip_h * 0.10))),
-                bm.verts.new(p_mid - Vector((0.0, 0.0, tip_h * 0.38))),
-                bm.verts.new(p_mid - ts * (tip_w * 0.72) - Vector((0.0, 0.0, tip_h * 0.10))),
+                bm.verts.new(p_mid + Vector((0.0, 0.0, tip_h * 0.55))),
+                bm.verts.new(p_mid + ts * tip_w - Vector((0.0, 0.0, tip_h * 0.08))),
+                bm.verts.new(p_mid - Vector((0.0, 0.0, tip_h * 0.42))),
+                bm.verts.new(p_mid - ts * tip_w - Vector((0.0, 0.0, tip_h * 0.08))),
             ]
+            v0 = bm.verts.new(p0)
             vt = bm.verts.new(p_end)
             for k in range(4):
                 nk = (k + 1) % 4
-                f0 = bm.faces.new((r_base[k], r_mid[k], r_mid[nk], r_base[nk]))
+                f0 = bm.faces.new((v0, r_mid[nk], r_mid[k]))
+                f1 = bm.faces.new((r_mid[k], r_mid[nk], vt))
                 f0.material_index = mat_idx
-                f1 = bm.faces.new((r_mid[k], vt, r_mid[nk]))
                 f1.material_index = mat_idx
-            fb_tip = bm.faces.new(list(reversed(r_base)))
-            fb_tip.material_index = mat_idx
 
     return spine
 
@@ -3495,66 +3683,62 @@ def _bm_add_bough_snow_pillow(
     height_max: float,
     seed: int = 1,
     mat_idx: int = 2,
-    t_start: float = 0.20,
-    t_end: float = 0.89,
-    n_u: int = 5,
+    t_start: float = 0.24,
+    t_end: float = 0.84,
+    n_u: int = 2,
 ) -> None:
     """
-    Drape a smooth, softly subdivided pillowy snowdrift conforming gracefully over the
-    upper surface of a curved spruce bough (stopping just short of the jagged green tips).
-    Uses an 8-point rounded marshmallow-cushion cross-section with soft domed end caps so
-    every dihedral angle stays gentle — zero sharp triangular slabs or faceted edges!
+    Drape a soft, smoothly rounded marshmallow-cushion snow pad resting strictly ON TOP
+    of the upper dorsal crest of a curved spruce bough (NEVER poking through the underside
+    or forming sharp triangular snow spikes!). Uses softly tapered domed pillow end-rings.
     """
     d = Vector((dir_xy.x, dir_xy.y, 0.0)).normalized()
     s = Vector((-d.y, d.x, 0.0))
 
     def eval_spine(t: float) -> tuple[Vector, float, float]:
-        z_curve = -droop * (t ** 1.18) + up_curl * (t ** 2.8)
-        lat_wiggle = 0.045 * length * math.sin(t * math.pi * 1.6 + seed * 0.7) * math.sin(math.pi * t)
+        z_curve = -droop * (t ** 1.24) + up_curl * (t ** 2.6)
+        lat_wiggle = 0.048 * length * math.sin(t * math.pi * 2.1 + seed * 0.7) * math.sin(math.pi * t)
         cp = p_start + d * (length * t) + s * lat_wiggle + Vector((0.0, 0.0, z_curve))
-        base_env = math.sin(math.pi * (0.10 + 0.82 * t))
-        w = max(0.042, width_max * (0.36 + 0.64 * base_env) * (1.0 - 0.16 * (t ** 2)))
-        h = max(0.038, height_max * (0.44 + 0.56 * base_env) * (1.0 - 0.18 * (t ** 2)))
+        env = math.sin(math.pi * (0.09 + 0.84 * t))
+        w = max(0.032, width_max * (0.52 + 0.56 * env))
+        h = max(0.026, height_max * (0.54 + 0.48 * env))
         return cp, w, h
 
-    # Smooth 6-point rounded marshmallow-pillow cross-section (lean polycount, zero sharp facets!)
-    n_c = 6
+    # 5-point rounded pillow cross-section with soft flat-bottomed dorsal saddle sitting strictly above bough core
+    n_c = 5
+    u_vals = [0.08] + [0.22 + 0.56 * (i / max(1, n_u - 1)) for i in range(max(2, n_u))] + [0.92]
     rings: list[list[bmesh.types.BMVert]] = []
-    u_vals = [0.12 + 0.76 * (i / max(1, n_u - 1)) for i in range(n_u)]
 
-    for u in u_vals:
+    for ui, u in enumerate(u_vals):
         t = t_start + (t_end - t_start) * u
         cp, w_b, h_b = eval_spine(t)
-        puff = (math.sin(math.pi * u) ** 0.55) * (0.90 + 0.14 * math.sin(u * 6.5 + seed * 1.3))
-        sw = w_b * 0.68 * (0.48 + 0.52 * puff)
-        sh_top = max(0.024, h_b * 0.48 * puff)
-        sh_bot = sh_top * 0.18
-        z_seat = h_b * 0.56  # sits cleanly atop upper spruce frond ridge with lush emerald edges peeking!
+        end_round = math.sin(math.pi * u) ** 0.42
+        puff = end_round * (0.90 + 0.14 * math.sin(u * 5.8 + seed * 1.3))
+        sw = min(w_b * 1.15, max(0.045, w_b * 1.02 * (0.40 + 0.60 * puff)))
+        sh_top = max(0.026, h_b * 0.66 * puff)
+        z_seat = h_b * 0.56
 
         ring: list[bmesh.types.BMVert] = []
         for ci in range(n_c):
-            ang = 2.0 * math.pi * ci / n_c
+            ang = 2.0 * math.pi * ci / n_c + 0.18
             cx = math.cos(ang) * sw
             sa = math.sin(ang)
-            cz = z_seat + (sa * sh_top if sa >= 0.0 else sa * sh_bot)
-            edge_drape = -0.042 * (cx / max(sw, 1e-4)) ** 2 * puff
+            cz = z_seat + (sa * sh_top if sa >= 0.0 else sa * sh_top * 0.22)
+            edge_drape = -0.018 * ((cx / max(sw, 1e-4)) ** 2) * puff
             ring.append(bm.verts.new(cp + s * cx + Vector((0.0, 0.0, cz + edge_drape))))
         rings.append(ring)
 
-    # Rounded start & end snow pillow cap poles nestled smoothly atop the bough ridge
     cp_s, _, h_s = eval_spine(t_start)
     cp_e, _, h_e = eval_spine(t_end)
     v_start = bm.verts.new(cp_s + Vector((0.0, 0.0, h_s * 0.58)))
-    v_end = bm.verts.new(cp_e + Vector((0.0, 0.0, h_e * 0.52)))
+    v_end = bm.verts.new(cp_e + Vector((0.0, 0.0, h_e * 0.55)))
 
-    # Start cap fan
     r_first = rings[0]
     for ci in range(n_c):
         nc = (ci + 1) % n_c
         f = bm.faces.new((v_start, r_first[nc], r_first[ci]))
         f.material_index = mat_idx
 
-    # Smooth longitudinal pillow rings
     for ri in range(len(rings) - 1):
         r0, r1 = rings[ri], rings[ri + 1]
         for ci in range(n_c):
@@ -3562,7 +3746,6 @@ def _bm_add_bough_snow_pillow(
             f = bm.faces.new((r0[ci], r0[nc], r1[nc], r1[ci]))
             f.material_index = mat_idx
 
-    # End cap fan
     r_last = rings[-1]
     for ci in range(n_c):
         nc = (ci + 1) % n_c
@@ -3577,25 +3760,22 @@ def _bm_add_pinecone_ornament(
     mat_bark: int = 11,
     mat_brass: int = 5,
 ) -> None:
-    """Sculpt a charming tiered Alpine spruce pinecone ornament with gilded brass crown cap."""
-    s = scale
-    # 5 overlapping fluted bract tiers creating unmistakable pinecone silhouette
+    """Sculpt a realistically scaled Alpine spruce pinecone ornament with gilded brass crown cap."""
+    s = scale * 0.68
     prof = [
-        (0.005 * s, -0.15 * s),
-        (0.044 * s, -0.11 * s),
-        (0.034 * s, -0.095 * s),
-        (0.068 * s, -0.055 * s),
-        (0.050 * s, -0.038 * s),
-        (0.080 * s, 0.005 * s),
-        (0.058 * s, 0.022 * s),
-        (0.072 * s, 0.062 * s),
-        (0.048 * s, 0.082 * s),
-        (0.046 * s, 0.110 * s),
-        (0.016 * s, 0.132 * s),
+        (0.004 * s, -0.14 * s),
+        (0.042 * s, -0.10 * s),
+        (0.032 * s, -0.085 * s),
+        (0.064 * s, -0.045 * s),
+        (0.046 * s, -0.028 * s),
+        (0.072 * s, 0.010 * s),
+        (0.052 * s, 0.030 * s),
+        (0.062 * s, 0.068 * s),
+        (0.038 * s, 0.098 * s),
+        (0.014 * s, 0.120 * s),
     ]
     bm_add_lathe(bm, prof, center=(center.x, center.y, center.z), segments=6, mat_idx=mat_bark)
-    # Gilded brass crown cap & eyelet
-    bm_add_cylinder(bm, (center.x, center.y, center.z + 0.145 * s), 0.024 * s, 0.018 * s, 0.032 * s, segments=6, mat_idx=mat_brass)
+    bm_add_cylinder(bm, (center.x, center.y, center.z + 0.132 * s), 0.020 * s, 0.015 * s, 0.028 * s, segments=6, mat_idx=mat_brass)
 
 
 def build_hero_christmas_tree(
@@ -3623,7 +3803,6 @@ def build_hero_christmas_tree(
         # Molded lower kick-plinth skirt + recessed carved wainscot panel + dark-timber stiles & rails
         bm_add_box(bm_planter, (mid.x, mid.y, 0.04), (seg_len + 0.12, 0.30, 0.28), rot=(0.0, 0.0, yaw), mat_idx=1)
         bm_add_box(bm_planter, (mid.x, mid.y, 0.34), (seg_len + 0.04, 0.21, 0.56), rot=(0.0, 0.0, yaw), mat_idx=0)
-        # Carved dark-timber frame border rails & inner wainscot stiles framing 2 recessed Alpine panels
         bm_add_box(bm_planter, (mid.x + out_n.x * 0.10, mid.y + out_n.y * 0.10, 0.58), (seg_len - 0.04, 0.05, 0.08), rot=(0.0, 0.0, yaw), mat_idx=1)
         bm_add_box(bm_planter, (mid.x + out_n.x * 0.10, mid.y + out_n.y * 0.10, 0.18), (seg_len - 0.04, 0.05, 0.08), rot=(0.0, 0.0, yaw), mat_idx=1)
         for u_st in (0.14, 0.50, 0.86):
@@ -3632,116 +3811,103 @@ def build_hero_christmas_tree(
         # Carved diamond timber medallions & brass bosses centered in both recessed skirt bays
         for u_med in (0.32, 0.68):
             mp = p0.lerp(p1, u_med) + out_n * 0.115
-            bm_add_box(bm_planter, (mp.x, mp.y, 0.38), (0.20, 0.045, 0.20), rot=(0.0, math.pi * 0.25, yaw), mat_idx=1, bevel=0.01)
-            bm_add_sphere(bm_planter, (mp.x + out_n.x * 0.025, mp.y + out_n.y * 0.025, 0.38), 0.036, u_segs=8, v_segs=6, mat_idx=3)
+            bm_add_box(bm_planter, (mp.x, mp.y, 0.38), (0.20, 0.045, 0.20), rot=(0.0, math.pi * 0.25, yaw), mat_idx=1)
+            bm_add_rivet_stud(bm_planter, (mp.x + out_n.x * 0.025, mp.y + out_n.y * 0.025, 0.38), 0.036, mat_idx=3)
 
-        # Wide molded wooden seating ledge cap + smooth pillowy snow cushion
-        bm_add_box(bm_planter, (mid.x, mid.y, 0.66), (seg_len + 0.16, 0.36, 0.09), rot=(0.0, 0.0, yaw), mat_idx=1, bevel=0.014)
-        bm_add_snowdrift_bank(
+        # Wide molded wooden seating ledge cap + smooth rounded snow bolster resting strictly ON TOP (z >= 0.704 -> zero rail clip!)
+        bm_add_box(bm_planter, (mid.x, mid.y, 0.66), (seg_len + 0.16, 0.36, 0.09), rot=(0.0, 0.0, yaw), mat_idx=1)
+        bm_add_cylinder(
             bm_planter,
-            (p0.x - out_n.x * 0.02, p0.y - out_n.y * 0.02, 0.69),
-            (p1.x - out_n.x * 0.02, p1.y - out_n.y * 0.02, 0.69),
-            width=0.22,
-            height=0.095,
-            outward_dir=(out_n.x, out_n.y),
-            segments=4,
-            seed=490 + i * 7,
+            (mid.x, mid.y, 0.738),
+            0.068,
+            0.068,
+            seg_len - 0.26,
+            segments=7,
+            rot=(0.0, math.pi * 0.5, yaw),
+            scale=(1.0, 1.0, 0.50),
             mat_idx=2,
         )
 
-        # Banked organic snowdrift tucked naturally along exterior planter base (leave switchbox clear on south face i==5)
-        wall_out = out_n * 0.12
+        # Banked organic snowdrift tucked strictly outside exterior planter baseboard (zero clipping through wooden skirt!)
+        wall_out = out_n * 0.175
         if i == 5:
-            for u0, u1, sd in [(0.0, 0.30, 501), (0.70, 1.0, 502)]:
+            for u0, u1, sd in [(0.05, 0.29, 501), (0.71, 0.95, 502)]:
                 q0 = p0.lerp(p1, u0) + wall_out
                 q1 = p0.lerp(p1, u1) + wall_out
                 bm_add_snowdrift_bank(
                     bm_planter,
-                    (q0.x, q0.y, 0.08),
-                    (q1.x, q1.y, 0.08),
-                    width=0.52,
-                    height=0.26,
+                    (q0.x, q0.y, 0.04),
+                    (q1.x, q1.y, 0.04),
+                    width=0.46,
+                    height=0.22,
                     outward_dir=(out_n.x, out_n.y),
-                    segments=4,
+                    segments=3,
                     seed=sd,
                     mat_idx=2,
                 )
         else:
-            q0 = p0 + wall_out
-            q1 = p1 + wall_out
+            q0 = p0.lerp(p1, 0.05) + wall_out
+            q1 = p0.lerp(p1, 0.95) + wall_out
             bm_add_snowdrift_bank(
                 bm_planter,
-                (q0.x, q0.y, 0.08),
-                (q1.x, q1.y, 0.08),
-                width=0.64,
-                height=0.31,
+                (q0.x, q0.y, 0.04),
+                (q1.x, q1.y, 0.04),
+                width=0.56,
+                height=0.25,
                 outward_dir=(out_n.x, out_n.y),
-                segments=5,
+                segments=4,
                 seed=510 + i * 13,
                 mat_idx=2,
             )
 
         # Molded top & mid balustrade rails + carved fretwork pickets
-        bm_add_box(bm_planter, (mid.x, mid.y, 1.10), (seg_len, 0.11, 0.085), rot=(0.0, 0.0, yaw), mat_idx=1, bevel=0.01)
+        bm_add_box(bm_planter, (mid.x, mid.y, 1.10), (seg_len, 0.11, 0.085), rot=(0.0, 0.0, yaw), mat_idx=1)
         bm_add_box(bm_planter, (mid.x, mid.y, 0.80), (seg_len, 0.08, 0.06), rot=(0.0, 0.0, yaw), mat_idx=0)
-        for pk in range(1, 7):
-            u = pk / 7.0
+        for pk in range(1, 6):
+            u = pk / 6.0
             pp = p0.lerp(p1, u)
-            bm_add_box(bm_planter, (pp.x, pp.y, 0.92), (0.075, 0.048, 0.44), rot=(0.0, 0.0, yaw), mat_idx=0, bevel=0.008)
-            # Carved diamond accent bead centered on each picket
-            bm_add_box(bm_planter, (pp.x + out_n.x * 0.025, pp.y + out_n.y * 0.025, 0.94), (0.068, 0.032, 0.068), rot=(0.0, math.pi * 0.25, yaw), mat_idx=1)
+            bm_add_box(bm_planter, (pp.x, pp.y, 0.92), (0.080, 0.048, 0.44), rot=(0.0, 0.0, yaw), mat_idx=0)
 
         # Corner carved timber post + stepped cap collar + turned antique brass finial + soft snow puff
-        bm_add_box(bm_planter, (p0.x, p0.y, 0.62), (0.22, 0.22, 1.30), rot=(0.0, 0.0, a0), mat_idx=1, bevel=0.015)
-        bm_add_box(bm_planter, (p0.x, p0.y, 1.24), (0.27, 0.27, 0.08), rot=(0.0, 0.0, a0), mat_idx=1, bevel=0.01)
+        bm_add_box(bm_planter, (p0.x, p0.y, 0.62), (0.22, 0.22, 1.30), rot=(0.0, 0.0, a0), mat_idx=1)
+        bm_add_box(bm_planter, (p0.x, p0.y, 1.24), (0.27, 0.27, 0.08), rot=(0.0, 0.0, a0), mat_idx=1)
         bm_add_lathe(
             bm_planter,
             [(0.065, 1.28), (0.048, 1.32), (0.105, 1.39), (0.088, 1.46), (0.036, 1.50), (0.008, 1.55)],
             center=(p0.x, p0.y, 0.0),
-            segments=10,
+            segments=8,
             mat_idx=3,
         )
-        bm_add_sphere(bm_planter, (p0.x, p0.y, 1.46), 0.082, u_segs=8, v_segs=5, scale=(1.0, 1.0, 0.52), mat_idx=2)
+        bm_add_sphere(bm_planter, (p0.x, p0.y, 1.46), 0.082, u_segs=7, v_segs=4, scale=(1.0, 1.0, 0.52), mat_idx=2)
         c_out = p0.normalized()
-        bm_add_snowdrift_mound(
-            bm_planter,
-            (p0.x + c_out.x * 0.24, p0.y + c_out.y * 0.24, 0.08),
-            0.48,
-            0.48,
-            0.25,
-            u_segs=10,
-            v_segs=5,
-            seed=550 + i,
-            mat_idx=2,
-        )
 
         # Lush draped evergreen garland swag + sculpted double-loop crimson velvet bow along outer planter rim
         swag_pts = []
-        for s_i in range(9):
-            u = s_i / 8.0
+        for s_i in range(7):
+            u = s_i / 6.0
             sp = p0.lerp(p1, u)
             out_dir = sp.normalized()
             sag = -0.22 * math.sin(math.pi * u)
             swag_pts.append(Vector((sp.x + out_dir.x * 0.15, sp.y + out_dir.y * 0.15, 1.06 + sag)))
-        bm_add_tube_along_points(bm_planter, swag_pts, radius=0.085, segments=6, closed=False, mat_idx=4)
-        for s_i in (2, 4, 6):
+        bm_add_tube_along_points(bm_planter, swag_pts, radius=0.085, segments=5, closed=False, mat_idx=4)
+        for s_i in (2, 3, 4):
             gp = swag_pts[s_i]
-            bm_add_sphere(bm_planter, (gp.x, gp.y, gp.z + 0.03), 0.042, u_segs=6, v_segs=5, mat_idx=3)
+            bm_add_rivet_stud(bm_planter, (gp.x, gp.y, gp.z + 0.03), 0.038, mat_idx=3)
         bp_c = p0 + c_out * 0.17
         bow_yaw = a0 + math.pi * 0.5
-        bm_add_sphere(bm_planter, (bp_c.x, bp_c.y, 1.06), 0.045, u_segs=6, v_segs=5, mat_idx=5)
+        bm_add_rivet_stud(bm_planter, (bp_c.x, bp_c.y, 1.06), 0.044, mat_idx=5)
         for side_b in (-1.0, 1.0):
             tang = Vector((-c_out.y, c_out.x, 0.0)) * (side_b * 0.095)
-            bm_add_box(bm_planter, (bp_c.x + tang.x, bp_c.y + tang.y, 1.08), (0.14, 0.08, 0.10), rot=(0.0, side_b * -0.18, bow_yaw), mat_idx=5, bevel=0.015)
+            bm_add_box(bm_planter, (bp_c.x + tang.x, bp_c.y + tang.y, 1.08), (0.14, 0.08, 0.10), rot=(0.0, side_b * -0.18, bow_yaw), mat_idx=5)
             bm_add_box(bm_planter, (bp_c.x + tang.x * 0.65, bp_c.y + tang.y * 0.65, 0.90), (0.065, 0.04, 0.24), rot=(0.0, side_b * 0.20, bow_yaw), mat_idx=5)
 
-    # Smooth mounded snow bed inside octagonal planter
+    # Smooth octagonal mounded snow bed tucked strictly INSIDE wooden planter walls (exact 8-sided alignment -> zero fence clip!)
     bm_add_lathe(
         bm_planter,
-        [(0.01, 0.98), (0.95, 0.93), (2.15, 0.80), (3.30, 0.66), (3.34, 0.10)],
+        [(0.01, 0.90), (0.95, 0.85), (2.05, 0.74), (3.12, 0.62), (3.15, 0.10)],
         center=(0.0, 0.0, 0.0),
-        segments=16,
-        rot=(0.0, 0.0, math.pi / 16.0),
+        segments=8,
+        rot=(0.0, 0.0, math.pi / 8.0),
         mat_idx=2,
         cap_bottom=False,
         cap_top=True,
@@ -3763,8 +3929,10 @@ def build_hero_christmas_tree(
         smooth_angle_deg=48.0,
     )
 
-    # 2. Tapered Furrowed Fir Bark Trunk + Organically Spiraling Drooping Spruce Bough Clusters
-    #    + Smooth Subdivided Pillowy Snowdrifts (Strictly <= 4.55m outer radius for Caroler clearance!)
+    # 2. Photorealistic 14m Alpine Norway Spruce (*Picea abies*):
+    #    Furrowed fir-bark trunk + 24 visible woody lower limbs + lush dark inner-canopy shadow core
+    #    + 156 tiered primary boughs carrying 620+ overlapping feathery curved lateral & pendulous needle sprays
+    #    + soft rounded marshmallow snow cushions draped cleanly atop bough shoulders (Strictly <= 4.55m!)
     bm_tree = bmesh.new()
     trunk_profile = [
         (0.54, 0.30),
@@ -3774,38 +3942,38 @@ def build_hero_christmas_tree(
         (0.24, 7.10),
         (0.17, 9.60),
         (0.10, 11.90),
-        (0.045, 13.48),
+        (0.042, 13.52),
     ]
-    bm_add_lathe(bm_tree, trunk_profile, segments=14, mat_idx=0, cap_bottom=False, cap_top=True)
+    bm_add_lathe(bm_tree, trunk_profile, segments=12, mat_idx=0, cap_bottom=False, cap_top=True)
 
-    # Visible dark fir-bark woody limbs inside lower skirt so looking up under boughs feels real
+    # Visible dark fir-bark woody primary limbs arching out underneath lower & mid skirts
     rng = random.Random(189801)
-    for li in range(18):
-        lu = li / 17.0
-        lz = 1.48 + lu * 2.55
+    for li in range(24):
+        lu = li / 23.0
+        lz = 1.48 + lu * 3.60
         la = li * 2.39996323 + rng.uniform(-0.18, 0.18)
-        lr = (2.10 * (1.0 - 0.30 * lu)) * rng.uniform(0.82, 1.08)
+        lr = (2.30 * (1.0 - 0.36 * lu)) * rng.uniform(0.84, 1.08)
         ld = Vector((math.cos(la), math.sin(la), 0.0))
         l_pts = [
             ld * 0.24 + Vector((0.0, 0.0, lz)),
-            ld * (lr * 0.55) + Vector((0.0, 0.0, lz - 0.22)),
-            ld * lr + Vector((0.0, 0.0, lz - 0.44)),
+            ld * (lr * 0.54) + Vector((0.0, 0.0, lz - 0.22)),
+            ld * lr + Vector((0.0, 0.0, lz - 0.42)),
         ]
-        bm_add_tube_along_points(bm_tree, l_pts, radius=[0.068, 0.042, 0.018], segments=5, closed=False, mat_idx=0)
+        bm_add_tube_along_points(bm_tree, l_pts, radius=[0.068, 0.040, 0.016], segments=5, closed=False, mat_idx=0)
 
-    # Sculpted Dark-Emerald Inner Needle Shadow Core (eliminates see-through horizontal gaps in mid/upper canopy
-    # while staying cleanly above the planter balustrade & tucked inside outer drooping boughs!)
-    core_segs = 14
+    # Lush Deep Dark-Evergreen Inner Canopy Shadow Volume (recessed deep inside bough skirts so
+    # zero smooth core surface peeks through outer feathery sprays while blocking see-through gaps!)
+    core_segs = 10
     core_rings: list[list[bmesh.types.BMVert]] = []
-    n_core_z = 14
+    n_core_z = 12
     for iz in range(n_core_z + 1):
         cu = iz / n_core_z
-        cz = 1.92 + cu * 11.48
-        base_cr = max(0.06, 2.52 * ((1.0 - cu) ** 0.85) + 0.12)
+        cz = 1.92 + cu * 11.45
+        base_cr = max(0.05, 2.08 * ((1.0 - cu) ** 0.88) + 0.08)
         ring_c: list[bmesh.types.BMVert] = []
         for ic in range(core_segs):
-            ca = 2.0 * math.pi * ic / core_segs + iz * 0.31
-            ruffle = 0.86 + 0.20 * math.sin(ca * 3.0 + cu * 15.0) + 0.10 * math.cos(ca * 5.0 - cu * 9.0)
+            ca = 2.0 * math.pi * ic / core_segs + iz * 0.37
+            ruffle = 0.84 + 0.18 * math.sin(ca * 4.0 + cu * 16.0)
             cr = base_cr * ruffle
             ring_c.append(bm_tree.verts.new(Vector((cr * math.cos(ca), cr * math.sin(ca), cz))))
         core_rings.append(ring_c)
@@ -3819,55 +3987,51 @@ def build_hero_christmas_tree(
         f_cc = bm_tree.faces.new(cap_c)
         f_cc.material_index = 1
 
-    # Golden-angle phyllotaxis spiral of 188 deeply overlapping, downward-cascading spruce bough clusters
-    # Full majestic Alpine Nordmann silhouette synchronized with runtime fairy-light envelope,
-    # zero planter clipping (z_tip >= 1.42m), selective pillowy snowdrifts, strictly <= 4.55m!
-    MAX_BOUGH_REACH = 4.38  # Strictly < 4.55m clearance budget (Carolers at (3.95, 5.55) stay 100% clear!)
+    # 156 Layered Golden-Angle Norway Spruce Bough Clusters (each with 1 slender curved primary +
+    # 2..4 feathered lateral & pendulous cascading sub-boughs + forked tips -> 650+ overlapping 3D shoots!)
+    MAX_BOUGH_REACH = 4.35  # Strictly < 4.55m clearance budget (Carolers at (3.95, 5.55) 100% unobstructed!)
     GOLDEN_ANGLE = 2.399963229728653
-    n_boughs = 188
-    z_min, z_max = 2.06, 13.38
+    n_boughs = 156
+    z_min, z_max = 2.02, 13.40
     z_span = z_max - z_min
 
-    bauble_anchors: list[tuple[Vector, float]] = []  # (Blender pos, height_u)
+    bauble_anchors: list[tuple[Vector, float]] = []
+    inner_bauble_anchors: list[tuple[Vector, float]] = []
     icicle_anchors: list[tuple[Vector, float]] = []
     pinecone_anchors: list[tuple[Vector, float]] = []
     wood_orn_anchors: list[Vector] = []
 
     for bi in range(n_boughs):
-        # Balanced density curve giving tight vertical overlap through lower, mid & upper canopy!
         frac = bi / (n_boughs - 1)
-        u = 1.0 - ((1.0 - frac) ** 0.72)
+        u = 1.0 - ((1.0 - frac) ** 0.74)
 
-        # Gentle botanical whorl rhythm + organic scatter (no flat horizontal saucer planes!)
-        whorl_wave = 0.09 * math.sin(u * 17.0 * 2.0 * math.pi)
-        z_base = max(1.98, min(13.42, z_min + u * z_span + whorl_wave + rng.uniform(-0.08, 0.08)))
+        # Natural staggered botanical whorl rhythm (no artificial flat horizontal plate discs!)
+        whorl_wave = 0.08 * math.sin(u * 18.0 * 2.0 * math.pi)
+        z_base = max(1.94, min(13.42, z_min + u * z_span + whorl_wave + rng.uniform(-0.08, 0.08)))
 
-        # Pronounced downward cascading gravity droop across full height, clamped clear of planter fence at base!
-        droop = (0.64 * ((1.0 - u) ** 0.56) + 0.14) * rng.uniform(0.88, 1.12)
-        up_curl = (0.048 * (1.0 - 0.40 * u) + 0.015) * rng.uniform(0.85, 1.15)
-        if z_base - droop + up_curl < 1.44:
-            droop = max(0.28, z_base + up_curl - 1.44)
+        # Graceful drooping Norway spruce arch, safely above planter balustrade (z_tip >= 1.44m)
+        droop = (0.70 * ((1.0 - u) ** 0.58) + 0.14) * rng.uniform(0.88, 1.12)
+        up_curl = (0.062 * (1.0 - 0.35 * u) + 0.018) * rng.uniform(0.85, 1.15)
+        if z_base - droop + up_curl < 1.46:
+            droop = max(0.28, z_base + up_curl - 1.46)
 
-        # Conical Alpine Nordmann spruce envelope computed at actual drooping tip height z_tip
-        # so mid/upper shoulders stay lush & match runtime buildFairyLightOverlay within ~0.06m!
         z_tip_est = z_base - droop + up_curl
         t_tip = max(0.0, min(1.0, (z_tip_est - 1.55) / (13.30 - 1.55)))
-        env_r = 3.92 * ((1.0 - t_tip) ** 0.86) + 0.24
-        radial_var = rng.uniform(0.90, 1.05)
-        r_start = max(0.04, 0.30 * (1.0 - 0.85 * u))
-        r_len = min(MAX_BOUGH_REACH - r_start - 0.14, max(0.24, env_r * radial_var - r_start * 0.55))
+        env_r = 3.92 * ((1.0 - t_tip) ** 0.87) + 0.22
+        radial_var = rng.uniform(0.89, 1.06)
+        r_start = max(0.04, 0.28 * (1.0 - 0.86 * u))
+        r_len = min(MAX_BOUGH_REACH - r_start - 0.16, max(0.22, env_r * radial_var - r_start * 0.52))
 
-        ang = bi * GOLDEN_ANGLE + rng.uniform(-0.20, 0.20)
+        ang = bi * GOLDEN_ANGLE + rng.uniform(-0.22, 0.22)
         dir_xy = Vector((math.cos(ang), math.sin(ang), 0.0))
 
-        # Lush vertical frond thickness so mid/upper boughs feel full & feathery rather than flat wedges
-        w_main = max(0.10, (0.45 * (1.0 - 0.46 * u) + 0.065) * rng.uniform(0.88, 1.12))
-        h_main = max(0.085, (0.36 * (1.0 - 0.42 * u) + 0.068) * rng.uniform(0.88, 1.14))
+        # Organic wavy feathery spruce spray dimensions veiling the recessed inner canopy completely!
+        w_main = max(0.064, (0.155 * (1.0 - 0.42 * u) + 0.044) * rng.uniform(0.88, 1.14))
+        h_main = max(0.046, (0.104 * (1.0 - 0.38 * u) + 0.030) * rng.uniform(0.88, 1.14))
 
         p_origin = dir_xy * r_start + Vector((0.0, 0.0, z_base))
-        main_sec = 4 if u < 0.82 else 3
+        main_sec = 4 if u < 0.48 else (3 if u < 0.76 else 2)
 
-        # Primary drooping spruce bough with jagged terminal pine-frond tips
         main_spine = _bm_add_spruce_frond_shoot(
             bm_tree,
             p_start=p_origin,
@@ -3880,11 +4044,11 @@ def build_hero_christmas_tree(
             n_sec=main_sec,
             seed=1000 + bi * 13,
             mat_idx=1,
-            add_terminal_fronds=(u < 0.86 and (bi % 2 == 0)),
+            add_terminal_fronds=(u < 0.86),
         )
 
-        # Selective pillowy 3D snowdrifts (~54% of primaries!) for rich dark-emerald spruce contrast
-        if u < 0.94 and ((bi * 7) % 13) < 7:
+        # Soft rounded snow cushions nestled organically on upper bough shoulders (leaving outer needle tips lush dark evergreen!)
+        if u < 0.90 and ((bi * 7) % 13) < 5:
             _bm_add_bough_snow_pillow(
                 bm_tree,
                 p_start=p_origin,
@@ -3892,47 +4056,56 @@ def build_hero_christmas_tree(
                 length=r_len,
                 droop=droop,
                 up_curl=up_curl,
-                width_max=w_main,
+                width_max=w_main * 0.84,
                 height_max=h_main,
                 seed=2000 + bi * 17,
                 mat_idx=2,
-                t_start=rng.uniform(0.22, 0.34),
-                t_end=rng.uniform(0.83, 0.90),
-                n_u=4 if u < 0.62 else 3,
+                t_start=rng.uniform(0.24, 0.34),
+                t_end=rng.uniform(0.66, 0.76),
+                n_u=2,
             )
 
-        # Feathered lateral sub-boughs fanning asymmetrically off the curved primary spine
-        lat_specs: list[tuple[float, float, float]] = [
-            (0.28, 0.58, 0.64),   # (start_frac, yaw_rad, len_scale)
-            (0.28, -0.58, 0.64),
+        # Dense multi-tiered herringbone lateral & pendulous cascading needle sprays fanning off each primary bough!
+        # (start_frac, yaw_rad, len_scale, extra_pendulous_drop)
+        lat_specs: list[tuple[float, float, float, float]] = [
+            (0.24, 0.66, 0.66, 0.10),
+            (0.24, -0.66, 0.66, 0.10),
         ]
-        if u < 0.44:
+        if u < 0.72:
             lat_specs.extend([
-                (0.56, 0.42, 0.42),
-                (0.56, -0.42, 0.42),
+                (0.54, 0.52, 0.48, 0.14),
+                (0.54, -0.52, 0.48, 0.14),
             ])
+        if u < 0.46 and (bi % 2 == 0):
+            # Signature pendulous Alpine Norway Spruce drooping needle curtains veiling lower boughs!
+            lat_specs.append((0.40, rng.uniform(-0.24, 0.24), 0.40, 0.32))
 
-        for li_s, (s_frac, yaw_off, len_sc) in enumerate(lat_specs):
+        for li_s, (s_frac, yaw_off, len_sc, pend_drop) in enumerate(lat_specs):
             idx_f = s_frac * (len(main_spine) - 1)
             i0 = min(len(main_spine) - 2, int(idx_f))
             frac_s = idx_f - i0
             p_lat = main_spine[i0].lerp(main_spine[i0 + 1], frac_s)
 
-            lat_ang = ang + yaw_off * rng.uniform(0.88, 1.14)
+            lat_ang = ang + yaw_off * rng.uniform(0.86, 1.16)
             lat_dir = Vector((math.cos(lat_ang), math.sin(lat_ang), 0.0))
-            lat_len = r_len * len_sc * rng.uniform(0.86, 1.12)
+            lat_len = r_len * len_sc * rng.uniform(0.86, 1.14)
 
             end_xy = Vector((p_lat.x, p_lat.y, 0.0)) + lat_dir * lat_len
-            if end_xy.length > MAX_BOUGH_REACH - 0.05:
-                scale_clamp = max(0.25, (MAX_BOUGH_REACH - 0.05 - math.hypot(p_lat.x, p_lat.y)) / max(lat_len, 1e-4))
-                lat_len = max(0.18, lat_len * min(1.0, scale_clamp))
+            if end_xy.length > MAX_BOUGH_REACH - 0.06:
+                scale_clamp = max(0.25, (MAX_BOUGH_REACH - 0.06 - math.hypot(p_lat.x, p_lat.y)) / max(lat_len, 1e-4))
+                lat_len = max(0.14, lat_len * min(1.0, scale_clamp))
 
-            lat_droop = droop * len_sc * rng.uniform(0.78, 1.04)
-            lat_curl = up_curl * len_sc * 0.85
-            if p_lat.z - lat_droop + lat_curl < 1.44:
-                lat_droop = max(0.14, p_lat.z + lat_curl - 1.44)
-            lat_w = max(0.072, w_main * (0.70 if li_s < 2 else 0.58))
-            lat_h = max(0.062, h_main * (0.76 if li_s < 2 else 0.64))
+            lat_droop = droop * len_sc * rng.uniform(0.82, 1.08)
+            lat_curl = up_curl * len_sc * 0.72
+            eff_pend = pend_drop
+            if p_lat.z - lat_droop - eff_pend + lat_curl < 1.46:
+                excess = 1.46 - (p_lat.z - lat_droop - eff_pend + lat_curl)
+                eff_pend = max(0.0, eff_pend - excess)
+                if p_lat.z - lat_droop - eff_pend + lat_curl < 1.46:
+                    lat_droop = max(0.12, p_lat.z + lat_curl - 1.46)
+
+            lat_w = max(0.044, w_main * (0.86 if li_s < 2 else (0.72 if li_s < 4 else 0.58)))
+            lat_h = max(0.032, h_main * (0.86 if li_s < 2 else (0.74 if li_s < 4 else 0.62)))
 
             lat_spine = _bm_add_spruce_frond_shoot(
                 bm_tree,
@@ -3943,14 +4116,15 @@ def build_hero_christmas_tree(
                 up_curl=lat_curl,
                 width_max=lat_w,
                 height_max=lat_h,
-                n_sec=3,
+                n_sec=2,
                 seed=3000 + bi * 31 + li_s * 7,
                 mat_idx=1,
-                add_terminal_fronds=False,
+                add_terminal_fronds=(li_s < 2 and u < 0.45),
+                pendulous_drop=eff_pend,
             )
 
-            # Selective snow pillows on ~27% of main lateral boughs so lower/mid tree shows lush dark-green contrast!
-            if li_s < 2 and u < 0.54 and ((bi * 5 + li_s * 3) % 11) < 3:
+            # Soft dorsal snow pillows on ~20% of upper main lateral boughs
+            if li_s < 2 and u < 0.56 and ((bi * 5 + li_s * 3) % 10) < 2:
                 _bm_add_bough_snow_pillow(
                     bm_tree,
                     p_start=p_lat,
@@ -3963,34 +4137,38 @@ def build_hero_christmas_tree(
                     seed=4000 + bi * 23 + li_s * 11,
                     mat_idx=2,
                     t_start=0.26,
-                    t_end=0.84,
-                    n_u=3,
+                    t_end=0.80,
+                    n_u=2,
                 )
 
-            # Collect hanging icicle & pinecone anchors directly from outer lateral bough tips (clear of planter!)
+            # Collect ornament, pinecone & icicle anchors tucked naturally underneath lateral sprays
             if li_s < 2 and u < 0.88:
                 l_tip = lat_spine[-1]
+                l_mid = lat_spine[max(0, len(lat_spine) - 2)]
                 if l_tip.z >= 1.56:
-                    if (bi + li_s) % 3 == 0:
-                        icicle_anchors.append((l_tip + lat_dir * 0.08 - Vector((0.0, 0.0, 0.03)), u))
-                    elif (bi + li_s) % 5 == 1 and u < 0.78:
-                        pinecone_anchors.append((l_tip - Vector((0.0, 0.0, 0.13)), u))
-                    elif u < 0.66 and rng.random() < 0.12:
-                        wood_orn_anchors.append(l_tip - Vector((0.0, 0.0, 0.14)))
+                    if (bi + li_s) % 4 == 0:
+                        icicle_anchors.append((l_tip + lat_dir * 0.04 - Vector((0.0, 0.0, 0.03)), u))
+                    elif (bi + li_s) % 6 == 1 and u < 0.78:
+                        pinecone_anchors.append((l_tip - Vector((0.0, 0.0, 0.09)), u))
+                    elif (bi + li_s) % 5 == 2 and u < 0.84:
+                        # Tucked inner-hollow Victorian baubles catching warm interior tree glow!
+                        inner_bauble_anchors.append((l_mid.lerp(l_tip, 0.45) - Vector((0.0, 0.0, 0.10)), u))
+                    elif u < 0.66 and rng.random() < 0.10:
+                        wood_orn_anchors.append(l_tip - Vector((0.0, 0.0, 0.10)))
 
-        # Record real outer primary bough tips for glass baubles & sculpted finials (clear of planter rim!)
-        if u < 0.92 and (bi % 3 != 2 or u < 0.30):
-            tip_anchor = main_spine[-2].lerp(main_spine[-1], 0.72) - Vector((0.0, 0.0, 0.15))
-            if tip_anchor.z >= 1.46:
+        # Outer primary bough tip anchors for refined Victorian glass baubles & drop finials
+        if u < 0.93 and (bi % 4 != 3 or u < 0.35):
+            tip_anchor = main_spine[-2].lerp(main_spine[-1], 0.68) - Vector((0.0, 0.0, 0.11))
+            if tip_anchor.z >= 1.48:
                 bauble_anchors.append((tip_anchor, u))
 
-    # Organic Ascending Crown Spire Shoots (z = 12.90 .. 13.68m, zero raw cones!)
-    for ci in range(12):
-        cu = ci / 11.0
-        cz = 12.88 + cu * 0.66
+    # Organic Ascending Crown Spire Shoots (z = 12.86 .. 13.68m, zero raw cones!)
+    for ci in range(14):
+        cu = ci / 13.0
+        cz = 12.86 + cu * 0.68
         ca = ci * GOLDEN_ANGLE + 0.3
         cd = Vector((math.cos(ca), math.sin(ca), 0.0))
-        c_len = max(0.18, 0.72 * (1.0 - 0.72 * cu))
+        c_len = max(0.16, 0.68 * (1.0 - 0.72 * cu))
         _bm_add_spruce_frond_shoot(
             bm_tree,
             p_start=cd * 0.04 + Vector((0.0, 0.0, cz)),
@@ -3998,9 +4176,9 @@ def build_hero_christmas_tree(
             length=c_len,
             droop=0.10 * (1.0 - cu),
             up_curl=0.10 + 0.06 * cu,
-            width_max=max(0.065, 0.19 * (1.0 - 0.52 * cu)),
-            height_max=max(0.055, 0.15 * (1.0 - 0.48 * cu)),
-            n_sec=3,
+            width_max=max(0.052, 0.15 * (1.0 - 0.50 * cu)),
+            height_max=max(0.048, 0.13 * (1.0 - 0.46 * cu)),
+            n_sec=2,
             seed=6000 + ci * 11,
             mat_idx=1,
             add_terminal_fronds=False,
@@ -4013,23 +4191,49 @@ def build_hero_christmas_tree(
                 length=c_len,
                 droop=0.10 * (1.0 - cu),
                 up_curl=0.10 + 0.06 * cu,
-                width_max=max(0.065, 0.18 * (1.0 - 0.52 * cu)),
-                height_max=max(0.055, 0.14 * (1.0 - 0.48 * cu)),
+                width_max=max(0.052, 0.15 * (1.0 - 0.50 * cu)),
+                height_max=max(0.048, 0.13 * (1.0 - 0.46 * cu)),
                 seed=6100 + ci * 7,
                 mat_idx=2,
-                t_start=0.20,
-                t_end=0.82,
-                n_u=3,
+                t_start=0.22,
+                t_end=0.78,
+                n_u=2,
+            )
+
+    # 24 Short Bushy Outer Skirt Filler Sprigs (z = 1.9 .. 6.2m) breaking up close-up radial lines with organic Norway spruce tufts!
+    for fi_o in range(24):
+        fu = fi_o / 23.0
+        fz = 1.95 + fu * 4.35
+        fa = fi_o * GOLDEN_ANGLE + 1.15 + rng.uniform(-0.20, 0.20)
+        fd = Vector((math.cos(fa), math.sin(fa), 0.0))
+        r_surf_est = 3.55 * ((1.0 - (fz - 1.55) / 11.75) ** 0.87) + 0.16
+        r_orig = max(0.8, r_surf_est - rng.uniform(0.75, 1.05))
+        f_len = min(MAX_BOUGH_REACH - r_orig - 0.12, rng.uniform(0.72, 1.08))
+        if f_len > 0.35:
+            _bm_add_spruce_frond_shoot(
+                bm_tree,
+                p_start=fd * r_orig + Vector((0.0, 0.0, fz)),
+                dir_xy=fd,
+                length=f_len,
+                droop=rng.uniform(0.22, 0.36),
+                up_curl=0.06,
+                width_max=rng.uniform(0.11, 0.15),
+                height_max=rng.uniform(0.075, 0.105),
+                n_sec=2,
+                seed=6500 + fi_o * 19,
+                mat_idx=1,
+                add_terminal_fronds=True,
+                pendulous_drop=0.14,
             )
 
     # Verify strict <= 4.55m radius guarantee on every vertex of HeroTreeFoliage
     max_foliage_r = max((math.hypot(v.co.x, v.co.y) for v in bm_tree.verts), default=0.0)
-    if max_foliage_r > 4.54:
-        clamp_scale = 4.50 / max_foliage_r
+    if max_foliage_r > 4.50:
+        clamp_scale = 4.46 / max_foliage_r
         for v in bm_tree.verts:
             v.co.x *= clamp_scale
             v.co.y *= clamp_scale
-        max_foliage_r = 4.50
+        max_foliage_r = 4.46
     print(f"[Wintermarkt] HeroTreeFoliage max radial reach = {max_foliage_r:.3f}m (limit <= 4.55m)")
 
     # Measure empirical 90th-percentile outer bough surface radius across height slices so
@@ -4045,7 +4249,6 @@ def build_hero_christmas_tree(
             raw_surf_r.append(rs[min(len(rs) - 1, int(len(rs) * 0.90))])
         else:
             raw_surf_r.append(max(0.22, 3.60 * ((1.0 - k / (n_prof_bins - 1)) ** 0.88)))
-    # Smooth 3-tap filter for graceful natural drape
     surf_r: list[float] = []
     for k in range(n_prof_bins):
         lo = max(0, k - 1)
@@ -4065,115 +4268,120 @@ def build_hero_christmas_tree(
         col,
         materials=[mats["Mat_FirBark"], mats["Mat_FirNeedles"], mats["Mat_Snow"]],
         parent=root,
-        uv_scale=0.6,
-        smooth_angle_deg=82.0,
+        uv_scale=0.85,
+        smooth_angle_deg=60.0,
     )
 
-    # 3. Hand-Blown Glass Baubles, Vintage Glass Finials, Sculpted Pinecones,
-    #    Hanging Crystal Icicle Drops & Snugly Draped Braided Gold/Crimson Garlands
+    # 3. Refined Victorian Hand-Blown Glass Baubles (~42% smaller & smoother!), Delicate Drop Finials,
+    #    Antique-Brass Crown Caps & Hanging Loops, Pinecones, Slender Crystal Icicles & Graceful Garlands
     bm_orn = bmesh.new()
     # Material indices:
     # 0=Red, 1=Gold, 2=Silver, 3=Emerald, 4=Cobalt, 5=BrushedBrass, 6=SpruceTimber,
     # 7=ToyRed, 8=ToyBlue, 9=VelvetRed, 10=Ice, 11=FirBark (pinecones)
-    for idx, (bp, t_frac) in enumerate(bauble_anchors[:104]):
-        b_rad = rng.uniform(0.135, 0.205) * (1.0 - 0.30 * t_frac)
+    combined_baubles = bauble_anchors[:104] + inner_bauble_anchors[:36]
+    for idx, (bp, t_frac) in enumerate(combined_baubles):
+        # Authentic realistic 1898 Lauscha glass ornament scale (~14-21cm dia lower, ~10-15cm upper)
+        b_rad = rng.uniform(0.072, 0.112) * (1.0 - 0.28 * t_frac)
         mat_i = idx % 5
-        shape_kind = idx % 5
-        if shape_kind in (0, 1):
-            bm_add_sphere(bm_orn, (bp.x, bp.y, bp.z), b_rad, u_segs=10, v_segs=7, mat_idx=mat_i)
+        shape_kind = idx % 6
+        if shape_kind in (0, 1, 2):
+            # Classic silky smooth blown-glass spherical bauble
+            bm_add_sphere(bm_orn, (bp.x, bp.y, bp.z), b_rad, u_segs=8, v_segs=6, mat_idx=mat_i)
             cap_z = bp.z + b_rad * 0.96
-        elif shape_kind in (2, 3):
+        elif shape_kind in (3, 4):
+            # Delicate slender Victorian teardrop / spire finial (6-station silky glass lathe)
             fin_prof = [
-                (0.004, -b_rad * 1.95),
-                (b_rad * 0.22, -b_rad * 1.25),
-                (b_rad * 0.92, -b_rad * 0.15),
-                (b_rad * 0.95, b_rad * 0.26),
-                (b_rad * 0.58, b_rad * 0.74),
-                (b_rad * 0.18, b_rad * 1.28),
+                (0.003, -b_rad * 2.05),
+                (b_rad * 0.24, -b_rad * 1.24),
+                (b_rad * 0.72, -b_rad * 0.30),
+                (b_rad * 0.84, b_rad * 0.18),
+                (b_rad * 0.58, b_rad * 0.72),
+                (b_rad * 0.18, b_rad * 1.24),
             ]
-            bm_add_lathe(bm_orn, fin_prof, center=(bp.x, bp.y, bp.z), segments=10, mat_idx=mat_i)
-            cap_z = bp.z + b_rad * 1.32
+            bm_add_lathe(bm_orn, fin_prof, center=(bp.x, bp.y, bp.z), segments=7, mat_idx=mat_i)
+            cap_z = bp.z + b_rad * 1.26
         else:
-            on_prof = [
-                (0.006, -b_rad * 1.25),
-                (b_rad * 0.78, -b_rad * 0.52),
-                (b_rad * 1.08, b_rad * 0.08),
-                (b_rad * 0.74, b_rad * 0.68),
-                (b_rad * 0.24, b_rad * 1.14),
+            # Vintage Victorian double-swell reflector / oval glass bauble
+            ov_prof = [
+                (0.004, -b_rad * 1.32),
+                (b_rad * 0.56, -b_rad * 0.80),
+                (b_rad * 0.92, 0.0),
+                (b_rad * 0.64, b_rad * 0.74),
+                (b_rad * 0.18, b_rad * 1.12),
             ]
-            bm_add_lathe(bm_orn, on_prof, center=(bp.x, bp.y, bp.z), segments=10, mat_idx=mat_i)
-            cap_z = bp.z + b_rad * 1.18
-        bm_add_cylinder(bm_orn, (bp.x, bp.y, cap_z), b_rad * 0.25, b_rad * 0.20, b_rad * 0.32, segments=6, mat_idx=5)
+            bm_add_lathe(bm_orn, ov_prof, center=(bp.x, bp.y, bp.z), segments=7, mat_idx=mat_i)
+            cap_z = bp.z + b_rad * 1.14
+
+        # Refined brass scalloped crown cap + delicate hanging wire stem rising into bough above!
+        bm_add_cylinder(bm_orn, (bp.x, bp.y, cap_z + b_rad * 0.12), b_rad * 0.24, b_rad * 0.16, b_rad * 0.28, segments=5, mat_idx=5)
+        bm_add_cylinder(bm_orn, (bp.x, bp.y, cap_z + b_rad * 0.54), 0.004, 0.004, b_rad * 0.68, segments=3, mat_idx=5)
 
     # Sculpted 3D Alpine Spruce Pinecones hanging organically beneath lateral boughs
-    for idx, (pp, t_frac) in enumerate(pinecone_anchors[:32]):
-        pc_scale = rng.uniform(1.05, 1.38) * (1.0 - 0.28 * t_frac)
+    for idx, (pp, t_frac) in enumerate(pinecone_anchors[:20]):
+        pc_scale = rng.uniform(0.95, 1.25) * (1.0 - 0.25 * t_frac)
         _bm_add_pinecone_ornament(bm_orn, pp, scale=pc_scale, mat_bark=11, mat_brass=5)
 
-    # Delicate hanging crystalline glass icicle drops dangling cleanly downward off outer fir tips
-    for idx, (ip, t_frac) in enumerate(icicle_anchors[:64]):
-        ic_len = rng.uniform(0.15, 0.26) * (1.0 - 0.20 * t_frac)
-        ic_r = rng.uniform(0.014, 0.022)
+    # Delicate slender crystalline glass icicle drops dangling cleanly downward off outer fir tips
+    for idx, (ip, t_frac) in enumerate(icicle_anchors[:36]):
+        ic_len = rng.uniform(0.14, 0.24) * (1.0 - 0.18 * t_frac)
+        ic_r = rng.uniform(0.011, 0.017)
         ic_prof = [
             (0.002, -ic_len),
-            (ic_r * 0.30, -ic_len * 0.64),
-            (ic_r * 0.68, -ic_len * 0.26),
-            (ic_r * 1.00, -0.022),
-            (ic_r * 0.72, 0.005),
+            (ic_r * 0.36, -ic_len * 0.45),
+            (ic_r * 0.96, 0.005),
         ]
-        bm_add_lathe(bm_orn, ic_prof, center=(ip.x, ip.y, ip.z), segments=5, mat_idx=10, cap_bottom=False, cap_top=True)
+        bm_add_lathe(bm_orn, ic_prof, center=(ip.x, ip.y, ip.z), segments=4, mat_idx=10, cap_bottom=False, cap_top=True)
 
-    # Snugly Draped Braided Golden Beaded Garland & Crimson Velvet Ribbon Garland
-    # Sampled directly from empirical outer bough surface `sample_bough_surface_r(z)` -> ZERO floating in air!
+    # Graceful Slender Beaded Antique-Gold Garland & Soft Crimson Velvet Ribbon weaving tightly through boughs (zero straight air chords!)
     for g_idx, (turns_g, phase_off, r_off, mat_g, rad_g, is_beaded, add_bows) in enumerate([
-        (7.5, 0.0, -0.04, 5, 0.032, True, False),       # gleaming golden beaded garland hugging bough tips
-        (6.5, math.pi, -0.02, 9, 0.036, False, True),   # plush crimson velvet ribbon garland with double-loop bows
+        (5.0, 0.0, -0.18, 5, 0.015, True, False),       # delicate golden beaded festoon garland nestled in boughs
+        (4.2, math.pi, -0.22, 9, 0.014, False, True),   # slender crimson velvet ribbon weaving naturally in/out of spruce sprays
     ]):
-        n_g = 220
+        n_g = 192
         base_pts: list[Vector] = []
         g_rads: list[float] = []
         for i in range(n_g):
             u = i / (n_g - 1)
-            zg = 1.82 + u * 10.75
+            zg = 1.88 + u * 10.65
             th = phase_off + u * turns_g * 2.0 * math.pi
-            # Gentle smooth cosine catenary swags dipping cleanly between boughs
-            swag_s = 0.5 - 0.5 * math.cos(th * 5.0)
-            sag = -0.18 * (1.0 - 0.48 * u) * swag_s
+            swag_s = 0.5 - 0.5 * math.cos(th * 5.0 + g_idx * 1.4)
+            sag = -0.16 * (1.0 - 0.48 * u) * swag_s
             z_pt = zg + sag
-            # Sample actual foliage radius at z_pt (tucking slightly inward in catenary troughs so garland NEVER floats!)
-            rg = max(0.18, sample_bough_surface_r(z_pt) + r_off - 0.06 * swag_s)
+            # Weave gently in and out among spruce bough tips so ribbon never cuts straight polygon chords across empty air!
+            bough_hug = -0.11 * swag_s + 0.07 * math.sin(th * 7.0 + g_idx)
+            rg = max(0.16, sample_bough_surface_r(z_pt) + r_off + bough_hug)
             base_pts.append(Vector((rg * math.cos(th), rg * math.sin(th), z_pt)))
             if is_beaded:
-                g_rads.append(rad_g * (1.0 - 0.32 * u) * (0.72 + 0.46 * (0.5 + 0.5 * math.sin(i * 2.6))))
+                g_rads.append(rad_g * (1.0 - 0.30 * u) * (0.72 + 0.46 * (0.5 + 0.5 * math.sin(i * 3.1))))
             else:
-                g_rads.append(rad_g * (1.0 - 0.35 * u) * (0.90 + 0.16 * math.sin(i * 1.2)))
-        bm_add_tube_along_points(bm_orn, base_pts, radius=g_rads, segments=5, closed=False, mat_idx=mat_g)
+                g_rads.append(rad_g * (1.0 - 0.34 * u) * (0.90 + 0.14 * math.sin(i * 1.3)))
+        bm_add_tube_along_points(bm_orn, base_pts, radius=g_rads, segments=4, closed=False, mat_idx=mat_g)
 
         if add_bows:
-            # Sculpted double-loop crimson velvet bows perched at high bough crests along the spiral
-            for i in range(8, n_g - 10, 11):
+            # Refined slender crimson velvet bows tucked cleanly at bough crests along the spiral
+            for i in range(9, n_g - 10, 12):
                 bp = base_pts[i]
                 ang_out = math.atan2(bp.y, bp.x) + math.pi * 0.5
                 out_v = Vector((bp.x, bp.y, 0.0)).normalized()
                 tang_u = Vector((-out_v.y, out_v.x, 0.0))
-                b_pos = bp + out_v * 0.035
-                sc = 1.0 - 0.38 * (i / n_g)
-                bm_add_sphere(bm_orn, (b_pos.x, b_pos.y, b_pos.z + 0.02), 0.052 * sc, u_segs=6, v_segs=5, mat_idx=9)
+                b_pos = bp + out_v * 0.025
+                sc = (1.0 - 0.38 * (i / n_g)) * 0.72
+                bm_add_rivet_stud(bm_orn, (b_pos.x, b_pos.y, b_pos.z + 0.015), 0.044 * sc, mat_idx=9)
                 for s_t in (-1.0, 1.0):
-                    lp = b_pos + tang_u * (s_t * 0.11 * sc) + Vector((0.0, 0.0, 0.04 * sc))
-                    bm_add_box(bm_orn, (lp.x, lp.y, lp.z), (0.16 * sc, 0.075 * sc, 0.11 * sc), rot=(0.0, s_t * -0.22, ang_out), mat_idx=9, bevel=0.012)
-                    tp = b_pos + tang_u * (s_t * 0.07 * sc) - Vector((0.0, 0.0, 0.14 * sc))
-                    bm_add_box(bm_orn, (tp.x, tp.y, tp.z), (0.070 * sc, 0.042 * sc, 0.24 * sc), rot=(0.0, s_t * 0.24, ang_out), mat_idx=9)
+                    lp = b_pos + tang_u * (s_t * 0.10 * sc) + Vector((0.0, 0.0, 0.03 * sc))
+                    bm_add_box(bm_orn, (lp.x, lp.y, lp.z), (0.15 * sc, 0.062 * sc, 0.095 * sc), rot=(0.0, s_t * -0.22, ang_out), mat_idx=9)
+                    tp = b_pos + tang_u * (s_t * 0.06 * sc) - Vector((0.0, 0.0, 0.13 * sc))
+                    bm_add_box(bm_orn, (tp.x, tp.y, tp.z), (0.058 * sc, 0.034 * sc, 0.22 * sc), rot=(0.0, s_t * 0.24, ang_out), mat_idx=9)
 
-    # Carved wooden Erzgebirge stars & painted wooden nutcracker ornaments
-    for idx, wp in enumerate(wood_orn_anchors[:24]):
+    # Refined carved wooden Erzgebirge stars & miniature painted wooden nutcracker ornaments
+    for idx, wp in enumerate(wood_orn_anchors[:20]):
         ang_out = math.atan2(wp.y, wp.x) + math.pi * 0.5
         if idx % 2 == 0:
-            _bm_add_star_3d(bm_orn, (wp.x, wp.y, wp.z), 0.18, 0.08, 0.045, points=5, rot=(0.0, 0.0, ang_out), mat_idx=6)
+            _bm_add_star_3d(bm_orn, (wp.x, wp.y, wp.z), 0.12, 0.052, 0.032, points=5, rot=(0.0, 0.0, ang_out), mat_idx=6)
         else:
-            bm_add_cylinder(bm_orn, (wp.x, wp.y, wp.z - 0.08), 0.052, 0.058, 0.17, segments=7, mat_idx=7)
-            bm_add_sphere(bm_orn, (wp.x, wp.y, wp.z + 0.045), 0.052, u_segs=7, v_segs=5, mat_idx=6)
-            bm_add_cylinder(bm_orn, (wp.x, wp.y, wp.z + 0.125), 0.058, 0.062, 0.12, segments=7, mat_idx=8)
+            bm_add_cylinder(bm_orn, (wp.x, wp.y, wp.z - 0.06), 0.036, 0.040, 0.12, segments=6, mat_idx=7)
+            bm_add_sphere(bm_orn, (wp.x, wp.y, wp.z + 0.032), 0.035, u_segs=6, v_segs=4, mat_idx=6)
+            bm_add_cylinder(bm_orn, (wp.x, wp.y, wp.z + 0.088), 0.040, 0.044, 0.085, segments=6, mat_idx=8)
 
     create_mesh_object(
         "HeroTreeOrnaments",
@@ -4195,28 +4403,34 @@ def build_hero_christmas_tree(
         ],
         parent=root,
         uv_scale=1.5,
-        smooth_angle_deg=48.0,
+        smooth_angle_deg=54.0,
     )
 
-    # 4. Spiral Fairy-Light Strand + Bulbs + 48 FairySocket_* Empties (snugly fitted to real bough surface!)
+    # 4. Graceful Multi-Strand Drooping Fairy-Light Garland Cords + Delicate Micro-Bulbs + 48 FairySocket_* Empties
+    #    (Synchronized with runtime 4-strand buildFairyLightOverlay; MarketLoader hides static Mat_WarmBulb placeholders!)
     bm_lights = bmesh.new()
-    turns = 8.5
-    n_wire = 200
-    wire_pts: list[Vector] = []
-    for i in range(n_wire):
-        u = i / (n_wire - 1)
-        z = 1.78 + u * 10.94
-        theta = u * turns * 2.0 * math.pi
-        sag = -0.08 * (0.5 - 0.5 * math.cos(theta * 6.0))
-        z_pt = z + sag
-        r = max(0.20, sample_bough_surface_r(z_pt) + 0.01)
-        wire_pts.append(Vector((r * math.cos(theta), r * math.sin(theta), z_pt)))
-
-    bm_add_tube_along_points(bm_lights, wire_pts, radius=0.013, segments=4, closed=False, mat_idx=0)
-    # Lightweight bulb placeholders (hidden at runtime in favor of ~752 TSL twinkling InstancedMesh bulbs)
-    for i in range(0, n_wire, 3):
-        p = wire_pts[i]
-        bm_add_sphere(bm_lights, (p.x, p.y, p.z - 0.028), 0.038, u_segs=5, v_segs=4, mat_idx=1)
+    primary_wire_pts: list[Vector] = []
+    for strand_i in range(2):
+        turns = 5.6 + strand_i * 0.4
+        n_wire = 180
+        phase0 = strand_i * math.pi
+        strand_pts: list[Vector] = []
+        for i in range(n_wire):
+            u = i / (n_wire - 1)
+            z = 1.78 + u * 10.95
+            theta = phase0 + u * turns * 2.0 * math.pi
+            swag_w = 0.5 - 0.5 * math.cos(theta * 5.0)
+            sag = -0.13 * (1.0 - 0.45 * u) * swag_w
+            z_pt = z + sag
+            r = max(0.18, sample_bough_surface_r(z_pt) - 0.08 - 0.05 * swag_w)
+            strand_pts.append(Vector((r * math.cos(theta), r * math.sin(theta), z_pt)))
+        bm_add_tube_along_points(bm_lights, strand_pts, radius=0.0085, segments=4, closed=False, mat_idx=0)
+        # Delicate warm fairy-light micro-bulbs (r=1.7cm; hidden at runtime by MarketLoader in favor of TSL instanced bulbs)
+        for i in range(0, n_wire, 3):
+            p = strand_pts[i]
+            bm_add_rivet_stud(bm_lights, (p.x, p.y, p.z - 0.018), 0.017, mat_idx=1)
+        if strand_i == 0:
+            primary_wire_pts = strand_pts
 
     create_mesh_object(
         "HeroTreeFairyLights",
@@ -4227,22 +4441,20 @@ def build_hero_christmas_tree(
         smooth_angle_deg=50.0,
     )
 
-    # 48 evenly distributed FairySocket_01..48 empties along the spiral
+    # 48 evenly distributed FairySocket_01..48 empties along the primary spiral
     n_sockets = 48
     for si in range(n_sockets):
-        idx = int(round(si * (n_wire - 1) / (n_sockets - 1)))
-        create_empty(f"FairySocket_{si + 1:02d}", wire_pts[idx], col, parent=root, display_size=0.14)
+        idx = int(round(si * (len(primary_wire_pts) - 1) / (n_sockets - 1)))
+        create_empty(f"FairySocket_{si + 1:02d}", primary_wire_pts[idx], col, parent=root, display_size=0.14)
 
     # 5. Crisp Multi-Ray 3D Sculpted Bethlehem Star Summit (`TreeStar`) at exact 13.72m
     bm_star = bmesh.new()
-    # Baroque turned antique-brass mounting spire + scalloped calyx cup embracing crown apex
     spire_prof = [
         (0.088, -0.72), (0.068, -0.60), (0.052, -0.50), (0.098, -0.43),
         (0.056, -0.35), (0.044, -0.22), (0.078, -0.14), (0.058, -0.09),
     ]
-    bm_add_lathe(bm_star, spire_prof, segments=14, mat_idx=0)
+    bm_add_lathe(bm_star, spire_prof, segments=12, mat_idx=0)
 
-    # Primary & orthogonal deeply beveled 8-pointed Bethlehem stars (extra-tall skyward crown spear!)
     for plane_rot, r_top, r_card, r_diag, r_in, d_star in [
         ((0.0, 0.0, 0.0), 0.96, 0.80, 0.56, 0.21, 0.22),
         ((0.0, 0.0, math.pi * 0.5), 0.90, 0.74, 0.52, 0.19, 0.19),
@@ -4254,7 +4466,7 @@ def build_hero_christmas_tree(
         for si in range(16):
             ang = 2.0 * math.pi * si / 16.0 + math.pi * 0.5
             if si == 0:
-                rr = r_top  # regal elongated zenith point
+                rr = r_top
             elif si % 4 == 0:
                 rr = r_card
             elif si % 2 == 0:
@@ -4268,22 +4480,19 @@ def build_hero_christmas_tree(
             f2 = bm_star.faces.new((vb, ring_v[ns], ring_v[si]))
             f1.material_index = 1
             f2.material_index = 1
-        # Crisp antique-brass structural bevel ridges along all 8 main rays + glowing tip pearls
         for ri in range(8):
             ang = 2.0 * math.pi * ri / 8.0 + math.pi * 0.5
             rr = r_top if ri == 0 else (r_card if (ri % 2 == 0) else r_diag)
             p_tip = xf @ Vector((rr * math.cos(ang), 0.0, rr * math.sin(ang)))
-            bm_add_bar(bm_star, (0.0, 0.0, 0.0), (p_tip.x, p_tip.y, p_tip.z), width=0.032, thickness=0.032, mat_idx=0)
-            bm_add_sphere(bm_star, (p_tip.x, p_tip.y, p_tip.z), 0.038, u_segs=8, v_segs=6, mat_idx=1)
+            bm_add_bar(bm_star, (0.0, 0.0, 0.0), (p_tip.x, p_tip.y, p_tip.z), width=0.030, thickness=0.030, mat_idx=0)
+            bm_add_rivet_stud(bm_star, (p_tip.x, p_tip.y, p_tip.z), 0.036, mat_idx=1)
 
-        # 8 slender intervening golden sunburst needle rays tucked in the valleys between main rays!
         for gi in range(8):
             ang = 2.0 * math.pi * (gi + 0.5) / 8.0 + math.pi * 0.5
             p_ray = xf @ Vector((0.46 * math.cos(ang), 0.0, 0.46 * math.sin(ang)))
             bm_add_bar(bm_star, (0.0, 0.0, 0.0), (p_ray.x, p_ray.y, p_ray.z), width=0.018, thickness=0.018, mat_idx=0)
-            bm_add_sphere(bm_star, (p_ray.x, p_ray.y, p_ray.z), 0.024, u_segs=6, v_segs=5, mat_idx=1)
+            bm_add_rivet_stud(bm_star, (p_ray.x, p_ray.y, p_ray.z), 0.022, mat_idx=1)
 
-    # 8 Volumetric 3D Moravian Octant Pyramid Spikes radiating cleanly into all 3D quadrants
     for sx in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
             for sz in (-1.0, 1.0):
@@ -4304,18 +4513,17 @@ def build_hero_christmas_tree(
                     nk = (k + 1) % 4
                     pf = bm_star.faces.new((b_verts[k], b_verts[nk], vt))
                     pf.material_index = 1
-                bm_add_sphere(bm_star, (tip.x, tip.y, tip.z), 0.032, u_segs=6, v_segs=5, mat_idx=0)
+                bm_add_rivet_stud(bm_star, (tip.x, tip.y, tip.z), 0.028, mat_idx=0)
 
-    # Double concentric antique-brass filigree halo rings framing the radiant central crystal jewel
     for halo_rot in ((0.0, 0.0, 0.0), (0.0, 0.0, math.pi * 0.5)):
         hxf = Euler(halo_rot, "XYZ").to_matrix().to_4x4()
         for h_rad, h_tube in ((0.36, 0.020), (0.27, 0.013)):
             halo_pts = [
-                hxf @ Vector((h_rad * math.cos(2.0 * math.pi * k / 24.0), 0.0, h_rad * math.sin(2.0 * math.pi * k / 24.0)))
-                for k in range(24)
+                hxf @ Vector((h_rad * math.cos(2.0 * math.pi * k / 18.0), 0.0, h_rad * math.sin(2.0 * math.pi * k / 18.0)))
+                for k in range(18)
             ]
-            bm_add_tube_along_points(bm_star, halo_pts, radius=h_tube, segments=6, closed=True, mat_idx=0)
-    bm_add_sphere(bm_star, (0.0, 0.0, 0.0), 0.21, u_segs=14, v_segs=10, mat_idx=1)
+            bm_add_tube_along_points(bm_star, halo_pts, radius=h_tube, segments=5, closed=True, mat_idx=0)
+    bm_add_sphere(bm_star, (0.0, 0.0, 0.0), 0.20, u_segs=12, v_segs=8, mat_idx=1)
 
     create_mesh_object(
         "TreeStar",
@@ -4400,7 +4608,7 @@ def _build_chalet_shell_bm(
         width=0.72,
         height=0.38,
         outward_dir=(0.0, 1.0),
-        segments=8,
+        segments=5,
         seed=seed + 1,
         mat_idx=3,
     )
@@ -4412,7 +4620,7 @@ def _build_chalet_shell_bm(
             width=0.64,
             height=0.34,
             outward_dir=(sx, 0.0),
-            segments=7,
+            segments=5,
             seed=seed + (7 if sx > 0 else 13),
             mat_idx=3,
         )
@@ -4423,8 +4631,8 @@ def _build_chalet_shell_bm(
             0.44,
             0.38,
             0.24,
-            u_segs=10,
-            v_segs=5,
+            u_segs=8,
+            v_segs=4,
             seed=seed + (21 if sx > 0 else 29),
             mat_idx=3,
         )
@@ -4434,8 +4642,8 @@ def _build_chalet_shell_bm(
             0.54,
             0.50,
             0.32,
-            u_segs=10,
-            v_segs=5,
+            u_segs=8,
+            v_segs=4,
             seed=seed + (31 if sx > 0 else 37),
             mat_idx=3,
         )
@@ -4448,22 +4656,23 @@ def _build_chalet_shell_bm(
     # Decorative framed side wall timber shutters with forged iron strap hinges
     for sx in (-1.0, 1.0):
         sh_x = sx * (hw + 0.03)
-        bm_add_box(bm, (sh_x, 0.0, 1.56), (0.055, 0.94, 0.98), mat_idx=1, bevel=0.008)
+        bm_add_box(bm, (sh_x, 0.0, 1.56), (0.055, 0.94, 0.98), mat_idx=1)
         bm_add_box(bm, (sh_x + sx * 0.015, 0.0, 1.56), (0.04, 0.78, 0.82), mat_idx=0)
         for hz in (1.28, 1.84):
             bm_add_box(bm, (sh_x + sx * 0.036, 0.0, hz), (0.018, 0.74, 0.055), mat_idx=4)
 
-    # Front lower wainscot wall + projecting serving counter ledge + carved corbel brackets
+    # Front lower wainscot wall + vertical timber stiles + projecting serving counter ledge + carved corbel brackets
     bm_add_box(bm, (0.0, -hd + t * 0.5, counter_h * 0.5 + 0.06), (width, t, counter_h - 0.06), mat_idx=0)
-    bm_add_box(bm, (0.0, -hd - 0.16, counter_h + 0.04), (width + 0.14, 0.56, 0.08), mat_idx=1, bevel=0.015)
+    for st_x in (-hw * 0.52, 0.0, hw * 0.52):
+        bm_add_box(bm, (st_x, -hd - 0.01, counter_h * 0.5 + 0.04), (0.09, 0.04, counter_h - 0.12), mat_idx=1)
+    bm_add_box(bm, (0.0, -hd - 0.16, counter_h + 0.04), (width + 0.14, 0.56, 0.08), mat_idx=1, bevel=0.012)
     for cx in (-hw + 0.32, 0.0, hw - 0.32):
         bm_add_box(bm, (cx, -hd - 0.18, counter_h - 0.15), (0.10, 0.34, 0.24), rot=(0.55, 0.0, 0.0), mat_idx=1)
 
-    # Corner structural timber posts + front header fascia beam + Bavarian diagonal corner knee-braces
+    # Corner structural timber posts + front header fascia beam + Bavarian diagonal corner knee-braces + interior rafters
     for sx in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
             bm_add_box(bm, (sx * (hw - 0.09), sy * (hd - 0.09), wall_h * 0.5 + 0.12), (0.19, 0.19, wall_h + 0.08), mat_idx=1)
-        # Decorative carved knee-braces angling from front corner posts to header beam & side eave plates
         bm_add_bar(
             bm,
             (sx * (hw - 0.10), -hd + 0.08, wall_h - 0.56),
@@ -4480,13 +4689,17 @@ def _build_chalet_shell_bm(
             thickness=0.10,
             mat_idx=1,
         )
-        # Forged wrought-iron corner joinery strap bracket on front post capital
         bm_add_box(bm, (sx * (hw - 0.09), -hd - 0.015, wall_h - 0.02), (0.21, 0.03, 0.18), mat_idx=4)
     bm_add_box(bm, (0.0, -hd + 0.08, wall_h + 0.02), (width + 0.20, 0.20, 0.22), mat_idx=1)
+    # Exposed dark-timber ceiling tie beams & rear shelf corbel brackets inside chalet
+    for r_x in (-width * 0.28, 0.0, width * 0.28):
+        bm_add_box(bm, (r_x, 0.0, wall_h + 0.02), (0.09, depth - 0.18, 0.11), mat_idx=1)
 
-    # Rear shelving inside chalet
+    # Rear shelving inside chalet with molded trim edge & timber brackets
     for sz in (1.02, 1.56, 2.04):
         bm_add_box(bm, (0.0, hd - 0.36, sz), (width - 0.45, 0.42, 0.05), mat_idx=0)
+        for bx_s in (-width * 0.34, 0.0, width * 0.34):
+            bm_add_box(bm, (bx_s, hd - 0.32, sz - 0.10), (0.055, 0.32, 0.14), mat_idx=1)
 
     # Hinged wooden counter shutter propped open upward as awning + forged iron strap hinges & scroll brackets
     if has_shutter_canopy:
@@ -4495,15 +4708,12 @@ def _build_chalet_shell_bm(
         sh_cz = wall_h - 0.22
         sh_rot = (0.30, 0.0, 0.0)
         bm_add_box(bm, (0.0, sh_cy, sh_cz), (width - 0.36, shutter_h, 0.055), rot=sh_rot, mat_idx=0)
-        # Raised timber perimeter frame & cross-battens on underside of hinged shutter
         for sx in (-1.0, 1.0):
             bm_add_box(bm, (sx * (hw - 0.24), sh_cy, sh_cz - 0.03), (0.09, shutter_h - 0.04, 0.035), rot=sh_rot, mat_idx=1)
         bm_add_box(bm, (0.0, sh_cy, sh_cz - 0.03), (width - 0.42, 0.08, 0.035), rot=sh_rot, mat_idx=1)
-        # 3 forged wrought-iron strap hinges along top shutter pivot
         for hx in (-hw + 0.42, 0.0, hw - 0.42):
             bm_add_box(bm, (hx, -hd - 0.20, wall_h - 0.14), (0.065, 0.38, 0.022), rot=sh_rot, mat_idx=4)
-            bm_add_sphere(bm, (hx, -hd - 0.04, wall_h - 0.10), 0.022, u_segs=6, v_segs=5, mat_idx=10)
-        # Forged wrought-iron stay rods + curved decorative scroll braces
+            bm_add_rivet_stud(bm, (hx, -hd - 0.04, wall_h - 0.10), 0.022, mat_idx=10)
         for sx in (-1.0, 1.0):
             px_s = sx * (hw - 0.24)
             bm_add_bar(bm, (px_s, -hd - 0.02, wall_h - 0.74), (px_s, -hd - 0.74, wall_h - 0.28), width=0.028, thickness=0.028, mat_idx=4)
@@ -4513,7 +4723,7 @@ def _build_chalet_shell_bm(
                 (px_s, -hd - 0.56, wall_h - 0.24),
                 bulge=(0.0, -0.08, -0.08),
                 radius=0.014,
-                steps=10,
+                steps=8,
                 s_curve=True,
                 mat_idx=4,
             )
@@ -4527,11 +4737,9 @@ def _build_chalet_shell_bm(
         v2 = bm.verts.new(Vector((x_g, 0.0, roof_base_z + roof_h)))
         f = bm.faces.new((v0, v1, v2) if sx > 0 else (v1, v0, v2))
         f.material_index = 0
-        # Carved dark-timber gable trim beams
         bm_add_bar(bm, (sx * (hw + 0.01), -hd, roof_base_z), (sx * (hw + 0.01), 0.0, roof_base_z + roof_h), width=0.09, thickness=0.12, mat_idx=1)
         bm_add_bar(bm, (sx * (hw + 0.01), hd, roof_base_z), (sx * (hw + 0.01), 0.0, roof_base_z + roof_h), width=0.09, thickness=0.12, mat_idx=1)
         bm_add_box(bm, (sx * (hw + 0.01), 0.0, roof_base_z), (0.09, depth + 0.08, 0.12), mat_idx=1)
-        # Festive evergreen pine wreath with crimson velvet bow centered on each chalet side gable!
         bm_add_pine_wreath(
             bm,
             center=(sx * (hw + 0.08), 0.0, roof_base_z + roof_h * 0.44),
@@ -4545,7 +4753,7 @@ def _build_chalet_shell_bm(
             mat_bulb=5,
         )
 
-    # Steeply pitched wooden shingle roof (front & back slopes) + thick scalloped pillowy snow blankets
+    # Steeply pitched wooden shingle roof (front & back slopes) + thick smooth rounded overhanging snow blankets
     eave_f = 0.76
     eave_b = 0.50
     roof_w = width + 0.80
@@ -4554,43 +4762,40 @@ def _build_chalet_shell_bm(
     ang_f = math.atan2(roof_h, hd)
     ang_b = math.atan2(roof_h, hd)
 
-    # Front roof shingle deck + lush thickened overhanging snow blanket with rolled curved cornice eave
     bm_add_box(bm, (0.0, -(hd * 0.5 + 0.17), roof_base_z + roof_h * 0.5 - 0.04), (roof_w, slope_f, 0.12), rot=(ang_f, 0.0, 0.0), mat_idx=2)
     bm_add_snow_blanket_slope(
         bm,
-        center=(0.0, -(hd * 0.5 + 0.18), roof_base_z + roof_h * 0.5 + 0.045),
-        width=roof_w + 0.12,
-        slope_len=slope_f + 0.14,
-        thickness=0.25,
+        center=(0.0, -(hd * 0.5 + 0.14), roof_base_z + roof_h * 0.5 + 0.115),
+        width=roof_w + 0.06,
+        slope_len=slope_f + 0.04,
+        thickness=0.22,
         rot=(ang_f, 0.0, 0.0),
         eave_dir=-1.0,
-        nx=12,
-        ny=4,
+        nx=8,
+        ny=3,
         seed=seed + 71,
         mat_idx=3,
     )
-    # Back roof shingle deck + lush thickened overhanging snow blanket
     bm_add_box(bm, (0.0, hd * 0.5 + 0.10, roof_base_z + roof_h * 0.5 - 0.02), (roof_w, slope_b, 0.12), rot=(-ang_b, 0.0, 0.0), mat_idx=2)
     bm_add_snow_blanket_slope(
         bm,
-        center=(0.0, hd * 0.5 + 0.11, roof_base_z + roof_h * 0.5 + 0.065),
-        width=roof_w + 0.12,
-        slope_len=slope_b + 0.12,
-        thickness=0.23,
+        center=(0.0, hd * 0.5 + 0.10, roof_base_z + roof_h * 0.5 + 0.105),
+        width=roof_w + 0.06,
+        slope_len=slope_b + 0.04,
+        thickness=0.20,
         rot=(-ang_b, 0.0, 0.0),
         eave_dir=1.0,
-        nx=10,
-        ny=3,
+        nx=6,
+        ny=2,
         seed=seed + 79,
         mat_idx=3,
     )
-    # Plump rounded pillow snow ridge roll + carved turned wooden roof finials at both gable peaks!
-    bm_add_cylinder(bm, (0.0, 0.0, roof_base_z + roof_h + 0.21), 0.21, 0.21, roof_w + 0.14, segments=12, rot=(0.0, math.pi * 0.5, 0.0), mat_idx=3)
+    bm_add_cylinder(bm, (0.0, 0.0, roof_base_z + roof_h + 0.22), 0.20, 0.20, roof_w + 0.10, segments=8, rot=(0.0, math.pi * 0.5, 0.0), mat_idx=3)
     finial_prof = [(0.055, 0.0), (0.042, 0.16), (0.064, 0.26), (0.032, 0.42), (0.012, 0.56)]
     for sx in (-1.0, 1.0):
         fx_fin = sx * (roof_w * 0.5 - 0.08)
-        bm_add_lathe(bm, finial_prof, center=(fx_fin, 0.0, roof_base_z + roof_h + 0.08), segments=8, mat_idx=1)
-        bm_add_sphere(bm, (fx_fin, 0.0, roof_base_z + roof_h + 0.66), 0.048, u_segs=8, v_segs=6, mat_idx=10)
+        bm_add_lathe(bm, finial_prof, center=(fx_fin, 0.0, roof_base_z + roof_h + 0.08), segments=6, mat_idx=1)
+        bm_add_sphere(bm, (fx_fin, 0.0, roof_base_z + roof_h + 0.66), 0.046, u_segs=6, v_segs=4, mat_idx=10)
 
     # Carved Bavarian Scalloped Fascia Trim Board along the front chalet roof eave!
     fe_y = -(hd + eave_f * 0.85)
@@ -4601,81 +4806,78 @@ def _build_chalet_shell_bm(
         width=roof_w - 0.06,
         board_h=0.22,
         thickness=0.045,
-        num_scallops=max(12, int(round(roof_w * 3.2))),
+        num_scallops=max(8, int(round(roof_w * 1.8))),
         mat_idx=0,
     )
 
-    # Rich, delicate crystalline icicle curtains hanging cleanly beneath the curved front, rear & side snow cornices!
+    # Crisp tapering translucent crystalline icicle curtains hanging cleanly beneath the front & side eave edges!
     bm_add_icicle_cluster(
         bm,
-        (-roof_w * 0.47, fe_y - 0.14, fe_z - 0.13),
-        (roof_w * 0.47, fe_y - 0.14, fe_z - 0.13),
-        num_clusters=13,
+        (-roof_w * 0.46, fe_y - 0.02, fe_z - 0.135),
+        (roof_w * 0.46, fe_y - 0.02, fe_z - 0.135),
+        num_clusters=6,
         seed=seed + 83,
         mat_idx=9,
         min_len=0.14,
-        max_len=0.40,
-        max_rad=0.018,
+        max_len=0.36,
+        max_rad=0.016,
     )
     be_y = hd + eave_b * 0.85
     be_z = roof_base_z - 0.16
     bm_add_icicle_cluster(
         bm,
-        (-roof_w * 0.45, be_y + 0.07, be_z - 0.05),
-        (roof_w * 0.45, be_y + 0.07, be_z - 0.05),
-        num_clusters=7,
+        (-roof_w * 0.44, be_y + 0.05, be_z - 0.08),
+        (roof_w * 0.44, be_y + 0.05, be_z - 0.08),
+        num_clusters=2,
         seed=seed + 89,
         mat_idx=9,
         min_len=0.12,
-        max_len=0.34,
-        max_rad=0.017,
+        max_len=0.28,
+        max_rad=0.015,
     )
     for sx in (-1.0, 1.0):
         ex = sx * (roof_w * 0.5 - 0.02)
         bm_add_icicle_cluster(
             bm,
-            (ex, fe_y + 0.06, fe_z - 0.03),
+            (ex, fe_y + 0.06, fe_z - 0.08),
             (ex, -0.15, roof_base_z + roof_h - 0.08),
-            num_clusters=5,
+            num_clusters=2,
             seed=seed + (97 if sx > 0 else 103),
             mat_idx=9,
-            min_len=0.13,
-            max_len=0.34,
-            max_rad=0.016,
+            min_len=0.12,
+            max_len=0.28,
+            max_rad=0.014,
         )
 
     # Interior warm tungsten pendant lamps (2 hanging fixtures)
     for lx in (-width * 0.24, width * 0.24):
         bm_add_cylinder(bm, (lx, -0.15, wall_h + 0.42), 0.012, 0.012, 0.65, segments=6, mat_idx=4)
-        bm_add_cylinder(bm, (lx, -0.15, wall_h + 0.06), 0.22, 0.07, 0.14, segments=12, mat_idx=4)
-        bm_add_sphere(bm, (lx, -0.15, wall_h - 0.02), 0.085, u_segs=10, v_segs=8, mat_idx=5)
+        bm_add_cylinder(bm, (lx, -0.15, wall_h + 0.06), 0.22, 0.07, 0.14, segments=10, mat_idx=4)
+        bm_add_sphere(bm, (lx, -0.15, wall_h - 0.02), 0.082, u_segs=8, v_segs=6, mat_idx=5)
 
-    # Evergreen pine garland swag + sculpted crimson velvet bows + warm fairy bulbs across front eaves
+    # Evergreen pine garland swag + sculpted crimson velvet bows + warm micro bulbs across front eaves
     gar_pts = []
-    for gi in range(17):
-        u = gi / 16.0
+    for gi in range(15):
+        u = gi / 14.0
         gx = -hw + width * u
         sag = -0.18 * abs(math.sin(math.pi * 2.0 * u))
         gar_pts.append(Vector((gx, -hd - 0.12, wall_h - 0.04 + sag)))
-    bm_add_tube_along_points(bm, gar_pts, radius=0.082, segments=6, closed=False, mat_idx=6)
-    for gi in range(1, 16, 2):
+    bm_add_tube_along_points(bm, gar_pts, radius=0.080, segments=5, closed=False, mat_idx=6)
+    for gi in range(1, 14, 2):
         gp = gar_pts[gi]
-        bm_add_sphere(bm, (gp.x, gp.y - 0.06, gp.z - 0.03), 0.038, u_segs=6, v_segs=5, mat_idx=5)
+        bm_add_rivet_stud(bm, (gp.x, gp.y - 0.06, gp.z - 0.03), 0.028, mat_idx=5)
     for bx in (-hw + 0.14, hw - 0.14):
-        bm_add_box(bm, (bx, -hd - 0.18, wall_h - 0.04), (0.24, 0.08, 0.14), mat_idx=7, bevel=0.015)
+        bm_add_box(bm, (bx, -hd - 0.18, wall_h - 0.04), (0.24, 0.08, 0.14), mat_idx=7)
         bm_add_box(bm, (bx - 0.05, -hd - 0.18, wall_h - 0.18), (0.06, 0.05, 0.22), rot=(0.0, 0.15, 0.0), mat_idx=7)
         bm_add_box(bm, (bx + 0.05, -hd - 0.18, wall_h - 0.18), (0.06, 0.05, 0.22), rot=(0.0, -0.15, 0.0), mat_idx=7)
 
     # Carved Bavarian Front Gable Dormer Pediment rising cleanly ABOVE the front roof slope!
-    # Houses the framed painted calligraphy signboard + hero festive evergreen pine wreath with ZERO roof clipping!
     ped_hw = 1.18
     ped_h = 1.24
     ped_fy = -(hd + 0.48)
     ped_by = 0.08
     ped_z0 = wall_h + 0.10
-    # Lower dormer box bridging cleanly down into the sloped roof (zero gap!)
     bm_add_box(bm, (0.0, (ped_fy + ped_by) * 0.5, ped_z0 - 0.18), (ped_hw * 1.98, ped_by - ped_fy, 0.42), mat_idx=0)
-    # Front gable triangle wall & side dormer cheeks extending cleanly back into main roof
     pf_l = bm.verts.new(Vector((-ped_hw, ped_fy, ped_z0)))
     pf_r = bm.verts.new(Vector((ped_hw, ped_fy, ped_z0)))
     pf_t = bm.verts.new(Vector((0.0, ped_fy, ped_z0 + ped_h)))
@@ -4685,58 +4887,53 @@ def _build_chalet_shell_bm(
     for verts_f in [(pf_l, pf_r, pf_t), (pf_r, pb_r, pb_t, pf_t), (pb_l, pf_l, pf_t, pb_t)]:
         f_ped = bm.faces.new(verts_f)
         f_ped.material_index = 0
-    # Carved dark-timber front gable bargeboards & horizontal cornice beam
     bm_add_bar(bm, (-ped_hw - 0.14, ped_fy - 0.04, ped_z0 - 0.08), (0.0, ped_fy - 0.04, ped_z0 + ped_h + 0.04), width=0.09, thickness=0.10, mat_idx=1)
     bm_add_bar(bm, (ped_hw + 0.14, ped_fy - 0.04, ped_z0 - 0.08), (0.0, ped_fy - 0.04, ped_z0 + ped_h + 0.04), width=0.09, thickness=0.10, mat_idx=1)
     bm_add_box(bm, (0.0, ped_fy - 0.02, ped_z0 - 0.02), (ped_hw * 2.18, 0.11, 0.11), mat_idx=1)
-    # Carved dark-timber signboard backing frame + antique-brass corner bosses (houses Stall{i}_Signboard cleanly above snow!)
     sign_w = 1.98
     sign_h = 0.48
     sign_cz = ped_z0 + 0.24
-    bm_add_box(bm, (0.0, ped_fy - 0.055, sign_cz), (sign_w + 0.14, 0.08, sign_h + 0.12), mat_idx=1, bevel=0.012)
-    bm_add_box(bm, (0.0, ped_fy - 0.09, sign_cz + sign_h * 0.5 + 0.075), (sign_w + 0.16, 0.10, 0.045), mat_idx=3, bevel=0.015)
+    bm_add_box(bm, (0.0, ped_fy - 0.055, sign_cz), (sign_w + 0.14, 0.08, sign_h + 0.12), mat_idx=1)
+    bm_add_box(bm, (0.0, ped_fy - 0.09, sign_cz + sign_h * 0.5 + 0.075), (sign_w + 0.16, 0.10, 0.045), mat_idx=3)
     for sx in (-1.0, 1.0):
         for sz_off in (-sign_h * 0.44, sign_h * 0.44):
-            bm_add_sphere(bm, (sx * (sign_w * 0.5 + 0.03), ped_fy - 0.105, sign_cz + sz_off), 0.026, u_segs=6, v_segs=5, mat_idx=10)
+            bm_add_rivet_stud(bm, (sx * (sign_w * 0.5 + 0.03), ped_fy - 0.105, sign_cz + sz_off), 0.024, mat_idx=10)
 
-    # Mini pitched shingle roof + lush rolled scalloped snow pillows + delicate dormer icicles!
-    ped_depth = (ped_by - ped_fy) + 0.38
-    ped_cy = (ped_fy + ped_by) * 0.5 - 0.12
-    ped_slope = math.hypot(ped_hw + 0.28, ped_h + 0.08)
+    # Mini pitched shingle roof + smooth rounded dormer snow caps (zero corner flaps!) + delicate dormer icicles!
+    ped_depth = (ped_by - ped_fy) + 0.34
+    ped_cy = (ped_fy + ped_by) * 0.5 - 0.10
+    ped_slope = math.hypot(ped_hw + 0.24, ped_h + 0.06)
     ped_ang = math.atan2(ped_h, ped_hw)
     for sx in (-1.0, 1.0):
-        bm_add_box(bm, (sx * (ped_hw * 0.5 + 0.07), ped_cy, ped_z0 + ped_h * 0.5 + 0.03), (ped_slope, ped_depth, 0.09), rot=(0.0, sx * ped_ang, 0.0), mat_idx=2)
-        # Rolled scalloped pillowy snow cap draping softly over dormer roof edge
+        bm_add_box(bm, (sx * (ped_hw * 0.5 + 0.06), ped_cy, ped_z0 + ped_h * 0.5 + 0.03), (ped_slope, ped_depth, 0.09), rot=(0.0, sx * ped_ang, 0.0), mat_idx=2)
         bm_add_snow_blanket_slope(
             bm,
-            center=(sx * (ped_hw * 0.5 + 0.08), ped_cy, ped_z0 + ped_h * 0.5 + 0.10),
-            width=ped_depth + 0.08,
-            slope_len=ped_slope + 0.10,
-            thickness=0.15,
+            center=(sx * (ped_hw * 0.5 + 0.035), ped_cy + 0.02, ped_z0 + ped_h * 0.5 + 0.11),
+            width=ped_depth - 0.08,
+            slope_len=ped_slope - 0.08,
+            thickness=0.12,
             rot=(ped_ang, 0.0, math.pi * 0.5 if sx > 0 else -math.pi * 0.5),
             eave_dir=-1.0,
-            nx=8,
-            ny=3,
+            nx=4,
+            ny=2,
             seed=seed + (131 if sx > 0 else 137),
             mat_idx=3,
         )
-        # Delicate icicle spears hanging along both sloping front dormer eaves
         bm_add_icicle_cluster(
             bm,
-            (sx * 0.16, ped_fy - 0.22, ped_z0 + ped_h - 0.04),
-            (sx * (ped_hw + 0.22), ped_fy - 0.22, ped_z0 - 0.08),
-            num_clusters=4,
+            (sx * 0.18, ped_fy - 0.20, ped_z0 + ped_h - 0.04),
+            (sx * (ped_hw + 0.18), ped_fy - 0.20, ped_z0 - 0.08),
+            num_clusters=2,
             seed=seed + (149 if sx > 0 else 151),
             mat_idx=9,
             min_len=0.11,
-            max_len=0.28,
-            max_rad=0.015,
+            max_len=0.26,
+            max_rad=0.014,
         )
-    # Soft rounded pillow ridge roll + rounded front dome snow cap (zero flat disc!)
-    bm_add_cylinder(bm, (0.0, ped_cy + 0.04, ped_z0 + ped_h + 0.15), 0.125, 0.125, ped_depth - 0.02, segments=10, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=3)
-    bm_add_sphere(bm, (0.0, ped_fy - 0.15, ped_z0 + ped_h + 0.15), 0.125, u_segs=10, v_segs=7, mat_idx=3)
-    bm_add_lathe(bm, [(0.044, 0.0), (0.030, 0.18), (0.048, 0.28), (0.014, 0.44)], center=(0.0, ped_fy - 0.15, ped_z0 + ped_h + 0.16), segments=8, mat_idx=1)
-    bm_add_sphere(bm, (0.0, ped_fy - 0.15, ped_z0 + ped_h + 0.62), 0.040, u_segs=8, v_segs=6, mat_idx=10)
+    bm_add_cylinder(bm, (0.0, ped_cy + 0.04, ped_z0 + ped_h + 0.15), 0.125, 0.125, ped_depth - 0.04, segments=8, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=3)
+    bm_add_sphere(bm, (0.0, ped_fy - 0.13, ped_z0 + ped_h + 0.15), 0.122, u_segs=8, v_segs=6, mat_idx=3)
+    bm_add_lathe(bm, [(0.044, 0.0), (0.030, 0.18), (0.048, 0.28), (0.014, 0.44)], center=(0.0, ped_fy - 0.13, ped_z0 + ped_h + 0.16), segments=7, mat_idx=1)
+    bm_add_sphere(bm, (0.0, ped_fy - 0.13, ped_z0 + ped_h + 0.62), 0.038, u_segs=7, v_segs=5, mat_idx=10)
 
     # Festive Hero Evergreen Pine Wreath with Crimson Velvet Bow mounted cleanly above signboard in gable peak!
     bm_add_pine_wreath(
@@ -4823,10 +5020,10 @@ def _add_stall_signboard_and_guild_sign(
         mat_idx=3,
     )
     # Ornate wrought-iron C-scroll & S-scroll bracket braces above & below arm
-    bm_add_wrought_iron_scroll(bm_g, (ax, ay, az - 0.36), (ax + arm_len * 0.80, ay, az), bulge=(0.08, 0.0, -0.10), radius=0.015, steps=10, s_curve=True, mat_idx=0)
-    bm_add_wrought_iron_scroll(bm_g, (ax, ay, az + 0.18), (ax + arm_len * 0.65, ay, az), bulge=(0.05, 0.0, 0.07), radius=0.012, steps=8, s_curve=False, mat_idx=0)
+    bm_add_wrought_iron_scroll(bm_g, (ax, ay, az - 0.36), (ax + arm_len * 0.80, ay, az), bulge=(0.08, 0.0, -0.10), radius=0.015, steps=8, s_curve=True, mat_idx=0)
+    bm_add_wrought_iron_scroll(bm_g, (ax, ay, az + 0.18), (ax + arm_len * 0.65, ay, az), bulge=(0.05, 0.0, 0.07), radius=0.012, steps=7, s_curve=False, mat_idx=0)
     # Little pillowy snow ridge resting atop the projecting iron arm + 2 mini icicles!
-    bm_add_box(bm_g, (ax + arm_len * 0.48, ay, az + 0.032), (arm_len * 0.86, 0.055, 0.036), mat_idx=4, bevel=0.012)
+    bm_add_box(bm_g, (ax + arm_len * 0.48, ay, az + 0.032), (arm_len * 0.86, 0.055, 0.036), mat_idx=4)
     bm_add_icicle_cluster(bm_g, (ax + 0.16, ay, az - 0.02), (ax + arm_len - 0.08, ay, az - 0.02), num_clusters=2, seed=900 + stall_idx * 17, mat_idx=10, min_len=0.08, max_len=0.16, max_rad=0.010)
 
     # Dual forged iron hanging rings + chains suspending the carved wooden guild shield
@@ -4834,19 +5031,18 @@ def _add_stall_signboard_and_guild_sign(
     sz_c = az - 0.36
     for dx_h in (-0.18, 0.18):
         bm_add_cylinder(bm_g, (sx_c + dx_h, ay, az - 0.09), 0.010, 0.010, 0.16, segments=6, mat_idx=0)
-        bm_add_sphere(bm_g, (sx_c + dx_h, ay, az - 0.16), 0.018, u_segs=6, v_segs=5, mat_idx=3)
+        bm_add_rivet_stud(bm_g, (sx_c + dx_h, ay, az - 0.16), 0.018, mat_idx=3)
 
     # Carved scalloped Bavarian wooden guild plaque (dark walnut perimeter frame + recessed spruce panel + corner curls)
     pw, ph = 0.54, 0.42
-    bm_add_box(bm_g, (sx_c, ay, sz_c), (pw + 0.06, 0.052, ph + 0.06), mat_idx=1, bevel=0.014)
-    bm_add_box(bm_g, (sx_c, ay, sz_c), (pw - 0.02, 0.062, ph - 0.02), mat_idx=2, bevel=0.008)
-    # Carved top & bottom crest scallops + antique-brass studs at all 4 corners
-    bm_add_cylinder(bm_g, (sx_c, ay, sz_c + ph * 0.5 + 0.02), 0.10, 0.10, 0.052, segments=10, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=1)
-    bm_add_cylinder(bm_g, (sx_c, ay, sz_c - ph * 0.5 - 0.02), 0.08, 0.08, 0.052, segments=10, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=1)
+    bm_add_box(bm_g, (sx_c, ay, sz_c), (pw + 0.06, 0.052, ph + 0.06), mat_idx=1)
+    bm_add_box(bm_g, (sx_c, ay, sz_c), (pw - 0.02, 0.062, ph - 0.02), mat_idx=2)
+    bm_add_cylinder(bm_g, (sx_c, ay, sz_c + ph * 0.5 + 0.02), 0.10, 0.10, 0.052, segments=8, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=1)
+    bm_add_cylinder(bm_g, (sx_c, ay, sz_c - ph * 0.5 - 0.02), 0.08, 0.08, 0.052, segments=8, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=1)
     for cx_b in (-pw * 0.45, pw * 0.45):
         for cz_b in (-ph * 0.42, ph * 0.42):
             for fy_b in (-0.036, 0.036):
-                bm_add_sphere(bm_g, (sx_c + cx_b, ay + fy_b, sz_c + cz_b), 0.016, u_segs=6, v_segs=5, mat_idx=3)
+                bm_add_rivet_stud(bm_g, (sx_c + cx_b, ay + fy_b, sz_c + cz_b), 0.016, mat_idx=3)
 
     # Sculpted Double-Sided 3D Guild Emblem Relief on BOTH sides of the hanging wooden plaque!
     for face_s in (-1.0, 1.0):
@@ -4949,17 +5145,28 @@ def build_market_stalls(
     create_mesh_object("Stall_1_Shell", bm_s1, col, materials=shell_mats, parent=s1_root, uv_scale=0.55)
     _add_stall_signboard_and_guild_sign(1, "gluhwein", 4.3, 3.0, 2.55, mats, col, s1_root)
 
-    # Hero Copper Cauldron (Interact_Stall1_Gluhwein) + Secondary Cauldron + Mugs + Garnishes + Chalkboard + Barrels
+    # Hero Copper Cauldron (Interact_Stall1_Gluhwein) + Forged Iron Bail + Curved Brass Ladle
     bm_caul = bmesh.new()
-    # Main copper cauldron on iron warming ring (centered on counter)
-    bm_add_cylinder(bm_caul, (0.0, 0.0, 0.04), 0.27, 0.25, 0.08, segments=16, mat_idx=1)
-    caul_prof = [(0.16, 0.06), (0.31, 0.16), (0.34, 0.30), (0.28, 0.44), (0.31, 0.49), (0.25, 0.49), (0.24, 0.40)]
+    # Riveted forged-iron warming stove ring + hammered copper belly & rolled rim lip
+    bm_add_cylinder(bm_caul, (0.0, 0.0, 0.045), 0.28, 0.25, 0.09, segments=16, mat_idx=1)
+    caul_prof = [
+        (0.16, 0.06), (0.31, 0.16), (0.35, 0.29), (0.29, 0.43),
+        (0.325, 0.485), (0.315, 0.505), (0.255, 0.495), (0.24, 0.40),
+    ]
     bm_add_lathe(bm_caul, caul_prof, center=(0.0, 0.0, 0.0), segments=20, mat_idx=0, cap_top=False)
-    # Glowing spiced mulled wine liquid surface inside
-    bm_add_cylinder(bm_caul, (0.0, 0.0, 0.41), 0.25, 0.25, 0.02, segments=16, mat_idx=3)
-    # Brass ladle resting in cauldron
+    # Forged-iron riveted side handle ears & arched carrying bail resting cleanly behind cauldron lip
+    for sx_h in (-1.0, 1.0):
+        bm_add_box(bm_caul, (sx_h * 0.33, 0.0, 0.46), (0.045, 0.055, 0.06), mat_idx=1)
+    bail_pts = [
+        Vector((0.33 * math.cos(a), 0.18 * math.sin(a), 0.47 + 0.22 * math.sin(a)))
+        for a in [k * (math.pi / 10.0) for k in range(11)]
+    ]
+    bm_add_tube_along_points(bm_caul, bail_pts, radius=0.011, segments=5, closed=False, mat_idx=1)
+    # Glowing spiced mulled wine liquid surface inside + floating orange slice
+    bm_add_cylinder(bm_caul, (0.0, 0.0, 0.415), 0.25, 0.25, 0.02, segments=16, mat_idx=3)
+    # Curved antique-brass ladle with hooked handle resting on cauldron rim
     bm_add_cylinder(bm_caul, (0.12, -0.06, 0.56), 0.012, 0.012, 0.44, segments=8, rot=(0.25, 0.45, 0.0), mat_idx=2)
-    bm_add_sphere(bm_caul, (0.02, -0.02, 0.40), 0.065, u_segs=10, v_segs=6, mat_idx=2)
+    bm_add_sphere(bm_caul, (0.02, -0.02, 0.405), 0.065, u_segs=10, v_segs=6, mat_idx=2)
     create_mesh_object(
         "Interact_Stall1_Gluhwein",
         bm_caul,
@@ -4972,53 +5179,103 @@ def build_market_stalls(
     # Socket_Steam_Cocoa right above main copper cauldron mouth
     create_empty("Socket_Steam_Cocoa", Vector((-0.45, -1.60, 1.54)), col, parent=s1_root, display_size=0.22)
 
-    # Additional Stall 1 props (second cauldron, mugs, cinnamon/orange bowl, chalkboard menu, oak barrels outside)
+    # Additional Stall 1 props (brass-tapped urn, curved-handle ceramic & brass mugs, hanging tankards,
+    # rear shelf wine bottles & jugs, cinnamon/orange garnishes, FIXED UV A-frame chalkboard, oak barrels)
     bm_p1 = bmesh.new()
-    # Second copper cauldron
-    bm_add_lathe(bm_p1, [(r * 0.82, z * 0.85) for r, z in caul_prof], center=(0.58, -1.58, 1.00), segments=18, mat_idx=0, cap_top=False)
-    bm_add_cylinder(bm_p1, (0.58, -1.58, 1.35), 0.20, 0.20, 0.02, segments=14, mat_idx=6)
-    # Ceramic Gluhwein mugs along counter & stacked
-    for mx, my, mz in [
-        (-1.42, -1.62, 1.06), (-1.22, -1.68, 1.06), (-1.04, -1.58, 1.06),
-        (-1.32, -1.64, 1.18), (1.12, -1.65, 1.06), (1.32, -1.58, 1.06), (1.50, -1.66, 1.06),
-    ]:
-        bm_add_cylinder(bm_p1, (mx, my, mz), 0.048, 0.052, 0.115, segments=12, mat_idx=2)
-        bm_add_box(bm_p1, (mx + 0.055, my, mz), (0.035, 0.016, 0.065), mat_idx=2)
-    # Wooden bowl of orange garnishes & cinnamon sticks
-    bm_add_lathe(bm_p1, [(0.08, 0.0), (0.17, 0.04), (0.19, 0.10), (0.16, 0.10)], center=(0.12, -1.68, 1.00), segments=14, mat_idx=4)
-    for ox, oy, oz in [(0.08, -1.68, 1.09), (0.16, -1.66, 1.09), (0.11, -1.72, 1.11)]:
-        bm_add_sphere(bm_p1, (ox, oy, oz), 0.042, u_segs=8, v_segs=6, mat_idx=3)
+    uv_p1 = bm_p1.loops.layers.uv.verify()
+    # Material indices for Stall_1_Props:
+    # 0=Copper, 1=CastIron, 2=CeramicMug, 3=Orange, 4=SpruceTimber, 5=Chalkboard,
+    # 6=VelvetRed, 7=OakBarrel, 8=BrushedBrass, 9=WarmBulb, 10=Snow, 11=DarkTimber
+    # Secondary copper spiced-cocoa urn on iron stand with conical copper lid & brass dispensing tap!
+    bm_add_cylinder(bm_p1, (0.58, -1.58, 1.03), 0.22, 0.20, 0.06, segments=14, mat_idx=1)
+    bm_add_lathe(bm_p1, [(r * 0.82, z * 0.88) for r, z in caul_prof], center=(0.58, -1.58, 1.02), segments=16, mat_idx=0, cap_top=False)
+    bm_add_lathe(bm_p1, [(0.24, 0.44), (0.14, 0.52), (0.04, 0.56), (0.032, 0.60), (0.008, 0.63)], center=(0.58, -1.58, 1.02), segments=14, mat_idx=0)
+    bm_add_sphere(bm_p1, (0.58, -1.58, 1.65), 0.026, u_segs=6, v_segs=5, mat_idx=8)
+    # Brass pouring tap spigot projecting forward on urn
+    bm_add_cylinder(bm_p1, (0.58, -1.85, 1.18), 0.015, 0.014, 0.14, segments=8, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=8)
+    bm_add_cylinder(bm_p1, (0.58, -1.91, 1.15), 0.011, 0.010, 0.06, segments=6, mat_idx=8)
+    bm_add_box(bm_p1, (0.58, -1.89, 1.22), (0.055, 0.014, 0.016), mat_idx=8)
+
+    # Serving brass tray + stoneware & gleaming brass Glühwein mugs with curved C-handles!
+    bm_add_cylinder(bm_p1, (-1.24, -1.62, 1.015), 0.30, 0.28, 0.025, segments=14, mat_idx=8)
+    for m_idx, (mx, my, mz, m_mat) in enumerate([
+        (-1.40, -1.62, 1.08, 2), (-1.22, -1.69, 1.08, 8), (-1.06, -1.58, 1.08, 2),
+        (-1.31, -1.63, 1.20, 8), (1.10, -1.65, 1.06, 2), (1.28, -1.58, 1.06, 8),
+        (1.46, -1.66, 1.06, 2), (1.19, -1.62, 1.18, 2), (1.38, -1.61, 1.18, 8),
+    ]):
+        bm_add_cylinder(bm_p1, (mx, my, mz), 0.044, 0.050, 0.115, segments=10, mat_idx=m_mat)
+        # Sculpted curved C-handle loop on mug side
+        h_pts = [
+            Vector((mx + 0.044, my, mz + 0.036)),
+            Vector((mx + 0.076, my, mz + 0.024)),
+            Vector((mx + 0.078, my, mz - 0.022)),
+            Vector((mx + 0.044, my, mz - 0.036)),
+        ]
+        bm_add_tube_along_points(bm_p1, h_pts, radius=0.009, segments=4, closed=False, mat_idx=m_mat)
+
+    # Overhead forged-iron rack bar with 6 hanging copper & brass Glühwein tankards inside stall opening!
+    bm_add_cylinder(bm_p1, (0.0, -1.36, 2.28), 0.014, 0.014, 3.60, segments=6, rot=(0.0, math.pi * 0.5, 0.0), mat_idx=1)
+    for ti in range(6):
+        tx_m = -1.45 + ti * 0.58
+        bm_add_cylinder(bm_p1, (tx_m, -1.36, 2.20), 0.006, 0.006, 0.14, segments=4, mat_idx=1)
+        bm_add_cylinder(bm_p1, (tx_m, -1.36, 2.09), 0.046, 0.054, 0.125, segments=10, rot=(0.22, 0.0, 0.15 * ti), mat_idx=0 if (ti % 2 == 0) else 8)
+
+    # Wooden bowl of winter oranges & crimson-ribbon-tied cinnamon bundles
+    bm_add_lathe(bm_p1, [(0.08, 0.0), (0.17, 0.04), (0.19, 0.10), (0.16, 0.10)], center=(0.12, -1.68, 1.00), segments=12, mat_idx=4)
+    for ox, oy, oz in [(0.08, -1.68, 1.09), (0.16, -1.66, 1.09), (0.11, -1.72, 1.11), (0.14, -1.64, 1.13)]:
+        bm_add_sphere(bm_p1, (ox, oy, oz), 0.042, u_segs=7, v_segs=5, mat_idx=3)
     for ci in range(5):
-        bm_add_cylinder(bm_p1, (0.28 + ci * 0.022, -1.72, 1.02), 0.009, 0.009, 0.14, segments=6, rot=(1.45, 0.0, 0.2 * ci), mat_idx=4)
-    # Brass mulling spice canisters (cloves & star anise) + stacked wooden coasters + brass handbell on counter
-    for sp_x, sp_h in [(-0.92, 0.15), (-0.78, 0.12), (0.94, 0.14)]:
+        bm_add_cylinder(bm_p1, (0.28 + ci * 0.022, -1.72, 1.02), 0.009, 0.009, 0.14, segments=5, rot=(1.45, 0.0, 0.2 * ci), mat_idx=11)
+    bm_add_cylinder(bm_p1, (0.32, -1.72, 1.025), 0.032, 0.032, 0.025, segments=8, rot=(1.45, 0.0, 0.2), mat_idx=6)
+
+    # Brass mulling spice canisters (cloves & star anise) on counter
+    for sp_x, sp_h in [(-0.92, 0.16), (-0.78, 0.13), (0.94, 0.15)]:
         bm_add_cylinder(bm_p1, (sp_x, -1.56, 1.00 + sp_h * 0.5), 0.045, 0.045, sp_h, segments=10, mat_idx=8)
-        bm_add_sphere(bm_p1, (sp_x, -1.56, 1.00 + sp_h + 0.018), 0.022, u_segs=6, v_segs=5, mat_idx=0)
+        bm_add_rivet_stud(bm_p1, (sp_x, -1.56, 1.00 + sp_h + 0.016), 0.020, mat_idx=0)
+
     # Rustic wooden crate brimming with bright winter oranges beside front-left counter
-    bm_add_box(bm_p1, (-1.92, -1.72, 0.20), (0.56, 0.42, 0.36), rot=(0.0, 0.0, 0.18), mat_idx=4, bevel=0.01)
+    bm_add_box(bm_p1, (-1.92, -1.72, 0.20), (0.56, 0.42, 0.36), rot=(0.0, 0.0, 0.18), mat_idx=4)
     for o_i in range(9):
         ox_c = -1.92 + ((o_i % 3) - 1) * 0.12
         oy_c = -1.72 + ((o_i // 3) - 1) * 0.10
-        bm_add_sphere(bm_p1, (ox_c, oy_c, 0.40 + (o_i % 2) * 0.025), 0.052, u_segs=8, v_segs=6, mat_idx=3)
-    # Wine bottles lined on back shelves
+        bm_add_sphere(bm_p1, (ox_c, oy_c, 0.40 + (o_i % 2) * 0.025), 0.052, u_segs=7, v_segs=5, mat_idx=3)
+
+    # Wine bottles, stoneware Glühwein carafes & stacked reserve mugs across BOTH rear shelves (z=1.05 & z=1.59)!
     for bi in range(10):
         bx = -1.55 + bi * 0.34
-        bm_add_cylinder(bm_p1, (bx, 1.12, 1.21), 0.045, 0.045, 0.24, segments=10, mat_idx=6)
-        bm_add_cylinder(bm_p1, (bx, 1.12, 1.38), 0.022, 0.016, 0.12, segments=8, mat_idx=6)
-    # Hinged A-frame chalkboard menu outside front-left
-    cb_x, cb_y = -2.45, -2.05
-    bm_add_box(bm_p1, (cb_x, cb_y - 0.16, 0.56), (0.68, 0.06, 1.12), rot=(-0.18, 0.0, 0.32), mat_idx=4)
-    bm_add_box(bm_p1, (cb_x, cb_y - 0.18, 0.58), (0.56, 0.04, 0.90), rot=(-0.18, 0.0, 0.32), mat_idx=5)
-    bm_add_box(bm_p1, (cb_x, cb_y + 0.16, 0.56), (0.68, 0.06, 1.12), rot=(0.18, 0.0, 0.32), mat_idx=4)
+        bm_add_cylinder(bm_p1, (bx, 1.12, 1.19), 0.044, 0.044, 0.24, segments=8, mat_idx=6 if (bi % 3 != 0) else 7)
+        bm_add_cylinder(bm_p1, (bx, 1.12, 1.36), 0.020, 0.015, 0.11, segments=6, mat_idx=6 if (bi % 3 != 0) else 7)
+    for bi in range(8):
+        bx = -1.40 + bi * 0.40
+        if bi % 2 == 0:
+            # Hammered copper pitcher / carafe on upper shelf
+            bm_add_lathe(bm_p1, [(0.055, 0.0), (0.072, 0.09), (0.048, 0.19), (0.058, 0.25)], center=(bx, 1.14, 1.585), segments=10, mat_idx=0)
+        else:
+            # Stacked ceramic mugs on upper shelf
+            bm_add_cylinder(bm_p1, (bx, 1.14, 1.65), 0.048, 0.052, 0.12, segments=8, mat_idx=2)
+            bm_add_cylinder(bm_p1, (bx, 1.14, 1.77), 0.048, 0.052, 0.12, segments=8, mat_idx=8)
+
+    # FIXED Hinged Double-Sided 1898 A-Frame Chalkboard Menu outside front-left (exact [0,1]x[0,1] CanvasTexture UVs!)
+    chalk_faces_s1 = bm_add_aframe_chalkboard(
+        bm_p1,
+        uv_p1,
+        center=(-2.45, -2.06, 0.0),
+        yaw=0.28,
+        mat_wood=4,
+        mat_dark=11,
+        mat_chalk=5,
+        mat_brass=8,
+        mat_iron=1,
+        mat_snow=10,
+    )
+
     # Two banded oak wine barrels outside front-right & side + warm glowing brass tabletop storm lanterns + base snow cushions
     barrel_prof = [(0.26, 0.0), (0.33, 0.22), (0.36, 0.48), (0.33, 0.74), (0.26, 0.96)]
     for b_idx, (bx, by) in enumerate([(2.32, -1.75), (2.55, -0.95)]):
-        bm_add_lathe(bm_p1, barrel_prof, center=(bx, by, 0.0), segments=16, mat_idx=7)
+        bm_add_lathe(bm_p1, barrel_prof, center=(bx, by, 0.0), segments=14, mat_idx=7)
         for hz, hr in [(0.14, 0.315), (0.48, 0.368), (0.82, 0.315)]:
-            bm_add_cylinder(bm_p1, (bx, by, hz), hr, hr, 0.045, segments=16, mat_idx=1, cap_ends=False)
-        # Ceramic Gluhwein mug resting near barrel rim
-        bm_add_cylinder(bm_p1, (bx - 0.11, by - 0.08, 1.02), 0.048, 0.052, 0.11, segments=10, mat_idx=2)
-        # Warm glowing antique brass tabletop storm lantern centered atop each oak barrel!
+            bm_add_cylinder(bm_p1, (bx, by, hz), hr, hr, 0.045, segments=14, mat_idx=1, cap_ends=False)
+        bm_add_cylinder(bm_p1, (bx - 0.11, by - 0.08, 1.02), 0.048, 0.052, 0.11, segments=8, mat_idx=2)
         bm_add_storm_lantern(
             bm_p1,
             center=(bx + 0.06, by + 0.04, 0.96),
@@ -5028,8 +5285,23 @@ def build_market_stalls(
             mat_iron=1,
             hanging=False,
         )
-        # Soft snow pillow tucked around base of oak barrel
-        bm_add_snowdrift_mound(bm_p1, (bx + 0.14, by + 0.10, 0.01), 0.42, 0.40, 0.17, u_segs=10, v_segs=4, seed=181 + b_idx, mat_idx=10)
+        bm_add_snowdrift_mound(bm_p1, (bx + 0.14, by + 0.10, 0.01), 0.42, 0.40, 0.17, u_segs=8, v_segs=4, seed=181 + b_idx, mat_idx=10)
+
+    # Apply world-metric box UVs to all Stall 1 prop faces EXCEPT the exact-UV chalkboard menu quads!
+    chalk_set_s1 = set(chalk_faces_s1)
+    for face in bm_p1.faces:
+        if face in chalk_set_s1:
+            continue
+        n = face.normal
+        ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
+        for lp in face.loops:
+            co = lp.vert.co
+            if az >= ax and az >= ay:
+                lp[uv_p1].uv = (co.x, co.y)
+            elif ax >= ay and ax >= az:
+                lp[uv_p1].uv = (co.y, co.z)
+            else:
+                lp[uv_p1].uv = (co.x, co.z)
 
     create_mesh_object(
         "Stall_1_Props",
@@ -5040,10 +5312,12 @@ def build_market_stalls(
             mats["Mat_Orange"], mats["Mat_SpruceTimber"], mats["Mat_Chalkboard"],
             mats["Mat_VelvetRed"], mats["Mat_OakBarrel"],
             mats["Mat_BrushedBrass"], mats["Mat_WarmBulb"], mats["Mat_Snow"],
+            mats["Mat_DarkTimber"],
         ],
         parent=s1_root,
         uv_scale=1.0,
         smooth_angle_deg=40.0,
+        keep_existing_uv=True,
     )
     collider_info.append({"name": "UCX_Stall_1_Gluhwein", "tx": s1x, "tz": s1z, "yaw": s1_yaw, "w": 4.6, "d": 3.4, "h": 3.6})
 
@@ -5058,8 +5332,8 @@ def build_market_stalls(
 
     # Backlit frosted display case (`Interact_Stall2_Ornaments`) + velvet tiered shelves
     bm_case = bmesh.new()
-    bm_add_box(bm_case, (0.0, 0.0, 0.34), (1.35, 0.52, 0.68), mat_idx=0)  # velvet base & frame
-    bm_add_box(bm_case, (0.0, 0.04, 0.38), (1.22, 0.42, 0.56), mat_idx=2)  # frosted backlit panel
+    bm_add_box(bm_case, (0.0, 0.0, 0.34), (1.35, 0.52, 0.68), mat_idx=0)
+    bm_add_box(bm_case, (0.0, 0.04, 0.38), (1.22, 0.42, 0.56), mat_idx=2)
     for sx in (-0.64, 0.64):
         bm_add_box(bm_case, (sx, -0.22, 0.34), (0.05, 0.05, 0.68), mat_idx=1)
     bm_add_box(bm_case, (0.0, -0.22, 0.68), (1.36, 0.06, 0.05), mat_idx=1)
@@ -5074,31 +5348,48 @@ def build_market_stalls(
         smooth_angle_deg=35.0,
     )
 
-    # Velvet tiered risers & glassblowing pipes
+    # Velvet tiered risers, twin brass ornament display trees, velvet presentation boxes,
+    # glassblowing blowpipes, rear-shelf rows of artisanal baubles & warm counter lantern!
     bm_p2 = bmesh.new()
+    # 0=VelvetRed, 1=BrushedBrass, 2=WarmBulb, 3=CastIron, 4=GlassBauble_Gold, 5=GlassBauble_Red, 6=GlassBauble_Silver
     for step_i, (sy, sz, sw) in enumerate([(-1.58, 1.04, 3.8), (-1.22, 1.14, 3.6), (1.02, 1.08, 3.6), (1.02, 1.62, 3.6)]):
         bm_add_box(bm_p2, (0.0, sy, sz), (sw, 0.38, 0.08), mat_idx=0)
-    # Brass glassblowing pipes on side rack + velvet-lined ornament gift boxes & miniature brass ornament stand
+    # Brass glassblowing pipes & marver tools on side rack
     for pi in range(4):
         bm_add_cylinder(bm_p2, (1.65, -0.40 + pi * 0.22, 1.55), 0.014, 0.014, 1.35, segments=8, rot=(0.12, 0.08, 0.0), mat_idx=1)
-    # Velvet-lined gift boxes with brass clasps tucked at counter ends
-    for gx_b, gy_b, gyaw in [(-1.72, -1.62, 0.14), (1.70, -1.60, -0.18)]:
-        bm_add_box(bm_p2, (gx_b, gy_b, 1.08), (0.30, 0.22, 0.14), rot=(0.0, 0.0, gyaw), mat_idx=0, bevel=0.01)
-        bm_add_box(bm_p2, (gx_b, gy_b - 0.11, 1.11), (0.06, 0.02, 0.04), rot=(0.0, 0.0, gyaw), mat_idx=1)
-    # Delicate tabletop brass ornament display tree on counter right corner
-    bm_add_cylinder(bm_p2, (1.68, -1.42, 1.04), 0.08, 0.06, 0.03, segments=10, mat_idx=1)
-    bm_add_cylinder(bm_p2, (1.68, -1.42, 1.24), 0.010, 0.008, 0.38, segments=6, mat_idx=1)
-    for tz_b, tw_b in [(1.18, 0.26), (1.30, 0.20), (1.40, 0.13)]:
-        bm_add_cylinder(bm_p2, (1.68, -1.42, tz_b), 0.006, 0.006, tw_b, segments=5, rot=(0.0, math.pi * 0.5, 0.0), mat_idx=1)
-        bm_add_sphere(bm_p2, (1.68 - tw_b * 0.45, -1.42, tz_b - 0.045), 0.028, u_segs=7, v_segs=5, mat_idx=1)
-        bm_add_sphere(bm_p2, (1.68 + tw_b * 0.45, -1.42, tz_b - 0.045), 0.028, u_segs=7, v_segs=5, mat_idx=1)
+        bm_add_sphere(bm_p2, (1.65, -0.40 + pi * 0.22, 0.88), 0.032, u_segs=8, v_segs=6, mat_idx=4 + (pi % 3))
+    # Open velvet-lined gift presentation boxes with nestled glass baubles on counter ends
+    for gi_b, (gx_b, gy_b, gyaw) in enumerate([(-1.70, -1.60, 0.16), (1.70, -1.60, -0.18)]):
+        bm_add_box(bm_p2, (gx_b, gy_b, 1.07), (0.32, 0.22, 0.09), rot=(0.0, 0.0, gyaw), mat_idx=0)
+        bm_add_box(bm_p2, (gx_b, gy_b + 0.10, 1.20), (0.32, 0.025, 0.18), rot=(-0.22, 0.0, gyaw), mat_idx=0)  # propped lid
+        bm_add_box(bm_p2, (gx_b, gy_b - 0.11, 1.09), (0.055, 0.02, 0.035), rot=(0.0, 0.0, gyaw), mat_idx=1)
+        for bx_o in (-0.08, 0.0, 0.08):
+            bm_add_sphere(bm_p2, (gx_b + bx_o, gy_b, 1.14), 0.036, u_segs=8, v_segs=6, mat_idx=4 + ((gi_b + int(bx_o * 20)) % 3))
+    # Twin tabletop brass ornament display trees flanking the display case!
+    for tx_tree in (-1.66, 1.66):
+        bm_add_cylinder(bm_p2, (tx_tree, -1.36, 1.04), 0.08, 0.06, 0.03, segments=10, mat_idx=1)
+        bm_add_cylinder(bm_p2, (tx_tree, -1.36, 1.28), 0.010, 0.008, 0.44, segments=6, mat_idx=1)
+        for tz_b, tw_b in [(1.20, 0.28), (1.33, 0.22), (1.45, 0.14)]:
+            bm_add_cylinder(bm_p2, (tx_tree, -1.36, tz_b), 0.006, 0.006, tw_b, segments=5, rot=(0.0, math.pi * 0.5, 0.0), mat_idx=1)
+            bm_add_sphere(bm_p2, (tx_tree - tw_b * 0.45, -1.36, tz_b - 0.042), 0.028, u_segs=7, v_segs=5, mat_idx=5)
+            bm_add_sphere(bm_p2, (tx_tree + tw_b * 0.45, -1.36, tz_b - 0.042), 0.028, u_segs=7, v_segs=5, mat_idx=6)
+    # Rear-shelf rows of displayed artisan baubles & crystal finials catching warm stall light!
+    for row_z in (1.18, 1.72):
+        for ri in range(9):
+            rx = -1.44 + ri * 0.36
+            bm_add_cylinder(bm_p2, (rx, 1.02, row_z - 0.04), 0.040, 0.032, 0.025, segments=8, mat_idx=1)
+            bm_add_sphere(bm_p2, (rx, 1.02, row_z + 0.02), 0.056, u_segs=8, v_segs=6, mat_idx=4 + (ri % 3))
+    bm_add_storm_lantern(bm_p2, (-1.78, -1.32, 1.00), scale=0.82, mat_brass=1, mat_bulb=2, mat_iron=3, hanging=False)
     create_mesh_object(
         "Stall_2_VelvetShelves",
         bm_p2,
         col,
-        materials=[mats["Mat_VelvetRed"], mats["Mat_BrushedBrass"]],
+        materials=[
+            mats["Mat_VelvetRed"], mats["Mat_BrushedBrass"], mats["Mat_WarmBulb"], mats["Mat_CastIron"],
+            mats["Mat_GlassBauble_Gold"], mats["Mat_GlassBauble_Red"], mats["Mat_GlassBauble_Silver"],
+        ],
         parent=s2_root,
-        smooth_angle_deg=35.0,
+        smooth_angle_deg=42.0,
     )
 
     # 12 individual named reflective hand-blown baubles (`OrnamentDisplay_01..12`)
@@ -5118,19 +5409,16 @@ def build_market_stalls(
     for oi, (ox, oy, oz) in enumerate(orn_coords):
         bm_b = bmesh.new()
         if oi % 3 == 0:
-            # Classic glossy bauble sphere
-            bm_add_sphere(bm_b, (0.0, 0.0, 0.0), 0.11, u_segs=16, v_segs=12, mat_idx=0)
-            bm_add_cylinder(bm_b, (0.0, 0.0, 0.115), 0.028, 0.022, 0.04, segments=10, mat_idx=1)
+            bm_add_sphere(bm_b, (0.0, 0.0, 0.0), 0.10, u_segs=14, v_segs=10, mat_idx=0)
+            bm_add_cylinder(bm_b, (0.0, 0.0, 0.105), 0.025, 0.018, 0.036, segments=8, mat_idx=1)
         elif oi % 3 == 1:
-            # Hand-blown teardrop finial ornament
-            fin_prof = [(0.008, -0.15), (0.04, -0.08), (0.105, -0.01), (0.095, 0.06), (0.035, 0.12), (0.018, 0.16)]
-            bm_add_lathe(bm_b, fin_prof, segments=16, mat_idx=0)
-            bm_add_cylinder(bm_b, (0.0, 0.0, 0.165), 0.022, 0.018, 0.035, segments=10, mat_idx=1)
+            fin_prof = [(0.004, -0.15), (0.032, -0.09), (0.088, -0.02), (0.086, 0.05), (0.038, 0.11), (0.016, 0.145)]
+            bm_add_lathe(bm_b, fin_prof, segments=14, mat_idx=0)
+            bm_add_cylinder(bm_b, (0.0, 0.0, 0.152), 0.020, 0.015, 0.032, segments=8, mat_idx=1)
         else:
-            # Ornate onion-dome glass bauble
-            on_prof = [(0.01, -0.12), (0.09, -0.05), (0.115, 0.02), (0.075, 0.08), (0.025, 0.13)]
-            bm_add_lathe(bm_b, on_prof, segments=16, mat_idx=0)
-            bm_add_cylinder(bm_b, (0.0, 0.0, 0.14), 0.024, 0.020, 0.035, segments=10, mat_idx=1)
+            ov_prof = [(0.006, -0.12), (0.072, -0.05), (0.098, 0.015), (0.070, 0.078), (0.022, 0.12)]
+            bm_add_lathe(bm_b, ov_prof, segments=14, mat_idx=0)
+            bm_add_cylinder(bm_b, (0.0, 0.0, 0.13), 0.022, 0.016, 0.032, segments=8, mat_idx=1)
         create_mesh_object(
             f"OrnamentDisplay_{oi + 1:02d}",
             bm_b,
@@ -5143,7 +5431,7 @@ def build_market_stalls(
     collider_info.append({"name": "UCX_Stall_2_Glasblaeserei", "tx": s2x, "tz": s2z, "yaw": s2_yaw, "w": 4.5, "d": 3.3, "h": 3.6})
 
     # -------------------------------------------------------------------------
-    # STALL 3: WoodToys (Wooden Christmas Carousel & Nutcrackers) at (7.5, 0, -12.5)
+    # STALL 3: WoodToys (Wooden Christmas Carousel & Sculpted Nutcrackers) at (7.5, 0, -12.5)
     # -------------------------------------------------------------------------
     s3_name, (s3x, _, s3z), (t3x, _, t3z) = STALL_SPECS[2]
     s3_root, s3_yaw = make_stall_root(s3_name, s3x, s3z, t3x, t3z)
@@ -5154,14 +5442,12 @@ def build_market_stalls(
     # Stationary carved octagonal base of the Christmas Pyramid / Carousel (`Interact_Stall3_Toys`)
     bm_cbase = bmesh.new()
     bm_add_cylinder(bm_cbase, (0.0, 0.0, 0.06), 0.44, 0.40, 0.12, segments=8, mat_idx=0)
-    # 4 corner brass candle holders around the base (classic Erzgebirge Christmas pyramid!)
     for ci in range(4):
         ca = ci * math.pi * 0.5 + math.pi * 0.25
         cx, cy = 0.46 * math.cos(ca), 0.46 * math.sin(ca)
         bm_add_cylinder(bm_cbase, (cx, cy, 0.08), 0.06, 0.05, 0.03, segments=10, mat_idx=1)
         bm_add_cylinder(bm_cbase, (cx, cy, 0.16), 0.022, 0.022, 0.14, segments=8, mat_idx=2)
         bm_add_sphere(bm_cbase, (cx, cy, 0.245), 0.022, u_segs=6, v_segs=5, mat_idx=3)
-    # Outer arched wooden frame pillars supporting the top bearing
     for ci in range(4):
         ca = ci * math.pi * 0.5
         bm_add_cylinder(bm_cbase, (0.34 * math.cos(ca), 0.34 * math.sin(ca), 0.52), 0.02, 0.018, 0.84, segments=6, mat_idx=0)
@@ -5178,10 +5464,8 @@ def build_market_stalls(
 
     # Rotating Miniature Wooden Carousel (`ToyCarouselPivot`) — clean vertical spin axis!
     bm_rot = bmesh.new()
-    # Central turned spire + rotating turntable platform
     bm_add_cylinder(bm_rot, (0.0, 0.0, 0.50), 0.025, 0.018, 0.98, segments=10, mat_idx=0)
-    bm_add_cylinder(bm_rot, (0.0, 0.0, 0.15), 0.28, 0.28, 0.04, segments=16, mat_idx=1)
-    # 4 miniature painted carousel horses / wooden figurines on brass poles
+    bm_add_cylinder(bm_rot, (0.0, 0.0, 0.15), 0.28, 0.28, 0.04, segments=14, mat_idx=1)
     for hi in range(4):
         ha = hi * math.pi * 0.5
         hx, hy = 0.20 * math.cos(ha), 0.20 * math.sin(ha)
@@ -5189,8 +5473,7 @@ def build_market_stalls(
         body_mat = 1 if (hi % 2 == 0) else 2
         bm_add_box(bm_rot, (hx, hy, 0.30), (0.06, 0.13, 0.07), rot=(0.0, 0.0, ha), mat_idx=body_mat)
         bm_add_box(bm_rot, (hx, hy, 0.37), (0.045, 0.05, 0.07), rot=(0.35, 0.0, ha), mat_idx=0)
-    # Upper wooden propeller fan hub & 8 angled impeller blades (classic German Weihnachtspyramide!)
-    bm_add_sphere(bm_rot, (0.0, 0.0, 1.00), 0.065, u_segs=10, v_segs=8, mat_idx=3)
+    bm_add_sphere(bm_rot, (0.0, 0.0, 1.00), 0.062, u_segs=8, v_segs=6, mat_idx=3)
     for fi in range(8):
         fa = fi * math.pi * 0.25
         bx, by = 0.20 * math.cos(fa), 0.20 * math.sin(fa)
@@ -5205,43 +5488,92 @@ def build_market_stalls(
         smooth_angle_deg=35.0,
     )
 
-    # Painted Nutcracker Soldiers, Spinning Tops, Workbench
+    # Sculpted Erzgebirge Nutcracker Soldiers, Wooden Rocking Horse, Miniature Steam Train,
+    # Glowing Schwibbogen Candle Arch, Spinning Tops & Woodcarver's Workbench!
     bm_p3 = bmesh.new()
-    # 4 Painted Nutcracker soldiers flanking the counter & on shelves
+    # 0=SpruceTimber, 1=ToyRed, 2=ToyBlue, 3=BrushedBrass, 4=CastIron, 5=Icing, 6=WarmBulb, 7=DarkTimber
+    # 6 Properly Sculpted Traditional Erzgebirge Nutcracker Soldiers (boots, tailored waisted tunic,
+    # brass epaulettes & cross-sash, sculpted arms + saber, carved beard/moustache/nose, tall flared shako hat!)
     for nx, ny, nz, sc, coat_m in [
-        (-1.35, -1.58, 1.00, 1.0, 1), (-0.98, -1.58, 1.00, 0.85, 2),
-        (1.02, -1.58, 1.00, 0.90, 1), (1.38, -1.58, 1.00, 1.10, 2),
-        (-1.20, 1.10, 1.04, 0.95, 1), (1.15, 1.10, 1.04, 0.95, 2),
+        (-1.38, -1.58, 1.00, 1.02, 1), (-0.98, -1.58, 1.00, 0.88, 2),
+        (1.00, -1.58, 1.00, 0.92, 1), (1.38, -1.58, 1.00, 1.12, 2),
+        (-1.18, 1.10, 1.045, 0.96, 1), (1.16, 1.10, 1.045, 0.96, 2),
     ]:
-        # Base plinth, boots, tunic, head, beard, tall shako hat, brass buttons
-        bm_add_cylinder(bm_p3, (nx, ny, nz + 0.03 * sc), 0.09 * sc, 0.09 * sc, 0.06 * sc, segments=10, mat_idx=0)
-        bm_add_cylinder(bm_p3, (nx - 0.03 * sc, ny, nz + 0.14 * sc), 0.028 * sc, 0.028 * sc, 0.18 * sc, segments=8, mat_idx=4)
-        bm_add_cylinder(bm_p3, (nx + 0.03 * sc, ny, nz + 0.14 * sc), 0.028 * sc, 0.028 * sc, 0.18 * sc, segments=8, mat_idx=4)
-        bm_add_cylinder(bm_p3, (nx, ny, nz + 0.34 * sc), 0.075 * sc, 0.085 * sc, 0.24 * sc, segments=10, mat_idx=coat_m)
-        bm_add_sphere(bm_p3, (nx, ny, nz + 0.51 * sc), 0.068 * sc, u_segs=10, v_segs=8, mat_idx=0)
-        bm_add_box(bm_p3, (nx, ny - 0.065 * sc, nz + 0.47 * sc), (0.065 * sc, 0.03 * sc, 0.09 * sc), mat_idx=5)  # white beard
-        bm_add_cylinder(bm_p3, (nx, ny, nz + 0.65 * sc), 0.072 * sc, 0.082 * sc, 0.17 * sc, segments=10, mat_idx=4)  # shako hat
-        bm_add_box(bm_p3, (nx, ny - 0.078 * sc, nz + 0.35 * sc), (0.09 * sc, 0.02 * sc, 0.025 * sc), mat_idx=3)  # brass belt
-    # Wooden spinning tops along front counter + miniature painted wooden train toy + stacked toy blocks!
+        # Turned stepped wooden plinth base
+        bm_add_lathe(bm_p3, [(0.095 * sc, 0.0), (0.092 * sc, 0.03 * sc), (0.076 * sc, 0.055 * sc)], center=(nx, ny, nz), segments=10, mat_idx=7)
+        # Sculpted black boots with distinct foot vamps + white breeches
+        for s_leg in (-1.0, 1.0):
+            lx_n = nx + s_leg * 0.032 * sc
+            bm_add_cylinder(bm_p3, (lx_n, ny, nz + 0.115 * sc), 0.025 * sc, 0.027 * sc, 0.12 * sc, segments=8, mat_idx=4)
+            bm_add_box(bm_p3, (lx_n, ny - 0.022 * sc, nz + 0.072 * sc), (0.044 * sc, 0.068 * sc, 0.036 * sc), mat_idx=4)
+            bm_add_cylinder(bm_p3, (lx_n, ny, nz + 0.195 * sc), 0.027 * sc, 0.029 * sc, 0.06 * sc, segments=8, mat_idx=5)
+        # Tailored military hussar tunic (flared coat skirt + cinched waist + broad chest!)
+        tunic_prof = [
+            (0.088 * sc, 0.21 * sc), (0.074 * sc, 0.27 * sc), (0.066 * sc, 0.32 * sc),
+            (0.086 * sc, 0.42 * sc), (0.080 * sc, 0.46 * sc), (0.048 * sc, 0.475 * sc),
+        ]
+        bm_add_lathe(bm_p3, tunic_prof, center=(nx, ny, nz), segments=10, mat_idx=coat_m)
+        # Brass belt, buckle, 3 jacket frog clasps, shoulder epaulettes & sculpted arms + miniature brass saber!
+        bm_add_cylinder(bm_p3, (nx, ny, nz + 0.315 * sc), 0.070 * sc, 0.070 * sc, 0.026 * sc, segments=10, mat_idx=4)
+        bm_add_box(bm_p3, (nx, ny - 0.072 * sc, nz + 0.315 * sc), (0.045 * sc, 0.016 * sc, 0.032 * sc), mat_idx=3)
+        for bz_f in (0.355, 0.390, 0.425):
+            bm_add_box(bm_p3, (nx, ny - 0.080 * sc, nz + bz_f * sc), (0.076 * sc, 0.014 * sc, 0.014 * sc), mat_idx=3)
+        for s_arm in (-1.0, 1.0):
+            bm_add_sphere(bm_p3, (nx + s_arm * 0.088 * sc, ny, nz + 0.435 * sc), 0.028 * sc, u_segs=6, v_segs=5, mat_idx=3)  # gold epaulette
+            bm_add_cylinder(bm_p3, (nx + s_arm * 0.095 * sc, ny - 0.01 * sc, nz + 0.345 * sc), 0.022 * sc, 0.026 * sc, 0.16 * sc, segments=7, rot=(0.12, s_arm * 0.08, 0.0), mat_idx=coat_m)
+            bm_add_sphere(bm_p3, (nx + s_arm * 0.098 * sc, ny - 0.024 * sc, nz + 0.255 * sc), 0.022 * sc, u_segs=6, v_segs=5, mat_idx=0)  # hand
+        # Miniature brass saber/staff held upright in right hand
+        bm_add_cylinder(bm_p3, (nx + 0.102 * sc, ny - 0.045 * sc, nz + 0.38 * sc), 0.008 * sc, 0.006 * sc, 0.34 * sc, segments=5, mat_idx=3)
+        # Carved wooden head + pointed wooden nose + curled white moustache & sculpted rectangular jaw beard!
+        bm_add_sphere(bm_p3, (nx, ny, nz + 0.535 * sc), 0.062 * sc, u_segs=10, v_segs=8, mat_idx=0)
+        bm_add_cylinder(bm_p3, (nx, ny - 0.066 * sc, nz + 0.538 * sc), 0.012 * sc, 0.004 * sc, 0.032 * sc, segments=6, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=0)
+        bm_add_box(bm_p3, (nx, ny - 0.064 * sc, nz + 0.515 * sc), (0.082 * sc, 0.022 * sc, 0.018 * sc), mat_idx=5)  # crisp moustache
+        bm_add_box(bm_p3, (nx, ny - 0.060 * sc, nz + 0.478 * sc), (0.056 * sc, 0.026 * sc, 0.072 * sc), mat_idx=5)  # beard
+        # Tall flared Hussar Shako hat + front leather visor bill + gilded brass crown medallion!
+        bm_add_lathe(bm_p3, [(0.064 * sc, 0.575 * sc), (0.072 * sc, 0.67 * sc), (0.082 * sc, 0.745 * sc), (0.072 * sc, 0.76 * sc)], center=(nx, ny, nz), segments=10, mat_idx=4)
+        bm_add_box(bm_p3, (nx, ny - 0.068 * sc, nz + 0.585 * sc), (0.092 * sc, 0.045 * sc, 0.014 * sc), rot=(0.24, 0.0, 0.0), mat_idx=4)  # visor
+        bm_add_cylinder(bm_p3, (nx, ny - 0.074 * sc, nz + 0.665 * sc), 0.024 * sc, 0.024 * sc, 0.014 * sc, segments=8, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=3)
+
+    # Carved Wooden Rocking Horse on right front counter!
+    rh_x, rh_y, rh_z = 1.66, -1.56, 1.00
+    for sx_r in (-0.065, 0.065):
+        rock_pts = [Vector((rh_x + 0.18 * math.sin(a), rh_y + sx_r, rh_z + 0.12 - 0.115 * math.cos(a))) for a in (-0.85, -0.4, 0.0, 0.4, 0.85)]
+        bm_add_tube_along_points(bm_p3, rock_pts, radius=0.012, segments=4, closed=False, mat_idx=1)
+    for lx_h, ly_h in [(-0.08, -0.045), (-0.08, 0.045), (0.08, -0.045), (0.08, 0.045)]:
+        bm_add_cylinder(bm_p3, (rh_x + lx_h, rh_y + ly_h, rh_z + 0.09), 0.014, 0.012, 0.13, segments=6, mat_idx=0)
+    bm_add_cylinder(bm_p3, (rh_x, rh_y, rh_z + 0.165), 0.052, 0.048, 0.20, segments=8, rot=(0.0, math.pi * 0.5, 0.0), mat_idx=0)
+    bm_add_box(bm_p3, (rh_x, rh_y, rh_z + 0.215), (0.08, 0.075, 0.028), mat_idx=1)  # red saddle
+    bm_add_cylinder(bm_p3, (rh_x - 0.11, rh_y, rh_z + 0.245), 0.036, 0.026, 0.12, segments=8, rot=(0.0, -0.45, 0.0), mat_idx=0)  # neck
+    bm_add_box(bm_p3, (rh_x - 0.155, rh_y, rh_z + 0.285), (0.095, 0.046, 0.052), rot=(0.0, 0.30, 0.0), mat_idx=0)  # head
+
+    # Wooden spinning tops along front counter + miniature painted wooden train with wheels + stacked blocks
     top_prof = [(0.004, 0.0), (0.055, 0.055), (0.052, 0.075), (0.014, 0.085), (0.012, 0.13)]
     for ti, (tx_l, ty_l) in enumerate([(-0.62, -1.72), (-0.48, -1.68), (0.52, -1.70), (0.68, -1.66)]):
-        bm_add_lathe(bm_p3, top_prof, center=(tx_l, ty_l, 1.00), segments=12, mat_idx=1 if (ti % 2 == 0) else 2)
-    # Miniature painted wooden steam train pull-toy on front-right counter
-    bm_add_box(bm_p3, (1.68, -1.58, 1.04), (0.28, 0.11, 0.04), rot=(0.0, 0.0, -0.22), mat_idx=0)
-    bm_add_cylinder(bm_p3, (1.63, -1.59, 1.10), 0.048, 0.048, 0.16, segments=10, rot=(0.0, math.pi * 0.5, -0.22), mat_idx=1)
-    bm_add_box(bm_p3, (1.76, -1.56, 1.12), (0.10, 0.10, 0.12), rot=(0.0, 0.0, -0.22), mat_idx=2)
-    bm_add_cylinder(bm_p3, (1.57, -1.61, 1.17), 0.018, 0.025, 0.08, segments=8, mat_idx=3)
-    # Stacked painted wooden alphabet blocks at front-left counter
-    for bx_t, by_t, bz_t, byaw, bm_t_i in [
-        (-1.66, -1.60, 1.055, 0.12, 1), (-1.53, -1.62, 1.055, -0.18, 2), (-1.60, -1.60, 1.16, 0.35, 0),
-    ]:
-        bm_add_box(bm_p3, (bx_t, by_t, bz_t), (0.10, 0.10, 0.10), rot=(0.0, 0.0, byaw), mat_idx=bm_t_i, bevel=0.008)
+        bm_add_lathe(bm_p3, top_prof, center=(tx_l, ty_l, 1.00), segments=10, mat_idx=1 if (ti % 2 == 0) else 2)
+    # Miniature painted wooden steam train pull-toy on front-left counter
+    bm_add_box(bm_p3, (-1.68, -1.58, 1.045), (0.28, 0.11, 0.04), rot=(0.0, 0.0, 0.22), mat_idx=7)
+    bm_add_cylinder(bm_p3, (-1.63, -1.59, 1.105), 0.048, 0.048, 0.16, segments=10, rot=(0.0, math.pi * 0.5, 0.22), mat_idx=1)
+    bm_add_box(bm_p3, (-1.76, -1.56, 1.125), (0.10, 0.10, 0.12), rot=(0.0, 0.0, 0.22), mat_idx=2)
+    bm_add_cylinder(bm_p3, (-1.57, -1.61, 1.175), 0.018, 0.025, 0.08, segments=8, mat_idx=3)
+    for wx_t in (-1.74, -1.60):
+        for wy_t in (-0.06, 0.06):
+            bm_add_cylinder(bm_p3, (wx_t, -1.58 + wy_t, 1.028), 0.028, 0.028, 0.018, segments=8, rot=(math.pi * 0.5, 0.0, 0.22), mat_idx=3)
+
+    # Classic Glowing Erzgebirge Schwibbogen (Carved Wooden Christmas Candle Arch!) centered on upper rear shelf!
+    sb_y, sb_z = 1.08, 1.59
+    bm_add_box(bm_p3, (0.0, sb_y, sb_z + 0.03), (0.86, 0.12, 0.06), mat_idx=0)
+    arch_sb = [Vector((0.39 * math.cos(a), sb_y, sb_z + 0.05 + 0.34 * math.sin(a))) for a in [k * (math.pi / 12.0) for k in range(13)]]
+    bm_add_tube_along_points(bm_p3, arch_sb, radius=0.024, segments=5, closed=False, mat_idx=0)
+    for k in range(1, 12, 2):
+        cp = arch_sb[k]
+        bm_add_cylinder(bm_p3, (cp.x, cp.y, cp.z + 0.045), 0.011, 0.010, 0.075, segments=6, mat_idx=5)
+        bm_add_rivet_stud(bm_p3, (cp.x, cp.y, cp.z + 0.092), 0.016, mat_idx=6)
+
     # Woodcarver's workbench inside back-left
     bm_add_box(bm_p3, (-0.85, 0.45, 0.84), (1.35, 0.68, 0.09), mat_idx=0)
     for lx in (-1.42, -0.28):
         for ly in (0.18, 0.72):
             bm_add_box(bm_p3, (lx, ly, 0.48), (0.09, 0.09, 0.72), mat_idx=0)
-    # Wood blocks & chisel on workbench
     bm_add_box(bm_p3, (-0.95, 0.42, 0.96), (0.18, 0.14, 0.16), rot=(0.0, 0.0, 0.25), mat_idx=0)
     bm_add_cylinder(bm_p3, (-0.62, 0.35, 0.90), 0.015, 0.012, 0.26, segments=6, rot=(1.55, 0.0, 0.6), mat_idx=3)
 
@@ -5249,9 +5581,13 @@ def build_market_stalls(
         "Stall_3_Props",
         bm_p3,
         col,
-        materials=[mats["Mat_SpruceTimber"], mats["Mat_ToyRed"], mats["Mat_ToyBlue"], mats["Mat_BrushedBrass"], mats["Mat_CastIron"], mats["Mat_Icing"]],
+        materials=[
+            mats["Mat_SpruceTimber"], mats["Mat_ToyRed"], mats["Mat_ToyBlue"],
+            mats["Mat_BrushedBrass"], mats["Mat_CastIron"], mats["Mat_Icing"],
+            mats["Mat_WarmBulb"], mats["Mat_DarkTimber"],
+        ],
         parent=s3_root,
-        smooth_angle_deg=35.0,
+        smooth_angle_deg=38.0,
     )
     collider_info.append({"name": "UCX_Stall_3_WoodToys", "tx": s3x, "tz": s3z, "yaw": s3_yaw, "w": 4.5, "d": 3.3, "h": 3.6})
 
@@ -5264,52 +5600,114 @@ def build_market_stalls(
     create_mesh_object("Stall_4_Shell", bm_s4, col, materials=shell_mats, parent=s4_root, uv_scale=0.55)
     _add_stall_signboard_and_guild_sign(4, "bakery", 4.3, 3.0, 2.55, mats, col, s4_root)
 
-    # Hanging Lebkuchen Gingerbread Hearts + Pretzel Racks (`Interact_Stall4_Bakery`)
+    # Hanging Glazed Lebkuchen Gingerbread Hearts, Stacked Bakery Trays, Pretzel Racks & A-Frame Menu (`Interact_Stall4_Bakery`)
     bm_bak = bmesh.new()
-    # Countertop wooden pretzel display rack & golden twisted pretzels
-    for rx in (-0.95, 0.95):
+    uv_bak = bm_bak.loops.layers.uv.verify()
+    # Material indices for Interact_Stall4_Bakery:
+    # 0=SpruceTimber, 1=Gingerbread, 2=Icing, 3=VelvetRed, 4=DarkTimber, 5=Chalkboard, 6=BrushedBrass, 7=CastIron, 8=Snow, 9=WarmBulb
+    def _add_lebkuchen_heart(cx: float, cy: float, cz: float, sc: float = 1.0, rot_x: float = 0.0) -> None:
+        """Sculpted glazed Nuremberg Lebkuchen gingerbread heart with piped white icing scallop border!"""
+        xf_h = Matrix.Translation(Vector((cx, cy, cz))) @ Euler((rot_x, 0.0, 0.0), "XYZ").to_matrix().to_4x4()
+        for sx_l in (-0.052, 0.052):
+            p_l = xf_h @ Vector((sx_l * sc, 0.0, 0.028 * sc))
+            bm_add_cylinder(bm_bak, (p_l.x, p_l.y, p_l.z), 0.068 * sc, 0.068 * sc, 0.030 * sc, segments=10, rot=(math.pi * 0.5 + rot_x, 0.0, 0.0), mat_idx=1)
+        p_tip = xf_h @ Vector((0.0, 0.0, -0.024 * sc))
+        bm_add_box(bm_bak, (p_tip.x, p_tip.y, p_tip.z), (0.132 * sc, 0.030 * sc, 0.132 * sc), rot=(rot_x, math.pi * 0.25, 0.0), mat_idx=1)
+        # Piped white sugar-icing perimeter dots & sweet center icing flourish
+        for ix, iz in [(-0.065, 0.06), (0.0, 0.03), (0.065, 0.06), (-0.085, -0.01), (0.085, -0.01), (-0.045, -0.065), (0.045, -0.065), (0.0, -0.10)]:
+            ip = xf_h @ Vector((ix * sc, -0.018 * sc, iz * sc))
+            bm_add_rivet_stud(bm_bak, (ip.x, ip.y, ip.z), 0.014 * sc, mat_idx=2)
+        p_ic = xf_h @ Vector((0.0, -0.019 * sc, 0.008 * sc))
+        bm_add_sphere(bm_bak, (p_ic.x, p_ic.y, p_ic.z), 0.034 * sc, u_segs=7, v_segs=5, scale=(1.55, 0.35, 0.85), mat_idx=2)
+
+    # Countertop wooden pretzel display racks with brass end-caps & golden twisted pretzels
+    for rx in (-0.98, 0.98):
         bm_add_box(bm_bak, (rx, -1.56, 1.04), (0.48, 0.36, 0.05), mat_idx=0)
-        bm_add_cylinder(bm_bak, (rx, -1.56, 1.36), 0.025, 0.020, 0.64, segments=8, mat_idx=0)
+        bm_add_cylinder(bm_bak, (rx, -1.56, 1.36), 0.024, 0.020, 0.64, segments=8, mat_idx=0)
+        bm_add_rivet_stud(bm_bak, (rx, -1.56, 1.69), 0.032, mat_idx=6)
         for pz in (1.22, 1.42, 1.60):
-            bm_add_cylinder(bm_bak, (rx, -1.56, pz), 0.012, 0.012, 0.38, segments=6, rot=(0.0, math.pi * 0.5, 0.0), mat_idx=0)
-            # Twisted pretzels hanging on pegs
+            bm_add_cylinder(bm_bak, (rx, -1.56, pz), 0.011, 0.011, 0.38, segments=6, rot=(0.0, math.pi * 0.5, 0.0), mat_idx=0)
             for side_s in (-0.14, 0.14):
                 p_pts = []
-                for k in range(13):
-                    a = (k / 12.0) * 2.0 * math.pi
+                for k in range(11):
+                    a = (k / 10.0) * 2.0 * math.pi
                     p_pts.append(Vector((rx + side_s + 0.055 * math.sin(a), -1.56 + 0.015 * math.sin(2 * a), pz - 0.06 + 0.048 * math.cos(a))))
-                bm_add_tube_along_points(bm_bak, p_pts, radius=0.016, segments=6, closed=True, mat_idx=1)
+                bm_add_tube_along_points(bm_bak, p_pts, radius=0.015, segments=5, closed=True, mat_idx=1)
 
-    # Sugar-dusted Stollen loaves, festive mini gingerbread house centerpiece & overflowing chestnut basket!
-    bm_add_box(bm_bak, (0.0, -1.58, 1.03), (0.92, 0.44, 0.04), mat_idx=0)
-    for sx in (-0.28, 0.28):
-        bm_add_sphere(bm_bak, (sx, -1.58, 1.11), 0.14, u_segs=12, v_segs=8, scale=(1.25, 0.78, 0.55), mat_idx=2)
-    # Charming iced mini gingerbread house display right at center counter!
-    bm_add_box(bm_bak, (0.0, -1.58, 1.14), (0.20, 0.18, 0.16), mat_idx=1)
+    # Sugar-dusted Stollen loaves, glowing iced gingerbread house centerpiece & stacked trays of glazed Lebkuchen!
+    bm_add_box(bm_bak, (0.0, -1.58, 1.03), (0.96, 0.44, 0.04), mat_idx=0)
+    for sx in (-0.30, 0.30):
+        bm_add_sphere(bm_bak, (sx, -1.58, 1.11), 0.14, u_segs=10, v_segs=7, scale=(1.25, 0.78, 0.55), mat_idx=2)
+    # Charming iced mini gingerbread chalet display with warm glowing miniature window at center counter!
+    bm_add_box(bm_bak, (0.0, -1.58, 1.14), (0.22, 0.19, 0.17), mat_idx=1)
+    bm_add_box(bm_bak, (0.0, -1.68, 1.14), (0.065, 0.015, 0.065), mat_idx=9)
     for gs in (-1.0, 1.0):
-        bm_add_box(bm_bak, (gs * 0.075, -1.58, 1.26), (0.16, 0.22, 0.028), rot=(0.0, gs * 0.65, 0.0), mat_idx=2, bevel=0.008)
+        bm_add_box(bm_bak, (gs * 0.08, -1.58, 1.265), (0.17, 0.23, 0.028), rot=(0.0, gs * 0.65, 0.0), mat_idx=2)
+
+    # Tilted wooden pastry trays stacked with glazed Lebkuchen hearts on counter & rear shelves!
+    for tx_tr, ty_tr, tz_tr in [(-1.52, -1.46, 1.06), (1.52, -1.46, 1.06)]:
+        bm_add_box(bm_bak, (tx_tr, ty_tr, tz_tr), (0.44, 0.30, 0.03), rot=(-0.38, 0.0, 0.0), mat_idx=0)
+        for hx_o in (-0.11, 0.11):
+            _add_lebkuchen_heart(tx_tr + hx_o, ty_tr - 0.02, tz_tr + 0.06, sc=0.72, rot_x=-0.38)
+    # Rear bakery shelf displays: stacked sugar Stollen loaves, iced gingerbread stars & glazed Lebkuchen hearts!
+    for ri in range(6):
+        rx_s = -1.35 + ri * 0.54
+        if ri % 2 == 0:
+            bm_add_sphere(bm_bak, (rx_s, 1.10, 1.11), 0.15, u_segs=9, v_segs=6, scale=(1.25, 0.75, 0.55), mat_idx=2)
+            _add_lebkuchen_heart(rx_s, 1.05, 1.72, sc=0.95, rot_x=0.14)
+        else:
+            bm_add_box(bm_bak, (rx_s, 1.10, 1.08), (0.36, 0.28, 0.04), mat_idx=0)
+            bm_add_cylinder(bm_bak, (rx_s, 1.10, 1.15), 0.12, 0.11, 0.08, segments=8, mat_idx=1)
+            bm_add_cylinder(bm_bak, (rx_s, 1.10, 1.195), 0.11, 0.10, 0.02, segments=8, mat_idx=2)
+            _bm_add_star_3d(bm_bak, (rx_s, 1.05, 1.72), 0.14, 0.065, 0.028, points=6, mat_idx=1)
+
     # Woven wooden basket brimming with roasted chestnuts & rolled paper Maroni cones on counter ends
-    bm_add_lathe(bm_bak, [(0.11, 0.0), (0.16, 0.05), (0.19, 0.14), (0.17, 0.14)], center=(-1.55, -1.62, 1.00), segments=12, mat_idx=0)
+    bm_add_lathe(bm_bak, [(0.11, 0.0), (0.16, 0.05), (0.19, 0.14), (0.17, 0.14)], center=(-1.62, -1.66, 1.00), segments=10, mat_idx=0)
     for ci in range(8):
         ca = ci * 2.3999
         cr = 0.10 * math.sqrt((ci + 0.5) / 8.0)
-        bm_add_sphere(bm_bak, (-1.55 + cr * math.cos(ca), -1.62 + cr * math.sin(ca), 1.14), 0.032, u_segs=6, v_segs=5, mat_idx=1)
-    for pc_i in range(3):
-        bm_add_cylinder(bm_bak, (1.52 + pc_i * 0.11, -1.62, 1.10), 0.006, 0.048, 0.18, segments=8, rot=(0.15, 0.0, pc_i * 0.4), mat_idx=2)
+        bm_add_sphere(bm_bak, (-1.62 + cr * math.cos(ca), -1.66 + cr * math.sin(ca), 1.14), 0.032, u_segs=6, v_segs=4, mat_idx=1)
+    for pc_i in range(4):
+        bm_add_cylinder(bm_bak, (1.42 + pc_i * 0.10, -1.65, 1.10), 0.006, 0.046, 0.18, segments=7, rot=(0.15, 0.0, pc_i * 0.4), mat_idx=2)
 
-    # 7 Hanging Gingerbread Lebkuchen Hearts on red satin ribbons across the front opening!
+    # 7 Hanging Sculpted Glazed Gingerbread Lebkuchen Hearts on red satin ribbons across the front opening!
     for hi in range(7):
         hx = -1.50 + hi * 0.50
         hz = 2.05 - 0.08 * (hi % 2)
         hy = -1.54
-        # Red ribbon up to header
         bm_add_box(bm_bak, (hx, hy, hz + 0.24), (0.022, 0.012, 0.42), mat_idx=3)
-        # Heart silhouette (two upper lobes + lower diamond tip) + white icing rim
-        bm_add_cylinder(bm_bak, (hx - 0.055, hy, hz + 0.03), 0.072, 0.072, 0.032, segments=12, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=1)
-        bm_add_cylinder(bm_bak, (hx + 0.055, hy, hz + 0.03), 0.072, 0.072, 0.032, segments=12, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=1)
-        bm_add_box(bm_bak, (hx, hy, hz - 0.025), (0.14, 0.032, 0.14), rot=(0.0, math.pi * 0.25, 0.0), mat_idx=1)
-        # Icing border dot
-        bm_add_sphere(bm_bak, (hx, hy - 0.02, hz + 0.01), 0.035, u_segs=8, v_segs=6, scale=(1.6, 0.4, 0.9), mat_idx=2)
+        bm_add_box(bm_bak, (hx, hy - 0.018, hz + 0.095), (0.085, 0.024, 0.036), mat_idx=3)  # satin ribbon bow
+        _add_lebkuchen_heart(hx, hy, hz, sc=1.02, rot_x=0.0)
+
+    # Second readable Hinged Double-Sided 1898 A-Frame Chalkboard Menu outside Stall 4 front-right (clear of brazier on left!)
+    chalk_faces_s4 = bm_add_aframe_chalkboard(
+        bm_bak,
+        uv_bak,
+        center=(2.42, -1.96, 0.0),
+        yaw=-0.30,
+        mat_wood=0,
+        mat_dark=4,
+        mat_chalk=5,
+        mat_brass=6,
+        mat_iron=7,
+        mat_snow=8,
+    )
+
+    # Apply box UVs to all non-chalkboard faces before shifting local origin!
+    chalk_set_s4 = set(chalk_faces_s4)
+    for face in bm_bak.faces:
+        if face in chalk_set_s4:
+            continue
+        n = face.normal
+        ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
+        for lp in face.loops:
+            co = lp.vert.co
+            if az >= ax and az >= ay:
+                lp[uv_bak].uv = (co.x, co.y)
+            elif ax >= ay and ax >= az:
+                lp[uv_bak].uv = (co.y, co.z)
+            else:
+                lp[uv_bak].uv = (co.x, co.z)
 
     # Shift mesh vertices so Interact_Stall4_Bakery origin sits right at front serving counter!
     bmesh.ops.translate(bm_bak, verts=bm_bak.verts, vec=Vector((0.0, 1.56, -1.00)))
@@ -5317,16 +5715,20 @@ def build_market_stalls(
         "Interact_Stall4_Bakery",
         bm_bak,
         col,
-        materials=[mats["Mat_SpruceTimber"], mats["Mat_Gingerbread"], mats["Mat_Icing"], mats["Mat_VelvetRed"]],
+        materials=[
+            mats["Mat_SpruceTimber"], mats["Mat_Gingerbread"], mats["Mat_Icing"], mats["Mat_VelvetRed"],
+            mats["Mat_DarkTimber"], mats["Mat_Chalkboard"], mats["Mat_BrushedBrass"], mats["Mat_CastIron"],
+            mats["Mat_Snow"], mats["Mat_WarmBulb"],
+        ],
         location=Vector((0.0, -1.56, 1.00)),
         parent=s4_root,
-        smooth_angle_deg=35.0,
+        smooth_angle_deg=36.0,
+        keep_existing_uv=True,
     )
 
     # Outdoor glowing charcoal & chestnut roasting brazier for Stall 4 + `Socket_FirePit_Stall4`
     bm_brz = bmesh.new()
     # Material indices: 0=CastIron, 1=Embers, 2=BrushedBrass, 3=Coal, 4=FirBark, 5=Copper, 6=Gingerbread
-    # Forged cast-iron scrolled tripod legs + lower stabilizing iron ring + riveted hammered roasting bowl
     for li in range(3):
         la = li * (2.0 * math.pi / 3.0)
         d_xy = Vector((math.cos(la), math.sin(la), 0.0))
@@ -5338,43 +5740,38 @@ def build_market_stalls(
             thickness=0.044,
             mat_idx=0,
         )
-        # Forged outward scroll foot & curved strut under bowl
         bm_add_wrought_iron_scroll(
             bm_brz,
             (d_xy.x * 0.46, d_xy.y * 0.46, 0.04),
             (d_xy.x * 0.32, d_xy.y * 0.32, 0.42),
             bulge=(d_xy.x * 0.09, d_xy.y * 0.09, -0.04),
             radius=0.017,
-            steps=10,
+            steps=8,
             s_curve=True,
             mat_idx=0,
         )
-    bm_add_cylinder(bm_brz, (0.0, 0.0, 0.26), 0.35, 0.35, 0.036, segments=18, mat_idx=0, cap_ends=False)
+    bm_add_cylinder(bm_brz, (0.0, 0.0, 0.26), 0.35, 0.35, 0.036, segments=16, mat_idx=0, cap_ends=False)
     brazier_prof = [
         (0.22, 0.60), (0.36, 0.64), (0.50, 0.74), (0.58, 0.92),
         (0.54, 0.96), (0.48, 0.88), (0.40, 0.78), (0.20, 0.73),
     ]
-    bm_add_lathe(bm_brz, brazier_prof, segments=20, mat_idx=0)
-    # Riveted brass rim studs around outer hammered iron brazier lip
+    bm_add_lathe(bm_brz, brazier_prof, segments=18, mat_idx=0)
     for ri in range(12):
         ra = ri * (2.0 * math.pi / 12.0)
-        bm_add_sphere(bm_brz, (0.57 * math.cos(ra), 0.57 * math.sin(ra), 0.89), 0.018, u_segs=6, v_segs=5, mat_idx=2)
-    # Wrought-iron inner coal grate bars across bowl floor (z = 0.77)
+        bm_add_rivet_stud(bm_brz, (0.57 * math.cos(ra), 0.57 * math.sin(ra), 0.89), 0.017, mat_idx=2)
     for gx in (-0.28, -0.14, 0.0, 0.14, 0.28):
         span = 2.0 * math.sqrt(max(0.02, 0.40 * 0.40 - gx * gx))
         bm_add_box(bm_brz, (gx, 0.0, 0.77), (0.024, span, 0.022), mat_idx=0)
-    # Irregular heaped bed of 32 lumpy glowing coals & dark charcoal chunks (zero smooth lava sphere!)
     bm_add_glowing_coal_bed(
         bm_brz,
         center=(0.0, 0.0, 0.79),
         radius=0.44,
         heap_height=0.20,
-        n_coals=32,
+        n_coals=26,
         seed=4401,
         mat_ember=1,
         mat_coal=3,
     )
-    # 4 short split hardwood ember billets nestled cleanly around the glowing coals
     for bi in range(4):
         ba = bi * (math.pi * 0.5) + 0.38
         bd = Vector((math.cos(ba), math.sin(ba), 0.0))
@@ -5393,26 +5790,24 @@ def build_market_stalls(
             mat_ember=1,
             ember_reach=0.78,
         )
-    # Brass roasting grate ring + perforated copper chestnut skillet pan with roasted Maroni chestnuts!
-    bm_add_cylinder(bm_brz, (0.0, 0.0, 1.01), 0.44, 0.44, 0.032, segments=18, mat_idx=2, cap_ends=False)
+    bm_add_cylinder(bm_brz, (0.0, 0.0, 1.01), 0.44, 0.44, 0.032, segments=16, mat_idx=2, cap_ends=False)
     for gx in (-0.24, -0.08, 0.08, 0.24):
         bm_add_box(bm_brz, (gx, 0.0, 1.005), (0.014, 0.76, 0.014), mat_idx=0)
-    # Tilted copper chestnut roasting pan resting on one side of grate + long wrought-iron handle
     pan_cx, pan_cy, pan_cz = -0.14, -0.08, 1.03
     pan_prof = [(0.16, 0.0), (0.20, 0.015), (0.23, 0.068), (0.21, 0.072), (0.18, 0.025), (0.01, 0.020)]
-    bm_add_lathe(bm_brz, pan_prof, center=(pan_cx, pan_cy, pan_cz), segments=16, mat_idx=5)
+    bm_add_lathe(bm_brz, pan_prof, center=(pan_cx, pan_cy, pan_cz), segments=14, mat_idx=5)
     bm_add_bar(bm_brz, (pan_cx - 0.21, pan_cy - 0.04, pan_cz + 0.06), (pan_cx - 0.62, pan_cy - 0.14, pan_cz + 0.15), width=0.026, thickness=0.016, mat_idx=0)
     bm_add_cylinder(bm_brz, (pan_cx - 0.60, pan_cy - 0.135, pan_cz + 0.145), 0.022, 0.022, 0.14, segments=8, rot=(0.0, math.pi * 0.5 - 0.22, 0.24), mat_idx=2)
     rng_mar = random.Random(4499)
-    for mi in range(15):
+    for mi in range(16):
         ma = mi * 2.39996
-        mr = 0.14 * math.sqrt((mi + 0.5) / 15.0)
+        mr = 0.14 * math.sqrt((mi + 0.5) / 16.0)
         bm_add_sphere(
             bm_brz,
             (pan_cx + mr * math.cos(ma), pan_cy + mr * math.sin(ma), pan_cz + 0.042 + rng_mar.uniform(0.0, 0.018)),
             rng_mar.uniform(0.022, 0.029),
-            u_segs=7,
-            v_segs=5,
+            u_segs=6,
+            v_segs=4,
             scale=(1.15, 0.92, 0.80),
             mat_idx=4 if (mi % 3 != 0) else 6,
         )
@@ -5436,7 +5831,7 @@ def build_market_stalls(
     collider_info.append({"name": "UCX_Stall_4_Bakery", "tx": s4x, "tz": s4z, "yaw": s4_yaw, "w": 4.6, "d": 3.4, "h": 3.6})
 
     # -------------------------------------------------------------------------
-    # STALL 5: Lanterns (Pierced-Brass Star Lanterns & Beeswax Candles) at (-11.0, 0, 7.0)
+    # STALL 5: Lanterns (Glowing Paper Herrnhut Stars & Beeswax Candles) at (-11.0, 0, 7.0)
     # -------------------------------------------------------------------------
     s5_name, (s5x, _, s5z), (t5x, _, t5z) = STALL_SPECS[4]
     s5_root, s5_yaw = make_stall_root(s5_name, s5x, s5z, t5x, t5z)
@@ -5444,21 +5839,46 @@ def build_market_stalls(
     create_mesh_object("Stall_5_Shell", bm_s5, col, materials=shell_mats, parent=s5_root, uv_scale=0.55)
     _add_stall_signboard_and_guild_sign(5, "lantern", 4.2, 2.9, 2.55, mats, col, s5_root)
 
-    # Hanging Pierced-Brass Star Lanterns + Stacked Beeswax Pillar Candles (`Interact_Stall5_Lanterns`)
+    # Hanging Multi-Pointed Glowing Paper & Pierced-Brass Herrnhut Stars + Beeswax Candles (`Interact_Stall5_Lanterns`)
     bm_lan = bmesh.new()
-    # 7 staggered hanging pierced-brass star lanterns across front eaves & interior
-    lantern_spots = [
-        (-1.45, -1.58, 2.02, 0.19), (-0.85, -1.62, 1.88, 0.22), (-0.25, -1.56, 2.10, 0.18),
-        (0.32, -1.62, 1.92, 0.23), (0.95, -1.58, 2.06, 0.19), (1.48, -1.60, 1.94, 0.21),
-        (0.0, -0.45, 2.15, 0.26),
-    ]
-    for lx, ly, lz, lrad in lantern_spots:
-        bm_add_cylinder(bm_lan, (lx, ly, (lz + 2.52) * 0.5), 0.008, 0.008, max(0.15, 2.52 - lz), segments=6, mat_idx=2)
-        _bm_add_star_3d(bm_lan, (lx, ly, lz), outer_r=lrad, inner_r=lrad * 0.42, depth=lrad * 0.35, points=6, rot=(0.0, 0.0, 0.0), mat_idx=0)
-        _bm_add_star_3d(bm_lan, (lx, ly, lz), outer_r=lrad * 0.92, inner_r=lrad * 0.36, depth=lrad * 0.30, points=6, rot=(0.0, 0.0, math.pi * 0.5), mat_idx=1)
-        bm_add_sphere(bm_lan, (lx, ly, lz), lrad * 0.34, u_segs=8, v_segs=6, mat_idx=1)
+    # 0=BrushedBrass, 1=WarmBulb, 2=CastIron, 3=Beeswax, 4=SpruceTimber, 5=VelvetRed
+    def _add_herrnhut_star(lx: float, ly: float, lz: float, lrad: float, is_paper_red: bool = False) -> None:
+        """Authentic 3D multi-pointed Saxon Herrnhut (Moravian) paper & brass star lantern!"""
+        c_v = Vector((lx, ly, lz))
+        # Hanging cord + brass crown cap
+        bm_add_cylinder(bm_lan, (lx, ly, (lz + 2.52) * 0.5), 0.007, 0.007, max(0.14, 2.52 - lz), segments=5, mat_idx=2)
+        bm_add_cylinder(bm_lan, (lx, ly, lz + lrad * 0.92), lrad * 0.14, lrad * 0.10, lrad * 0.16, segments=6, mat_idx=0)
+        # 2 intersecting 8-pointed star planes (pierced brass outer rays + glowing inner star)
+        _bm_add_star_3d(bm_lan, (lx, ly, lz), outer_r=lrad, inner_r=lrad * 0.42, depth=lrad * 0.30, points=8, rot=(0.0, 0.0, 0.0), mat_idx=1)
+        _bm_add_star_3d(bm_lan, (lx, ly, lz), outer_r=lrad * 0.96, inner_r=lrad * 0.40, depth=lrad * 0.28, points=8, rot=(0.0, 0.0, math.pi * 0.5), mat_idx=5 if is_paper_red else 0)
+        # 8 volumetric diagonal octant Herrnhut pyramid spikes!
+        spike_mat = 1 if is_paper_red else 0
+        for sx_o in (-1.0, 1.0):
+            for sy_o in (-1.0, 1.0):
+                for sz_o in (-1.0, 1.0):
+                    dv = Vector((sx_o, sy_o, sz_o)).normalized()
+                    tip = c_v + dv * (lrad * 0.86)
+                    up_r = Vector((0.0, 0.0, 1.0)) if abs(dv.z) < 0.9 else Vector((1.0, 0.0, 0.0))
+                    u_a = dv.cross(up_r).normalized() * (lrad * 0.17)
+                    v_a = dv.cross(u_a).normalized() * (lrad * 0.17)
+                    bc = c_v + dv * (lrad * 0.28)
+                    bvs = [bm_lan.verts.new(bc + u_a), bm_lan.verts.new(bc + v_a), bm_lan.verts.new(bc - u_a), bm_lan.verts.new(bc - v_a)]
+                    vt = bm_lan.verts.new(tip)
+                    for k in range(4):
+                        f = bm_lan.faces.new((bvs[k], bvs[(k + 1) % 4], vt))
+                        f.material_index = spike_mat
 
-    # Stacked clusters of golden beeswax pillar candles on wooden counter risers
+    lantern_spots = [
+        (-1.45, -1.58, 2.02, 0.19, False), (-0.85, -1.62, 1.88, 0.22, True), (-0.25, -1.56, 2.10, 0.18, False),
+        (0.32, -1.62, 1.92, 0.23, True), (0.95, -1.58, 2.06, 0.19, False), (1.48, -1.60, 1.94, 0.21, True),
+        (0.0, -0.45, 2.15, 0.26, False),
+        # 3 additional warm glowing Herrnhut stars recessed above the back counter for rich interior depth!
+        (-1.15, 0.45, 2.14, 0.18, True), (0.0, 0.48, 2.20, 0.20, False), (1.15, 0.45, 2.14, 0.18, True),
+    ]
+    for lx, ly, lz, lrad, is_red in lantern_spots:
+        _add_herrnhut_star(lx, ly, lz, lrad, is_paper_red=is_red)
+
+    # Stacked clusters of golden beeswax pillar candles with melted crown rims on wooden counter risers
     for cx, cy, cw in [(-1.25, -1.58, 0.95), (0.0, -1.58, 1.10), (1.25, -1.58, 0.95)]:
         bm_add_box(bm_lan, (cx, cy, 1.04), (cw, 0.40, 0.07), mat_idx=4)
     candle_defs = [
@@ -5467,17 +5887,26 @@ def build_market_stalls(
         (0.96, -1.56, 0.058, 0.30), (1.16, -1.62, 0.065, 0.35), (1.36, -1.55, 0.048, 0.21), (1.52, -1.60, 0.052, 0.26),
     ]
     for cx, cy, cr, ch in candle_defs:
-        bm_add_cylinder(bm_lan, (cx, cy, 1.075 + ch * 0.5), cr, cr * 0.97, ch, segments=12, mat_idx=3)
+        bm_add_cylinder(bm_lan, (cx, cy, 1.075 + ch * 0.5), cr, cr * 0.96, ch, segments=10, mat_idx=3)
+        # Subtle sculpted melted beeswax collar lip at top of pillar candle
+        bm_add_cylinder(bm_lan, (cx, cy, 1.075 + ch - 0.01), cr * 1.04, cr * 0.92, 0.025, segments=10, mat_idx=3)
         bm_add_cylinder(bm_lan, (cx, cy, 1.075 + ch + 0.015), 0.005, 0.004, 0.03, segments=5, mat_idx=2)
-        bm_add_sphere(bm_lan, (cx, cy, 1.075 + ch + 0.038), 0.018, u_segs=6, v_segs=5, scale=(0.7, 0.7, 1.5), mat_idx=1)
+        bm_add_sphere(bm_lan, (cx, cy, 1.075 + ch + 0.038), 0.017, u_segs=6, v_segs=4, scale=(0.7, 0.7, 1.5), mat_idx=1)
 
-    # Brass hurricane storm lanterns + brass saucer candlesticks & beeswax taper racks on counter corners
+    # Brass hurricane storm lanterns + brass chambersticks with finger loops + rear-shelf display lanterns & tapers!
     for hx in (-1.75, 1.75):
         bm_add_storm_lantern(bm_lan, (hx, -1.60, 1.00), scale=0.95, mat_brass=0, mat_bulb=1, mat_iron=2, hanging=False)
     for sx_c in (-0.66, 0.66):
-        bm_add_cylinder(bm_lan, (sx_c, -1.66, 1.02), 0.078, 0.068, 0.025, segments=12, mat_idx=0)
+        bm_add_cylinder(bm_lan, (sx_c, -1.66, 1.02), 0.078, 0.068, 0.025, segments=10, mat_idx=0)
         bm_add_cylinder(bm_lan, (sx_c, -1.66, 1.14), 0.018, 0.014, 0.22, segments=8, mat_idx=3)
-        bm_add_sphere(bm_lan, (sx_c, -1.66, 1.27), 0.016, u_segs=6, v_segs=5, scale=(0.7, 0.7, 1.5), mat_idx=1)
+        bm_add_sphere(bm_lan, (sx_c, -1.66, 1.27), 0.015, u_segs=6, v_segs=4, scale=(0.7, 0.7, 1.5), mat_idx=1)
+    # Rear shelf stock of brass storm lanterns & stacked bundles of dipped golden beeswax tapers!
+    for rx_l in (-1.20, 0.0, 1.20):
+        bm_add_storm_lantern(bm_lan, (rx_l, 1.08, 1.045), scale=0.82, mat_brass=0, mat_bulb=1, mat_iron=2, hanging=False)
+    for rx_c in (-0.62, 0.62):
+        for ci in range(4):
+            bm_add_cylinder(bm_lan, (rx_c + (ci - 1.5) * 0.06, 1.08, 1.18), 0.024, 0.020, 0.28, segments=8, mat_idx=3)
+        bm_add_box(bm_lan, (rx_c, 1.08, 1.15), (0.24, 0.06, 0.025), mat_idx=5)
 
     # Shift mesh vertices so Interact_Stall5_Lanterns origin sits right at front serving counter!
     bmesh.ops.translate(bm_lan, verts=bm_lan.verts, vec=Vector((0.0, 1.58, -1.00)))
@@ -5485,7 +5914,7 @@ def build_market_stalls(
         "Interact_Stall5_Lanterns",
         bm_lan,
         col,
-        materials=[mats["Mat_BrushedBrass"], mats["Mat_WarmBulb"], mats["Mat_CastIron"], mats["Mat_Beeswax"], mats["Mat_SpruceTimber"]],
+        materials=[mats["Mat_BrushedBrass"], mats["Mat_WarmBulb"], mats["Mat_CastIron"], mats["Mat_Beeswax"], mats["Mat_SpruceTimber"], mats["Mat_VelvetRed"]],
         location=Vector((0.0, -1.58, 1.00)),
         parent=s5_root,
         smooth_angle_deg=35.0,
@@ -5606,14 +6035,14 @@ def build_market_stalls(
     bm_add_box(bm_plat, (0.0, canopy_cy, canopy_z + 0.36), (canopy_w + 0.65, canopy_d + 0.45, 0.14), rot=(0.24, 0.0, 0.0), mat_idx=2)
     bm_add_snow_blanket_slope(
         bm_plat,
-        center=(0.0, canopy_cy, canopy_z + 0.43),
-        width=canopy_w + 0.76,
-        slope_len=canopy_d + 0.56,
-        thickness=0.21,
+        center=(0.0, canopy_cy + 0.04, canopy_z + 0.50),
+        width=canopy_w + 0.68,
+        slope_len=canopy_d + 0.44,
+        thickness=0.19,
         rot=(0.24, 0.0, 0.0),
         eave_dir=-1.0,
-        nx=18,
-        ny=5,
+        nx=8,
+        ny=2,
         seed=651,
         mat_idx=3,
     )
@@ -5626,38 +6055,38 @@ def build_market_stalls(
         width=canopy_w + 0.60,
         board_h=0.24,
         thickness=0.045,
-        num_scallops=28,
+        num_scallops=16,
         mat_idx=0,
     )
     # Carved wooden canopy roof finials with brass acorn caps at corners & center crest
     st_fin_prof = [(0.062, 0.0), (0.046, 0.18), (0.072, 0.28), (0.036, 0.46), (0.014, 0.62)]
     for fx in (-canopy_w * 0.5 - 0.22, 0.0, canopy_w * 0.5 + 0.22):
-        bm_add_lathe(bm_plat, st_fin_prof, center=(fx, -1.30, canopy_z + 0.72), segments=10, mat_idx=1)
-        bm_add_sphere(bm_plat, (fx, -1.30, canopy_z + 1.37), 0.056, u_segs=8, v_segs=6, mat_idx=7)
-    # Lush clusters of tapered crystalline hanging icicles along front & side Winterbahn canopy eaves!
+        bm_add_lathe(bm_plat, st_fin_prof, center=(fx, -1.30, canopy_z + 0.72), segments=6, mat_idx=1)
+        bm_add_sphere(bm_plat, (fx, -1.30, canopy_z + 1.37), 0.056, u_segs=6, v_segs=4, mat_idx=7)
+    # Crisp tapering crystalline hanging icicles hanging cleanly beneath front & side Winterbahn canopy fascia!
     bm_add_icicle_cluster(
         bm_plat,
-        (-canopy_w * 0.49, canopy_fe_y - 0.05, canopy_fe_z - 0.08),
-        (canopy_w * 0.49, canopy_fe_y - 0.05, canopy_fe_z - 0.08),
-        num_clusters=15,
+        (-canopy_w * 0.48, canopy_fe_y + 0.01, canopy_fe_z - 0.21),
+        (canopy_w * 0.48, canopy_fe_y + 0.01, canopy_fe_z - 0.21),
+        num_clusters=7,
         seed=661,
         mat_idx=9,
         min_len=0.16,
-        max_len=0.46,
-        max_rad=0.022,
+        max_len=0.40,
+        max_rad=0.018,
     )
     for sx in (-1.0, 1.0):
         ex = sx * (canopy_w * 0.5 + 0.32)
         bm_add_icicle_cluster(
             bm_plat,
-            (ex, canopy_fe_y + 0.10, canopy_fe_z - 0.06),
+            (ex, canopy_fe_y + 0.10, canopy_fe_z - 0.12),
             (ex, -1.35, canopy_z + 0.62),
-            num_clusters=5,
+            num_clusters=3,
             seed=670 + (1 if sx > 0 else 2),
             mat_idx=9,
             min_len=0.14,
-            max_len=0.34,
-            max_rad=0.018,
+            max_len=0.30,
+            max_rad=0.016,
         )
     # Warm hanging station canopy lanterns (ornate brass storm lanterns on iron rods)
     for lx in (-2.85, 0.0, 2.85):
@@ -5848,13 +6277,13 @@ def build_street_furniture(
         ash_pan_prof = [
             (0.42, 0.06), (0.46, 0.10), (0.48, 0.14), (0.44, 0.14), (0.39, 0.095), (0.01, 0.09),
         ]
-        bm_add_lathe(bm_fb, ash_pan_prof, segments=18, mat_idx=0)
+        bm_add_lathe(bm_fb, ash_pan_prof, segments=12, mat_idx=0)
         bm_add_glowing_coal_bed(
             bm_fb,
             center=(0.0, 0.0, 0.105),
             radius=0.30,
             heap_height=0.065,
-            n_coals=8,
+            n_coals=5,
             seed=7000 + fi * 37,
             mat_ember=3,
             mat_coal=3,
@@ -5877,64 +6306,61 @@ def build_street_furniture(
                 (ld.x * 0.34, ld.y * 0.34, 0.26),
                 bulge=(ld.x * 0.075, ld.y * 0.075, -0.03),
                 radius=0.014,
-                steps=8,
+                steps=6,
                 s_curve=True,
                 mat_idx=0,
             )
         # Forged wrought-iron crisscross ash grate inside basket base (z = 0.33m)
-        bm_add_cylinder(bm_fb, (0.0, 0.0, 0.32), 0.295, 0.295, 0.040, segments=18, mat_idx=0, cap_ends=False)
-        for goff in (-0.20, -0.10, 0.0, 0.10, 0.20):
+        bm_add_cylinder(bm_fb, (0.0, 0.0, 0.32), 0.295, 0.295, 0.040, segments=12, mat_idx=0, cap_ends=False)
+        for goff in (-0.18, -0.09, 0.0, 0.09, 0.18):
             g_span = 2.0 * math.sqrt(max(0.02, 0.285 * 0.285 - goff * goff))
             bm_add_box(bm_fb, (goff, 0.0, 0.335), (0.022, g_span, 0.024), mat_idx=0)
-        for goff in (-0.14, 0.0, 0.14):
+        for goff in (-0.12, 0.12):
             g_span = 2.0 * math.sqrt(max(0.02, 0.285 * 0.285 - goff * goff))
             bm_add_box(bm_fb, (0.0, goff, 0.315), (g_span, 0.018, 0.018), mat_idx=0)
 
-        # 12 Flared forged wrought-iron basket ribs with graceful outward top scroll curls
-        n_ribs = 12
+        # 8 Flared forged wrought-iron basket ribs with graceful outward top scroll curls
+        n_ribs = 8
         for rib in range(n_ribs):
             ra = rib * (2.0 * math.pi / n_ribs)
             rd = Vector((math.cos(ra), math.sin(ra), 0.0))
             p_rib_bot = rd * 0.27 + Vector((0.0, 0.0, 0.28))
             p_rib_top = rd * 0.42 + Vector((0.0, 0.0, 0.90))
-            bm_add_bar(bm_fb, (p_rib_bot.x, p_rib_bot.y, p_rib_bot.z), (p_rib_top.x, p_rib_top.y, p_rib_top.z), width=0.030, thickness=0.022, mat_idx=0)
-            # Small decorative forged outward curl tip at top of each basket rib
+            bm_add_bar(bm_fb, (p_rib_bot.x, p_rib_bot.y, p_rib_bot.z), (p_rib_top.x, p_rib_top.y, p_rib_top.z), width=0.032, thickness=0.024, mat_idx=0)
             curl_pts = [
                 p_rib_top,
-                rd * 0.455 + Vector((0.0, 0.0, 0.955)),
-                rd * 0.485 + Vector((0.0, 0.0, 0.945)),
-                rd * 0.475 + Vector((0.0, 0.0, 0.905)),
+                rd * 0.46 + Vector((0.0, 0.0, 0.955)),
+                rd * 0.48 + Vector((0.0, 0.0, 0.915)),
             ]
-            bm_add_tube_along_points(bm_fb, curl_pts, radius=0.013, segments=5, closed=False, mat_idx=0)
+            bm_add_tube_along_points(bm_fb, curl_pts, radius=0.013, segments=4, closed=False, mat_idx=0)
 
-        # 3 Riveted forged iron containment hoops (base, mid, upper crown) + rivet bosses
+        # 3 Riveted forged iron containment hoops (base, mid, upper crown) + crisp rivet studs
         for hz, hr in [(0.31, 0.295), (0.60, 0.365), (0.88, 0.432)]:
-            bm_add_cylinder(bm_fb, (0.0, 0.0, hz), hr, hr, 0.044, segments=20, mat_idx=0, cap_ends=False)
+            bm_add_cylinder(bm_fb, (0.0, 0.0, hz), hr, hr, 0.044, segments=12, mat_idx=0, cap_ends=False)
             for rv in range(n_ribs):
                 ra = rv * (2.0 * math.pi / n_ribs)
-                bm_add_sphere(bm_fb, ((hr + 0.008) * math.cos(ra), (hr + 0.008) * math.sin(ra), hz), 0.014, u_segs=5, v_segs=4, mat_idx=0)
+                bm_add_rivet_stud(bm_fb, ((hr + 0.008) * math.cos(ra), (hr + 0.008) * math.sin(ra), hz), 0.013, mat_idx=0)
 
-        # Irregular Heaped Bed of 28 Lumpy Glowing Coals & Dark Charcoal Chunks resting on ash grate
+        # Irregular Heaped Bed of 10 Lumpy Glowing Coals & Dark Charcoal Chunks resting on ash grate
         bm_add_glowing_coal_bed(
             bm_fb,
             center=(0.0, 0.0, 0.355),
             radius=0.29,
             heap_height=0.21,
-            n_coals=28,
+            n_coals=10,
             seed=7100 + fi * 53,
             mat_ember=1,
             mat_coal=3,
         )
 
-        # 7 Organically Stacked Quarter-Split Burning Firewood Logs (charred bark outer + glowing split inner!)
-        # Arranged in a realistic teepee/criss-cross hearth stack with open central flue so TSL flames lick between logs!
+        # 6 Organically Stacked Quarter-Split Burning Firewood Logs (charred bark outer + glowing split inner!)
         rng_log = random.Random(7200 + fi * 71)
-        n_logs = 7
+        n_logs = 6
         for l_i in range(n_logs):
             la = (2.0 * math.pi * l_i) / n_logs + fi * 0.45 + rng_log.uniform(-0.18, 0.18)
             ld = Vector((math.cos(la), math.sin(la), 0.0))
             lt = Vector((-ld.y, ld.x, 0.0))
-            if l_i < 5:
+            if l_i < 4:
                 # Leaning upright teepee split logs resting on glowing coals and leaning outward against upper iron hoop
                 r_bot = rng_log.uniform(0.11, 0.19)
                 r_top = rng_log.uniform(0.24, 0.34)
@@ -6009,10 +6435,10 @@ def build_street_furniture(
         # 4=Mat_Orange, 5=Mat_FirBark, 6=Mat_FirNeedles, 7=Mat_ToyRed, 8=Mat_TopHatFelt (smooth matte dark felt hat!)
 
         # Blended organic ground snow base skirt + 3 smooth hand-rolled slightly oblate snow spheres
-        bm_add_snowdrift_mound(bm_sm_snow, (0.0, 0.0, 0.0), 0.64, 0.64, 0.16, u_segs=16, v_segs=6, seed=7600 + si * 19, mat_idx=0)
-        bm_add_sphere(bm_sm_snow, (0.0, 0.0, 0.44), 0.51, u_segs=22, v_segs=14, scale=(1.00, 1.00, 0.89), mat_idx=0)
-        bm_add_sphere(bm_sm_snow, (0.0, 0.0, 1.07), 0.375, u_segs=22, v_segs=14, scale=(1.00, 1.00, 0.92), mat_idx=0)
-        bm_add_sphere(bm_sm_snow, (0.0, 0.0, 1.61), 0.255, u_segs=20, v_segs=14, scale=(1.00, 1.00, 0.95), mat_idx=0)
+        bm_add_snowdrift_mound(bm_sm_snow, (0.0, 0.0, 0.0), 0.64, 0.64, 0.16, u_segs=8, v_segs=4, seed=7600 + si * 19, mat_idx=0)
+        bm_add_sphere(bm_sm_snow, (0.0, 0.0, 0.44), 0.51, u_segs=12, v_segs=8, scale=(1.00, 1.00, 0.89), mat_idx=0)
+        bm_add_sphere(bm_sm_snow, (0.0, 0.0, 1.07), 0.375, u_segs=12, v_segs=8, scale=(1.00, 1.00, 0.92), mat_idx=0)
+        bm_add_sphere(bm_sm_snow, (0.0, 0.0, 1.61), 0.255, u_segs=12, v_segs=8, scale=(1.00, 1.00, 0.95), mat_idx=0)
 
         # Subtle organic hand-packed snow puffiness so body spheres look genuinely hand-sculpted
         rng_sm = random.Random(7700 + si * 29)
@@ -6025,13 +6451,13 @@ def build_street_furniture(
         # Plush Knitted Scarf Collar (ribbed toroidal wrap) + Knot + Dual Curved Striped Draping Tails with Fringe!
         collar_pts: list[Vector] = []
         collar_rads: list[float] = []
-        for ci in range(20):
-            ca = 2.0 * math.pi * ci / 20.0
+        for ci in range(14):
+            ca = 2.0 * math.pi * ci / 14.0
             collar_pts.append(Vector((0.255 * math.cos(ca), 0.255 * math.sin(ca), 1.395 + 0.012 * math.sin(ca * 2.0))))
             collar_rads.append(0.056 * (0.94 + 0.09 * math.sin(ci * 2.2)))
-        bm_add_tube_along_points(bm_sm_acc, collar_pts, radius=collar_rads, segments=8, closed=True, mat_idx=1)
+        bm_add_tube_along_points(bm_sm_acc, collar_pts, radius=collar_rads, segments=6, closed=True, mat_idx=1)
         # Scarf front knot resting over right collarbone
-        bm_add_sphere(bm_sm_acc, (0.14, -0.265, 1.375), 0.064, u_segs=10, v_segs=8, scale=(1.15, 0.85, 0.95), mat_idx=1)
+        bm_add_sphere(bm_sm_acc, (0.14, -0.265, 1.375), 0.064, u_segs=8, v_segs=6, scale=(1.15, 0.85, 0.95), mat_idx=1)
         # Two gracefully curving scarf tails hugging cleanly OVER the plump chest contour + coaxial gold knit bands + fringe tassels
         for tail_i, (tx0, ty0, t_len, t_dx) in enumerate([(0.16, -0.32, 0.42, 0.06), (0.09, -0.31, 0.30, -0.04)]):
             t_pts = [
@@ -6040,81 +6466,59 @@ def build_street_furniture(
                 Vector((tx0 + t_dx * 0.85, ty0 - 0.125, 1.36 - t_len * 0.78)),
                 Vector((tx0 + t_dx * 1.05, ty0 - 0.115, 1.36 - t_len)),
             ]
-            bm_add_tube_along_points(bm_sm_acc, t_pts, radius=[0.040, 0.046, 0.048, 0.044], segments=7, closed=False, mat_idx=1)
-            # Coaxial contrasting cream-gold knitted band hugging smoothly around the scarf tail hem!
+            bm_add_tube_along_points(bm_sm_acc, t_pts, radius=[0.040, 0.046, 0.048, 0.044], segments=5, closed=False, mat_idx=1)
             b_p0 = t_pts[2].lerp(t_pts[3], 0.18)
             b_p1 = t_pts[2].lerp(t_pts[3], 0.68)
-            bm_add_tube_along_points(bm_sm_acc, [b_p0, b_p1], radius=[0.052, 0.050], segments=7, closed=False, mat_idx=2)
-            # 3 delicate fringe tassels at end of scarf tail
+            bm_add_tube_along_points(bm_sm_acc, [b_p0, b_p1], radius=[0.052, 0.050], segments=5, closed=False, mat_idx=2)
             for fr_k in (-1, 0, 1):
                 fp = t_pts[-1] + Vector((fr_k * 0.026, -0.008, -0.045))
-                bm_add_cylinder(bm_sm_acc, (fp.x, fp.y, fp.z), 0.008, 0.006, 0.085, segments=5, mat_idx=2)
+                bm_add_cylinder(bm_sm_acc, (fp.x, fp.y, fp.z), 0.008, 0.006, 0.085, segments=4, mat_idx=2)
 
         # Lathed Tapered Ribbed Orange Carrot Nose projecting proudly forward (-Y Blender / +Z Three.js)
         carrot_prof = [
-            (0.040, 0.00), (0.036, 0.045), (0.038, 0.055),
-            (0.028, 0.115), (0.029, 0.125), (0.017, 0.185), (0.005, 0.235),
+            (0.040, 0.00), (0.036, 0.05), (0.028, 0.12), (0.017, 0.185), (0.005, 0.235),
         ]
-        bm_add_lathe(bm_sm_acc, carrot_prof, center=(0.0, -0.225, 1.61), segments=10, rot=(math.pi * 0.5 + 0.05, 0.0, 0.0), mat_idx=4)
+        bm_add_lathe(bm_sm_acc, carrot_prof, center=(0.0, -0.225, 1.61), segments=8, rot=(math.pi * 0.5 + 0.05, 0.0, 0.0), mat_idx=4)
 
         # Glossy Faceted Anthracite Coal Eyes + Cheerful 5-Pebble Coal Smile + 3 Chunky Coal Vest Buttons!
         for ex in (-0.088, 0.088):
-            xf_e = Matrix.Translation(Vector((ex, -0.225, 1.68))) @ Matrix.Diagonal((0.028, 0.024, 0.028, 1.0))
-            res_e = bmesh.ops.create_icosphere(bm_sm_acc, subdivisions=1, radius=1.0, matrix=xf_e)
-            for f in {fc for v in res_e["verts"] for fc in v.link_faces}:
-                f.material_index = 0
+            bm_add_rivet_stud(bm_sm_acc, (ex, -0.225, 1.68), 0.028, mat_idx=0)
         for sm_i in range(-2, 3):
             sa = sm_i * 0.24
             smx = math.sin(sa) * 0.118
             smy = -math.cos(sa) * 0.240
             smz = 1.525 + sm_i * sm_i * 0.011
-            xf_m = Matrix.Translation(Vector((smx, smy, smz))) @ Matrix.Diagonal((0.019, 0.016, 0.019, 1.0))
-            res_m = bmesh.ops.create_icosphere(bm_sm_acc, subdivisions=1, radius=1.0, matrix=xf_m)
-            for f in {fc for v in res_m["verts"] for fc in v.link_faces}:
-                f.material_index = 0
+            bm_add_rivet_stud(bm_sm_acc, (smx, smy, smz), 0.019, mat_idx=0)
         for bz, by_b in [(0.91, -0.350), (1.07, -0.376), (1.22, -0.342)]:
-            xf_b = (
-                Matrix.Translation(Vector((0.0, by_b, bz)))
-                @ Euler((rng_sm.uniform(0, 1), rng_sm.uniform(0, 1), rng_sm.uniform(0, 1)), "XYZ").to_matrix().to_4x4()
-                @ Matrix.Diagonal((0.038, 0.030, 0.036, 1.0))
-            )
-            res_b = bmesh.ops.create_icosphere(bm_sm_acc, subdivisions=1, radius=1.0, matrix=xf_b)
-            for f in {fc for v in res_b["verts"] for fc in v.link_faces}:
-                f.material_index = 0
+            bm_add_rivet_stud(bm_sm_acc, (0.0, by_b, bz), 0.038, mat_idx=0)
 
         # Crisp Carved Tilted Vintage Top Hat (curled brim, flared crown, crimson satin ribbon, brass buckle, holly sprig & snow dusting!)
         hat_c = Vector((0.02, 0.0, 1.825))
         hat_rot = (0.06, 0.11 if si != 1 else -0.10, 0.0)
         hat_xf = Matrix.Translation(hat_c) @ Euler(hat_rot, "XYZ").to_matrix().to_4x4()
-        # Gently curled Victorian top-hat brim + flared stovepipe crown (lathed in smooth Mat_TopHatFelt matte wool!)
         hat_prof = [
             (0.185, 0.00), (0.295, 0.008), (0.325, 0.034), (0.315, 0.048),
             (0.275, 0.026), (0.195, 0.024), (0.192, 0.115), (0.205, 0.245),
             (0.222, 0.360), (0.214, 0.374), (0.010, 0.378),
         ]
-        bm_add_lathe(bm_sm_acc, hat_prof, center=(hat_c.x, hat_c.y, hat_c.z), segments=20, rot=hat_rot, mat_idx=8)
-        # Crisp carved crimson satin hatband ribbon wrapping cleanly above the brim
+        bm_add_lathe(bm_sm_acc, hat_prof, center=(hat_c.x, hat_c.y, hat_c.z), segments=14, rot=hat_rot, mat_idx=8)
         rib_prof = [(0.198, 0.026), (0.204, 0.032), (0.206, 0.095), (0.198, 0.100)]
-        bm_add_lathe(bm_sm_acc, rib_prof, center=(hat_c.x, hat_c.y, hat_c.z), segments=20, rot=hat_rot, mat_idx=1, cap_bottom=False, cap_top=False)
-        # Gleaming brass rectangular hatband buckle centered on the front of the ribbon!
-        b_c = hat_xf @ Vector((0.0, -0.212, 0.064))
+        bm_add_lathe(bm_sm_acc, rib_prof, center=(hat_c.x, hat_c.y, hat_c.z), segments=14, rot=hat_rot, mat_idx=1, cap_bottom=False, cap_top=False)
         for bx_o, bz_o, bw_o, bh_o in [
             (0.0, 0.030, 0.096, 0.016), (0.0, -0.030, 0.096, 0.016),
             (-0.042, 0.0, 0.016, 0.072), (0.042, 0.0, 0.016, 0.072),
         ]:
             bp = hat_xf @ Vector((bx_o, -0.212, 0.064 + bz_o))
             bm_add_box(bm_sm_acc, (bp.x, bp.y, bp.z), (bw_o, 0.016, bh_o), rot=hat_rot, mat_idx=3)
-        # Festive evergreen holly sprig + 3 glossy red berries tucked cleanly beside the brass buckle
         for h_ang, h_len in [(0.35, 0.095), (0.78, 0.082)]:
             hp0 = hat_xf @ Vector((-0.075, -0.198, 0.075))
             hp1 = hat_xf @ Vector((-0.075 - math.sin(h_ang) * h_len, -0.222, 0.075 + math.cos(h_ang) * h_len))
             bm_add_bar(bm_sm_acc, (hp0.x, hp0.y, hp0.z), (hp1.x, hp1.y, hp1.z), width=0.034, thickness=0.014, mat_idx=6)
         for b_off in [(-0.072, -0.218, 0.088), (-0.096, -0.214, 0.076), (-0.080, -0.220, 0.064)]:
             bp_h = hat_xf @ Vector(b_off)
-            bm_add_sphere(bm_sm_acc, (bp_h.x, bp_h.y, bp_h.z), 0.016, u_segs=6, v_segs=5, mat_idx=7)
-        # Soft pillowy snow puff perched atop the tilted top-hat crown (in bm_sm_snow!)
+            bm_add_rivet_stud(bm_sm_acc, (bp_h.x, bp_h.y, bp_h.z), 0.016, mat_idx=7)
         hat_top = hat_xf @ Vector((0.0, 0.0, 0.374))
-        bm_add_sphere(bm_sm_snow, (hat_top.x, hat_top.y, hat_top.z + 0.012), 0.195, u_segs=14, v_segs=8, scale=(1.0, 1.0, 0.28), mat_idx=0)
+        bm_add_sphere(bm_sm_snow, (hat_top.x, hat_top.y, hat_top.z + 0.012), 0.195, u_segs=10, v_segs=6, scale=(1.0, 1.0, 0.28), mat_idx=0)
 
         # Natural Branched Birch-Twig Arms with 3 Expressive Forked Twig Fingers (Snowman_3 waves warmly!)
         for side_s in (-1.0, 1.0):
@@ -6122,12 +6526,11 @@ def build_street_furniture(
             p_sh = Vector((side_s * 0.31, -0.02, 1.15))
             p_el = Vector((side_s * 0.56, -0.08, 1.24 if wave_up else 1.13))
             p_wr = Vector((side_s * (0.72 if wave_up else 0.78), -0.14 if wave_up else -0.06, 1.50 if wave_up else 1.18))
-            bm_add_tube_along_points(bm_sm_acc, [p_sh, p_el, p_wr], radius=[0.024, 0.018, 0.013], segments=6, closed=False, mat_idx=5)
-            # 3 forked natural twig fingers at wrist
+            bm_add_tube_along_points(bm_sm_acc, [p_sh, p_el, p_wr], radius=[0.024, 0.018, 0.013], segments=5, closed=False, mat_idx=5)
             base_dir = (p_wr - p_el).normalized()
             for f_dy, f_dz, f_len in [(-0.06, 0.10, 0.16), (-0.02, 0.02, 0.18), (0.04, -0.07, 0.14)]:
                 f_tip = p_wr + (base_dir * 0.85 + Vector((side_s * 0.18, f_dy * 2.2, f_dz * 3.0))).normalized() * f_len
-                bm_add_tube_along_points(bm_sm_acc, [p_wr, f_tip], radius=[0.011, 0.005], segments=5, closed=False, mat_idx=5)
+                bm_add_tube_along_points(bm_sm_acc, [p_wr, f_tip], radius=[0.011, 0.005], segments=4, closed=False, mat_idx=5)
 
         create_mesh_object(
             f"FrostyBody_{idx_sm}",
@@ -6208,10 +6611,10 @@ def build_street_furniture(
             p = pa.lerp(pb, u)
             p.z -= 0.42 * math.sin(math.pi * u)
             pts.append(p)
-        bm_add_tube_along_points(bm_fest, pts, radius=0.012, segments=5, closed=False, mat_idx=0)
+        bm_add_tube_along_points(bm_fest, pts, radius=0.011, segments=4, closed=False, mat_idx=0)
         for k in range(1, 12, 2):
             bp = pts[k]
-            bm_add_sphere(bm_fest, (bp.x, bp.y, bp.z - 0.05), 0.042, u_segs=6, v_segs=5, mat_idx=1)
+            bm_add_rivet_stud(bm_fest, (bp.x, bp.y, bp.z - 0.04), 0.022, mat_idx=1)
     create_mesh_object(
         "OverheadFestoonLights",
         bm_fest,
@@ -6273,7 +6676,7 @@ def build_south_entrance_archway(
 
         # Paired heavy dark-timber columns (south y=-0.25, north y=+0.25) rising to z = 4.68
         for sy in (-0.25, 0.25):
-            bm_add_box(bm, (px, sy, 2.86), (0.24, 0.24, 3.68), mat_idx=1, bevel=0.015)
+            bm_add_box(bm, (px, sy, 2.86), (0.24, 0.24, 3.68), mat_idx=1)
             # Forged iron post base shoe & capital strap collars
             bm_add_box(bm, (px, sy, 1.12), (0.27, 0.27, 0.16), mat_idx=5)
             bm_add_box(bm, (px, sy, 4.46), (0.28, 0.28, 0.18), mat_idx=5)
@@ -6285,35 +6688,38 @@ def build_south_entrance_archway(
             bm_add_bar(bm, (px, 0.22, z_mid - 0.42), (px, -0.22, z_mid + 0.42), width=0.09, thickness=0.09, mat_idx=1)
 
         # Outer decorative Alpine timber buttress wing (strictly outside |x| > 3.55m -> keeps walkway 100% clear!)
-        bm_add_box(bm, (px + sx * 0.56, 0.0, 0.28), (0.48, 0.60, 0.72), mat_idx=2, bevel=0.02)
+        bm_add_box(bm, (px + sx * 0.56, 0.0, 0.28), (0.48, 0.60, 0.72), mat_idx=2)
         bm_add_bar(bm, (px + sx * 0.62, 0.0, 0.64), (px + sx * 0.14, 0.0, 3.95), width=0.18, thickness=0.22, mat_idx=1)
-        bm_add_box(bm, (px + sx * 0.56, 0.0, 0.68), (0.50, 0.62, 0.06), mat_idx=4, bevel=0.02)
+        bm_add_box(bm, (px + sx * 0.56, 0.0, 0.68), (0.50, 0.62, 0.06), mat_idx=4)
 
-        # Snow-dusted bushy evergreen spruce garland wrapping up each pier!
+        # Lush braided evergreen spruce garland wrapping gracefully up each pier (feathered tufts + soft snow cushions!)
         sp_pts: list[Vector] = []
-        for si in range(28):
-            u = si / 27.0
+        sp_rads: list[float] = []
+        for si in range(19):
+            u = si / 18.0
             th = u * 3.0 * 2.0 * math.pi + (0.0 if sx < 0 else math.pi)
             gx = px + 0.34 * math.cos(th)
             gy = 0.42 * math.sin(th)
             gz = 1.12 + u * 3.25
             sp_pts.append(Vector((gx, gy, gz)))
-        bm_add_tube_along_points(bm, sp_pts, radius=0.068, segments=6, closed=False, mat_idx=8)
-        for si in range(1, 27):
+            sp_rads.append(0.072 * (0.86 + 0.24 * math.sin(si * 2.7)))
+        bm_add_tube_along_points(bm, sp_pts, radius=sp_rads, segments=5, closed=False, mat_idx=8)
+        for si in range(2, 17, 2):
             p = sp_pts[si]
-            # Protruding evergreen needle sprig clusters for authentic bushy spruce silhouette
-            off_x = 0.055 * math.cos(si * 2.3)
-            off_y = 0.055 * math.sin(si * 2.3)
-            bm_add_sphere(bm, (p.x + off_x, p.y + off_y, p.z), 0.072, u_segs=6, v_segs=4, scale=(1.15, 1.15, 0.85), mat_idx=8)
-            if si % 3 == 2:
-                bm_add_sphere(bm, (p.x, p.y, p.z + 0.065), 0.056, u_segs=6, v_segs=4, scale=(1.1, 1.1, 0.60), mat_idx=4)
-                bm_add_sphere(bm, (p.x, p.y - 0.055, p.z), 0.036, u_segs=6, v_segs=5, mat_idx=7)
+            tan_g = (sp_pts[si + 1] - sp_pts[si - 1]).normalized()
+            out_g = Vector((p.x - px, p.y, 0.0)).normalized()
+            p_m = p + out_g * 0.055 + tan_g * 0.045
+            p_t = p + out_g * 0.095 + tan_g * 0.11
+            bm_add_bar(bm, (p.x, p.y, p.z), (p_t.x, p_t.y, p_t.z), width=0.055, thickness=0.042, mat_idx=8)
+            if si % 4 == 2:
+                bm_add_sphere(bm, (p.x, p.y, p.z + 0.058), 0.054, u_segs=6, v_segs=4, scale=(1.15, 1.05, 0.48), mat_idx=4)
+                bm_add_rivet_stud(bm, (p_m.x, p_m.y, p.z - 0.015), 0.024, mat_idx=7)
 
         # Ornate Wrought-Iron Scrollwork Arm + Glowing Front Lantern Globe greeting visitors at South face!
         arm_y0, arm_y1 = -0.34, -0.82
         bm_add_bar(bm, (px, arm_y0, 3.96), (px, arm_y1, 3.96), width=0.038, thickness=0.038, mat_idx=5)
-        bm_add_wrought_iron_scroll(bm, (px, arm_y0, 3.38), (px, arm_y1 + 0.08, 3.96), bulge=(0.0, -0.14, -0.10), radius=0.020, steps=12, s_curve=True, mat_idx=5)
-        bm_add_wrought_iron_scroll(bm, (px, arm_y0, 4.18), (px, arm_y1 + 0.14, 3.96), bulge=(0.0, -0.06, 0.08), radius=0.015, steps=8, s_curve=False, mat_idx=5)
+        bm_add_wrought_iron_scroll(bm, (px, arm_y0, 3.38), (px, arm_y1 + 0.08, 3.96), bulge=(0.0, -0.14, -0.10), radius=0.020, steps=9, s_curve=True, mat_idx=5)
+        bm_add_wrought_iron_scroll(bm, (px, arm_y0, 4.18), (px, arm_y1 + 0.14, 3.96), bulge=(0.0, -0.06, 0.08), radius=0.015, steps=7, s_curve=False, mat_idx=5)
         bm_add_storm_lantern(bm, (px, arm_y1, 3.66), scale=1.08, mat_brass=6, mat_bulb=7, mat_iron=5, hanging=True)
 
         # Inner Pier Shoulder Pendant Lantern hanging on curved wrought-iron scrollwork (x = +-2.52m, z = 3.88m -> well clear of head!)
@@ -6324,7 +6730,7 @@ def build_south_entrance_archway(
             (in_x1, 0.0, 4.28),
             bulge=(sx * -0.14, 0.0, -0.12),
             radius=0.020,
-            steps=12,
+            steps=9,
             s_curve=True,
             mat_idx=5,
         )
@@ -6332,7 +6738,7 @@ def build_south_entrance_archway(
         bm_add_storm_lantern(bm, (in_x1, 0.0, 3.88), scale=1.04, mat_brass=6, mat_bulb=7, mat_iron=5, hanging=True)
 
         # Sculpted crimson velvet bow at pier capital
-        bm_add_box(bm, (px, -0.44, 4.38), (0.34, 0.10, 0.18), mat_idx=9, bevel=0.02)
+        bm_add_box(bm, (px, -0.44, 4.38), (0.34, 0.10, 0.18), mat_idx=9)
         for st in (-1.0, 1.0):
             bm_add_box(bm, (px + st * 0.08, -0.44, 4.16), (0.09, 0.06, 0.34), rot=(0.0, st * 0.20, 0.0), mat_idx=9)
 
@@ -6354,8 +6760,8 @@ def build_south_entrance_archway(
 
     # Heavy horizontal tie-beam entablature above the arch (z = 4.68) + upper roof plate (z = 5.50)
     total_beam_w = (pier_x + 0.72) * 2.0  # 7.94m
-    bm_add_box(bm, (0.0, 0.0, 4.70), (total_beam_w, 0.78, 0.20), mat_idx=1, bevel=0.015)
-    bm_add_box(bm, (0.0, 0.0, 5.50), (total_beam_w + 0.16, 0.84, 0.18), mat_idx=1, bevel=0.015)
+    bm_add_box(bm, (0.0, 0.0, 4.70), (total_beam_w, 0.78, 0.20), mat_idx=1)
+    bm_add_box(bm, (0.0, 0.0, 5.50), (total_beam_w + 0.16, 0.84, 0.18), mat_idx=1)
 
     # Wrought-iron filigree scrollwork spandrels filling the corners between arch curve and tie beam!
     for sx in (-1.0, 1.0):
@@ -6365,51 +6771,48 @@ def build_south_entrance_archway(
             (sx * 1.45, 0.0, 4.62),
             bulge=(0.0, 0.0, 0.12),
             radius=0.018,
-            steps=12,
+            steps=8,
             s_curve=True,
             mat_idx=5,
         )
         for rx_sp, rz_sp, rr_sp in [(2.62, 4.46, 0.12), (2.22, 4.53, 0.10), (1.82, 4.58, 0.08)]:
             r_pts = [
-                Vector((sx * rx_sp + rr_sp * math.cos(2.0 * math.pi * k / 12.0), 0.0, rz_sp + rr_sp * math.sin(2.0 * math.pi * k / 12.0)))
-                for k in range(12)
+                Vector((sx * rx_sp + rr_sp * math.cos(2.0 * math.pi * k / 8.0), 0.0, rz_sp + rr_sp * math.sin(2.0 * math.pi * k / 8.0)))
+                for k in range(8)
             ]
-            bm_add_tube_along_points(bm, r_pts, radius=0.014, segments=5, closed=True, mat_idx=5)
+            bm_add_tube_along_points(bm, r_pts, radius=0.014, segments=4, closed=True, mat_idx=5)
 
     # 3. Carved Dark-Timber Banner Header Framing (housing the double-sided 'WINTERMARKT · 1898' sign at z = 4.78 .. 5.44)
     banner_w = 5.00
     banner_h = 0.76
     banner_cz = 5.10
-    # Outer heavy carved dark-timber frame around the signboard + gilded brass corner bosses
-    bm_add_box(bm, (0.0, 0.0, banner_cz), (banner_w + 0.30, 0.24, banner_h + 0.22), mat_idx=1, bevel=0.018)
+    bm_add_box(bm, (0.0, 0.0, banner_cz), (banner_w + 0.30, 0.24, banner_h + 0.22), mat_idx=1)
     for sx in (-1.0, 1.0):
-        # Side lattice panels flanking the banner between x = +-2.65 and x = +-3.30
         bm_add_box(bm, (sx * 2.95, 0.0, banner_cz), (0.52, 0.16, banner_h), mat_idx=0)
         bm_add_bar(bm, (sx * 2.70, 0.0, banner_cz - 0.34), (sx * 3.20, 0.0, banner_cz + 0.34), width=0.08, thickness=0.20, mat_idx=1)
         bm_add_bar(bm, (sx * 3.20, 0.0, banner_cz - 0.34), (sx * 2.70, 0.0, banner_cz + 0.34), width=0.08, thickness=0.20, mat_idx=1)
         for sz_off in (-banner_h * 0.46, banner_h * 0.46):
             for fy in (-0.14, 0.14):
-                bm_add_sphere(bm, (sx * (banner_w * 0.5 + 0.08), fy, banner_cz + sz_off), 0.048, u_segs=8, v_segs=6, mat_idx=6)
+                bm_add_rivet_stud(bm, (sx * (banner_w * 0.5 + 0.08), fy, banner_cz + sz_off), 0.048, mat_idx=6)
 
-    # Lush Snow-Dusted Evergreen Garland Swags + Crimson Velvet Bows + Warm Fairy Bulbs across BOTH sides of the arch!
+    # Lush Snow-Dusted Evergreen Garland Swags + Crimson Velvet Bows + Warm Micro Bulbs across BOTH sides of the arch!
     for sy_side in (-0.42, 0.42):
         swag_pts: list[Vector] = []
-        for gi in range(25):
-            u = gi / 24.0
+        swag_rads: list[float] = []
+        for gi in range(19):
+            u = gi / 18.0
             gx = -3.10 + 6.20 * u
             base_z = 4.38 + 0.24 * math.sin(math.pi * u)
             sag = -0.18 * abs(math.sin(math.pi * 3.0 * u))
             swag_pts.append(Vector((gx, sy_side, base_z + sag)))
-        bm_add_tube_along_points(bm, swag_pts, radius=0.088, segments=7, closed=False, mat_idx=8)
-        for gi in range(1, 24):
+            swag_rads.append(0.088 * (0.86 + 0.24 * math.sin(gi * 2.5)))
+        bm_add_tube_along_points(bm, swag_pts, radius=swag_rads, segments=5, closed=False, mat_idx=8)
+        for gi in range(2, 17, 2):
             gp = swag_pts[gi]
-            # Bushy evergreen pine tufts along lintel garland
-            bm_add_sphere(bm, (gp.x, gp.y + (0.045 if sy_side > 0 else -0.045), gp.z + 0.02 * math.sin(gi * 2.1)), 0.085, u_segs=6, v_segs=4, scale=(1.15, 0.9, 0.9), mat_idx=8)
-            if gi % 2 == 1:
-                bm_add_sphere(bm, (gp.x, gp.y, gp.z + 0.082), 0.065, u_segs=6, v_segs=4, scale=(1.2, 0.9, 0.55), mat_idx=4)
-                bm_add_sphere(bm, (gp.x, gp.y + (0.065 if sy_side > 0 else -0.065), gp.z - 0.055), 0.044, u_segs=6, v_segs=5, mat_idx=7)
-        # Central festive crimson velvet bow positioned cleanly beneath the gold banner border
-        bm_add_box(bm, (0.0, sy_side + (-0.06 if sy_side < 0 else 0.06), 4.54), (0.36, 0.12, 0.18), mat_idx=9, bevel=0.02)
+            if gi % 4 == 2:
+                bm_add_sphere(bm, (gp.x, gp.y, gp.z + 0.068), 0.062, u_segs=6, v_segs=4, scale=(1.25, 0.90, 0.48), mat_idx=4)
+            bm_add_rivet_stud(bm, (gp.x, gp.y + (0.065 if sy_side > 0 else -0.065), gp.z - 0.052), 0.028, mat_idx=7)
+        bm_add_box(bm, (0.0, sy_side + (-0.06 if sy_side < 0 else 0.06), 4.54), (0.36, 0.12, 0.18), mat_idx=9)
         for st in (-1.0, 1.0):
             bm_add_box(bm, (st * 0.085, sy_side + (-0.06 if sy_side < 0 else 0.06), 4.30), (0.085, 0.06, 0.34), rot=(0.0, st * 0.22, 0.0), mat_idx=9)
 
@@ -6422,7 +6825,6 @@ def build_south_entrance_archway(
     slope_r = math.hypot(hd_r + 0.35, roof_h + 0.10)
     ang_r = math.atan2(roof_h, hd_r)
 
-    # Side triangular gable fills
     for sx in (-1.0, 1.0):
         xg = sx * (total_beam_w * 0.5)
         v0 = bm.verts.new(Vector((xg, -hd_r, roof_base_z)))
@@ -6437,18 +6839,17 @@ def build_south_entrance_archway(
         bm_add_box(bm, (0.0, cy, cz), (roof_w, slope_r, 0.11), rot=(-side_s * ang_r, 0.0, 0.0), mat_idx=3)
         bm_add_snow_blanket_slope(
             bm,
-            center=(0.0, cy, cz + 0.06),
-            width=roof_w + 0.10,
-            slope_len=slope_r + 0.12,
-            thickness=0.19,
+            center=(0.0, cy, cz + 0.105),
+            width=roof_w + 0.06,
+            slope_len=slope_r + 0.04,
+            thickness=0.17,
             rot=(-side_s * ang_r, 0.0, 0.0),
             eave_dir=side_s,
-            nx=16,
-            ny=4,
+            nx=8,
+            ny=3,
             seed=860 + (1 if side_s < 0 else 2),
             mat_idx=4,
         )
-        # Carved Bavarian scalloped fascia trim board along both South & North archway eaves
         ey = side_s * (hd_r + 0.28)
         ez = roof_base_z - 0.14
         bm_add_scalloped_fascia(
@@ -6457,24 +6858,23 @@ def build_south_entrance_archway(
             width=roof_w - 0.08,
             board_h=0.22,
             thickness=0.045,
-            num_scallops=26,
+            num_scallops=16,
             mat_idx=0,
         )
-        # Crystalline hanging icicle clusters along both South & North archway eaves!
         bm_add_icicle_cluster(
             bm,
-            (-roof_w * 0.47, ey + side_s * 0.08, ez - 0.06),
-            (roof_w * 0.47, ey + side_s * 0.08, ez - 0.06),
-            num_clusters=13,
+            (-roof_w * 0.46, ey + side_s * 0.02, ez - 0.135),
+            (roof_w * 0.46, ey + side_s * 0.02, ez - 0.135),
+            num_clusters=6,
             seed=870 + (1 if side_s < 0 else 2),
             mat_idx=10,
             min_len=0.16,
-            max_len=0.44,
-            max_rad=0.022,
+            max_len=0.38,
+            max_rad=0.018,
         )
 
-    # Rounded snow ridge roll + turned carved end finials with brass acorn caps
-    bm_add_cylinder(bm, (0.0, 0.0, roof_base_z + roof_h + 0.14), 0.15, 0.15, roof_w + 0.10, segments=10, rot=(0.0, math.pi * 0.5, 0.0), mat_idx=4)
+    # Rounded snow ridge roll sealing the archway peak cleanly (zero dark shingle poke-through!) + carved end finials
+    bm_add_cylinder(bm, (0.0, 0.0, roof_base_z + roof_h + 0.185), 0.19, 0.19, roof_w + 0.12, segments=10, rot=(0.0, math.pi * 0.5, 0.0), mat_idx=4)
     arch_fin = [(0.060, 0.0), (0.044, 0.18), (0.068, 0.30), (0.032, 0.48), (0.012, 0.64)]
     for sx in (-1.0, 1.0):
         fx = sx * (roof_w * 0.5 - 0.10)
@@ -6742,6 +7142,7 @@ def _build_spoked_wheel_bm(
     num_spokes: int = 12,
     add_crankpin: bool = False,
     crank_side: float = 1.0,
+    tire_segs: int = 24,
 ) -> bmesh.types.BMesh:
     """
     Build a refined museum-grade 3D spoked steam train wheel centered at exact axle origin (0, 0, 0).
@@ -6760,7 +7161,7 @@ def _build_spoked_wheel_bm(
 
     # Lathe around local Z, then rotate 90° around Y so axis becomes X!
     rot_x = (0.0, math.pi * 0.5, 0.0)
-    # 32-segment silky turned outer steel tire & inner flange profile (in (r, axis_pos))
+    # 24-segment silky turned outer steel tire & inner flange profile (in (r, axis_pos))
     if flange_side < 0:
         tire_prof = [
             (radius - 0.040, -tire_w * 0.5),
@@ -6781,7 +7182,7 @@ def _build_spoked_wheel_bm(
             (radius - 0.040, tire_w * 0.5),
             (radius - 0.040, -tire_w * 0.5),
         ]
-    bm_add_lathe(bm, tire_prof, segments=32, rot=rot_x, mat_idx=0, cap_bottom=False, cap_top=False)
+    bm_add_lathe(bm, tire_prof, segments=tire_segs, rot=rot_x, mat_idx=0, cap_bottom=False, cap_top=False)
 
     # Stepped cast crimson inner wheel rim ring (seats every spoke cleanly with zero gap!)
     rim_out = radius - 0.039
@@ -6794,17 +7195,17 @@ def _build_spoked_wheel_bm(
         (rim_in, rim_w * 0.5),
         (rim_in, -rim_w * 0.5),
     ]
-    bm_add_lathe(bm, inner_rim_prof, segments=32, rot=rot_x, mat_idx=1, cap_bottom=False, cap_top=False)
+    bm_add_lathe(bm, inner_rim_prof, segments=tire_segs, rot=rot_x, mat_idx=1, cap_bottom=False, cap_top=False)
 
     # Stepped cast-crimson central axle hub + polished brass hubcap with 6 bolt bosses
     hub_r = 0.118 * r_scale
-    bm_add_cylinder(bm, (0.0, 0.0, 0.0), hub_r, hub_r, tire_w + 0.022, segments=18, rot=rot_x, mat_idx=1)
-    bm_add_cylinder(bm, (crank_side * (tire_w * 0.5 + 0.014), 0.0, 0.0), 0.068 * r_scale, 0.056 * r_scale, 0.026, segments=16, rot=rot_x, mat_idx=2)
-    bm_add_sphere(bm, (crank_side * (tire_w * 0.5 + 0.028), 0.0, 0.0), 0.028 * r_scale, u_segs=8, v_segs=6, scale=(0.55, 1.0, 1.0), mat_idx=2)
+    bm_add_cylinder(bm, (0.0, 0.0, 0.0), hub_r, hub_r, tire_w + 0.022, segments=14, rot=rot_x, mat_idx=1)
+    bm_add_cylinder(bm, (crank_side * (tire_w * 0.5 + 0.014), 0.0, 0.0), 0.068 * r_scale, 0.056 * r_scale, 0.026, segments=12, rot=rot_x, mat_idx=2)
+    bm_add_sphere(bm, (crank_side * (tire_w * 0.5 + 0.028), 0.0, 0.0), 0.028 * r_scale, u_segs=8, v_segs=5, scale=(0.55, 1.0, 1.0), mat_idx=2)
     for bi in range(6):
         ba = bi * (math.pi / 3.0)
         br = 0.044 * r_scale
-        bm_add_sphere(bm, (crank_side * (tire_w * 0.5 + 0.025), br * math.cos(ba), br * math.sin(ba)), 0.009 * r_scale, u_segs=5, v_segs=4, mat_idx=2)
+        bm_add_rivet_stud(bm, (crank_side * (tire_w * 0.5 + 0.025), br * math.cos(ba), br * math.sin(ba)), 0.009 * r_scale, mat_idx=2)
 
     # Tapered sculpted oval spokes radiating smoothly from filleted hub roots to inner rim
     r_inner_sp = hub_r * 0.85
@@ -6820,16 +7221,16 @@ def _build_spoked_wheel_bm(
             (r_outer_sp, 0.015, 0.011 * r_scale),
         ]:
             ring_s = []
-            for k in range(6):
-                ka = 2.0 * math.pi * k / 6.0
+            for k in range(4):
+                ka = 2.0 * math.pi * k / 4.0
                 px = math.cos(ka) * wx_s
                 pt_off = math.sin(ka) * wt_s
                 ring_s.append(bm.verts.new(Vector((px, r_pt * dy + pt_off * ty, r_pt * dz + pt_off * tz))))
             sp_rings.append(ring_s)
         for j in range(2):
             r0, r1 = sp_rings[j], sp_rings[j + 1]
-            for k in range(6):
-                nk = (k + 1) % 6
+            for k in range(4):
+                nk = (k + 1) % 4
                 f = bm.faces.new((r0[k], r0[nk], r1[nk], r1[k]))
                 f.material_index = 1
         for cap_r in (list(reversed(sp_rings[0])), sp_rings[-1]):
@@ -6943,6 +7344,7 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
     loco_root = create_empty("Locomotive", Vector((0.0, 0.0, 0.0)), col, parent=train_root, display_size=0.45)
 
     bm_loco = bmesh.new()
+    uv_loco = bm_loco.loops.layers.uv.verify()
     # Material indices for Locomotive body:
     # 0: Mat_LocoBoiler (deep Brunswick green riveted steel)
     # 1: Mat_CastIron (frame, smokebox, smokestack, cylinders, cowcatcher)
@@ -6970,7 +7372,7 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
         bm_add_box(bm_loco, (0.0, by_beam + s_dir * 0.065, 0.755), (1.48, 0.025, 0.035), mat_idx=2)  # brass top trim bar
         for sx in (-0.64, 0.64):
             for sz_r in (0.52, 0.70):
-                bm_add_sphere(bm_loco, (sx, by_beam + s_dir * 0.075, sz_r), 0.018, u_segs=6, v_segs=5, mat_idx=1)
+                bm_add_rivet_stud(bm_loco, (sx, by_beam + s_dir * 0.075, sz_r), 0.018, mat_idx=1)
         for bx in (-0.42, 0.42):
             _add_spring_buffer(bm_loco, bx, by_beam, 0.62, s_dir, 1.0, mat_iron=1, mat_steel=8, mat_brass=2)
         _add_coupling_hook(bm_loco, by_beam, 0.62, s_dir, mat_iron=1)
@@ -7008,23 +7410,24 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
             bot_p = (s_x * u * 0.64, -2.18 + u * 0.46, 0.09)
             bm_add_bar(bm_loco, top_p, bot_p, width=0.032, thickness=0.032, mat_idx=1)
 
-    # Cylindrical Boiler Barrel (r=0.45m, 32 segs, center z=1.32m, Blender y from -1.02 to +0.28)
-    bm_add_cylinder(bm_loco, (0.0, -0.36, 1.32), 0.45, 0.45, 1.32, segments=32, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=0)
+    # Cylindrical Boiler Barrel (r=0.45m, 24 segs, center z=1.32m, Blender y from -1.02 to +0.28)
+    bm_add_cylinder(bm_loco, (0.0, -0.36, 1.32), 0.45, 0.45, 1.32, segments=24, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=0)
+    # Longitudinal riveted brass crown lagging seam strip along top of boiler
+    bm_add_box(bm_loco, (0.0, -0.36, 1.77), (0.042, 1.28, 0.018), mat_idx=2)
     # 5 Double-Beveled Raised Antique-Brass Boiler Lagging Bands + Circumferential Rivet Rings!
     for band_y in (-0.98, -0.68, -0.38, -0.08, 0.22):
-        bm_add_cylinder(bm_loco, (0.0, band_y, 1.32), 0.465, 0.465, 0.050, segments=32, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=2)
-        bm_add_cylinder(bm_loco, (0.0, band_y, 1.32), 0.474, 0.474, 0.020, segments=32, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=2)
-        # Raised brass rivet ring studs around upper/side arc of each boiler band
-        for rvi in range(14):
-            ra = -0.25 + (math.pi + 0.50) * (rvi / 13.0)
-            bm_add_sphere(bm_loco, (0.475 * math.cos(ra), band_y, 1.32 + 0.475 * math.sin(ra)), 0.011, u_segs=5, v_segs=4, mat_idx=2)
+        bm_add_cylinder(bm_loco, (0.0, band_y, 1.32), 0.465, 0.465, 0.050, segments=24, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=2)
+        bm_add_cylinder(bm_loco, (0.0, band_y, 1.32), 0.474, 0.474, 0.020, segments=24, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=2)
+        for rvi in range(12):
+            ra = -0.25 + (math.pi + 0.50) * (rvi / 11.0)
+            bm_add_rivet_stud(bm_loco, (0.475 * math.cos(ra), band_y, 1.32 + 0.475 * math.sin(ra)), 0.011, mat_idx=2)
 
     # Brass Boiler Handrails + Turned Brass Stanchion Knobs + Curved Copper/Brass Feedwater Pipes along both sides
     for sx in (-1.0, 1.0):
         bm_add_cylinder(bm_loco, (sx * 0.505, -0.45, 1.50), 0.016, 0.016, 1.66, segments=8, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=2)
         for st_y in (-1.24, -0.82, -0.38, 0.06, 0.24):
             bm_add_bar(bm_loco, (sx * 0.41, st_y, 1.46), (sx * 0.505, st_y, 1.50), width=0.022, thickness=0.022, mat_idx=2)
-            bm_add_sphere(bm_loco, (sx * 0.505, st_y, 1.50), 0.027, u_segs=6, v_segs=5, mat_idx=2)
+            bm_add_rivet_stud(bm_loco, (sx * 0.505, st_y, 1.50), 0.026, mat_idx=2)
         # External curved brass injector steam delivery pipe hugging the boiler flank
         pipe_pts = [
             Vector((sx * 0.43, 0.26, 1.56)),
@@ -7038,21 +7441,30 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
     for sx in (-0.56, 0.56):
         s_out = 1.0 if sx > 0 else -1.0
         bm_add_box(bm_loco, (sx, -0.26, 1.18), (0.28, 1.24, 0.66), mat_idx=0, bevel=0.025)
-        bm_add_box(bm_loco, (sx + s_out * 0.145, -0.26, 1.18), (0.015, 1.12, 0.50), mat_idx=3)
-        bm_add_box(bm_loco, (sx + s_out * 0.155, -0.26, 1.18), (0.018, 0.62, 0.16), mat_idx=2)  # brass nameplate
-        # Molded top coping rail & brass water-filler hatch with locking T-handle
+        # Recessed crimson livery side panel framed by upper/lower brass pinstripe rails & corner rivets
+        bm_add_box(bm_loco, (sx + s_out * 0.142, -0.26, 1.18), (0.015, 1.12, 0.48), mat_idx=3)
+        for pz_trim in (0.93, 1.43):
+            bm_add_box(bm_loco, (sx + s_out * 0.148, -0.26, pz_trim), (0.016, 1.15, 0.024), mat_idx=2)
+        for ry_t in (-0.82, -0.44, -0.06, 0.30):
+            bm_add_rivet_stud(bm_loco, (sx + s_out * 0.146, ry_t, 1.47), 0.011, mat_idx=2)
+            bm_add_rivet_stud(bm_loco, (sx + s_out * 0.146, ry_t, 0.89), 0.011, mat_idx=2)
+        # Stepped beveled antique-brass works builder plate centered on tank flank
+        bm_add_box(bm_loco, (sx + s_out * 0.153, -0.26, 1.18), (0.018, 0.64, 0.18), mat_idx=2, bevel=0.008)
+        bm_add_box(bm_loco, (sx + s_out * 0.160, -0.26, 1.18), (0.012, 0.54, 0.11), mat_idx=3)
+        bm_add_box(bm_loco, (sx + s_out * 0.165, -0.26, 1.18), (0.010, 0.42, 0.045), mat_idx=2)
+        # Molded top coping rail & brass water-filler hatch with locking T-handle + water balance pipe
         bm_add_box(bm_loco, (sx, -0.26, 1.52), (0.30, 1.26, 0.028), mat_idx=2)
         bm_add_cylinder(bm_loco, (sx, -0.62, 1.56), 0.090, 0.078, 0.06, segments=14, mat_idx=2)
         bm_add_box(bm_loco, (sx, -0.62, 1.60), (0.12, 0.022, 0.022), mat_idx=1)
 
-    # Dark Forged-Iron Smokebox at Front (Blender y in [-1.46, -1.00]) + Rivet Rings + Domed Door + Brass Dart & Hinges
-    bm_add_cylinder(bm_loco, (0.0, -1.23, 1.32), 0.468, 0.468, 0.48, segments=32, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=1)
-    # Raised brass/iron circumferential smokebox rivet rings at front & rear wrapper seams!
+    # Dark Forged-Iron Smokebox at Front (Blender y in [-1.46, -1.00]) + Saddle Cradle + Rivet Rings + Domed Door
+    bm_add_cylinder(bm_loco, (0.0, -1.23, 1.32), 0.468, 0.468, 0.48, segments=24, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=1)
+    bm_add_box(bm_loco, (0.0, -1.22, 0.90), (0.76, 0.44, 0.34), mat_idx=1)
     for sm_y in (-1.01, -1.44):
-        bm_add_cylinder(bm_loco, (0.0, sm_y, 1.32), 0.476, 0.476, 0.028, segments=32, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=2 if sm_y == -1.01 else 1)
-        for rvi in range(20):
-            ra = 2.0 * math.pi * rvi / 20.0
-            bm_add_sphere(bm_loco, (0.480 * math.cos(ra), sm_y, 1.32 + 0.480 * math.sin(ra)), 0.013, u_segs=5, v_segs=4, mat_idx=2)
+        bm_add_cylinder(bm_loco, (0.0, sm_y, 1.32), 0.476, 0.476, 0.028, segments=24, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=2 if sm_y == -1.01 else 1)
+        for rvi in range(16):
+            ra = 2.0 * math.pi * rvi / 16.0
+            bm_add_rivet_stud(bm_loco, (0.480 * math.cos(ra), sm_y, 1.32 + 0.480 * math.sin(ra)), 0.013, mat_idx=2)
     bm_add_sphere(bm_loco, (0.0, -1.46, 1.32), 0.43, u_segs=22, v_segs=10, scale=(1.0, 0.28, 1.0), mat_idx=1)
     bm_add_cylinder(bm_loco, (0.0, -1.59, 1.32), 0.064, 0.064, 0.045, segments=14, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=2)
     bm_add_box(bm_loco, (0.0, -1.615, 1.32), (0.24, 0.03, 0.03), rot=(0.0, 0.45, 0.0), mat_idx=2)
@@ -7079,9 +7491,9 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
         (0.245, 1.71), (0.215, 1.77), (0.162, 1.84), (0.136, 2.22),
         (0.195, 2.45), (0.242, 2.53), (0.232, 2.58), (0.185, 2.59), (0.132, 2.46),
     ]
-    bm_add_lathe(bm_loco, stack_prof, center=(0.0, -1.24, 0.0), segments=26, mat_idx=1, cap_top=False)
-    bm_add_cylinder(bm_loco, (0.0, -1.24, 2.555), 0.238, 0.244, 0.060, segments=26, mat_idx=2, cap_ends=False)  # polished brass crown rim
-    bm_add_cylinder(bm_loco, (0.0, -1.24, 2.02), 0.152, 0.152, 0.036, segments=22, mat_idx=2, cap_ends=False)    # mid-shaft brass collar
+    bm_add_lathe(bm_loco, stack_prof, center=(0.0, -1.24, 0.0), segments=20, mat_idx=1, cap_top=False)
+    bm_add_cylinder(bm_loco, (0.0, -1.24, 2.555), 0.238, 0.244, 0.060, segments=20, mat_idx=2, cap_ends=False)
+    bm_add_cylinder(bm_loco, (0.0, -1.24, 2.02), 0.152, 0.152, 0.036, segments=18, mat_idx=2, cap_ends=False)
 
     # Sculpted Baroque Brass Locomotive Bell in Ornate Cast-Iron Harp Yoke Cradle + Clapper & Pull-Arm!
     bm_add_cylinder(bm_loco, (0.0, -0.88, 1.74), 0.145, 0.125, 0.045, segments=14, mat_idx=1)  # cast mounting base
@@ -7111,10 +7523,10 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
         (0.280, 1.70), (0.268, 1.74), (0.232, 1.79), (0.215, 1.86), (0.210, 2.13),
         (0.228, 2.17), (0.192, 2.26), (0.122, 2.33), (0.038, 2.36), (0.052, 2.39), (0.008, 2.44),
     ]
-    bm_add_lathe(bm_loco, dome_prof, center=(0.0, -0.50, 0.0), segments=24, mat_idx=2)
+    bm_add_lathe(bm_loco, dome_prof, center=(0.0, -0.50, 0.0), segments=18, mat_idx=2)
     for rvi in range(12):
         ra = 2.0 * math.pi * rvi / 12.0
-        bm_add_sphere(bm_loco, (0.265 * math.cos(ra), -0.50 + 0.265 * math.sin(ra), 1.745), 0.012, u_segs=5, v_segs=4, mat_idx=2)
+        bm_add_rivet_stud(bm_loco, (0.265 * math.cos(ra), -0.50 + 0.265 * math.sin(ra), 1.745), 0.012, mat_idx=2)
 
     # Twin Brass Ramsbottom Safety Valves between the twin domes (y = -0.22)
     bm_add_cylinder(bm_loco, (0.0, -0.22, 1.76), 0.135, 0.115, 0.10, segments=14, mat_idx=2)
@@ -7130,7 +7542,7 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
         (0.245, 1.70), (0.232, 1.74), (0.198, 1.79), (0.192, 2.02),
         (0.208, 2.06), (0.172, 2.14), (0.118, 2.19), (0.085, 2.22), (0.012, 2.24),
     ]
-    bm_add_lathe(bm_loco, sand_dome_prof, center=(0.0, 0.06, 0.0), segments=22, mat_idx=2)
+    bm_add_lathe(bm_loco, sand_dome_prof, center=(0.0, 0.06, 0.0), segments=18, mat_idx=2)
     for sx in (-1.0, 1.0):
         # Twin slender brass sandbox delivery pipes sweeping down boiler flank toward front driving wheels!
         sp_pts = [
@@ -7152,7 +7564,9 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
     bm_add_cylinder(bm_loco, (0.20, 0.30, 2.56), 0.046, 0.042, 0.05, segments=12, mat_idx=2)  # manifold base
     for wx_o, wy_o, wh_h in [(0.0, -0.022, 0.36), (-0.020, 0.016, 0.30), (0.020, 0.016, 0.25)]:
         bm_add_cylinder(bm_loco, (0.20 + wx_o, 0.30 + wy_o, 2.58 + wh_h * 0.5), 0.018, 0.018, wh_h, segments=10, mat_idx=2)
-        bm_add_sphere(bm_loco, (0.20 + wx_o, 0.30 + wy_o, 2.58 + wh_h), 0.020, u_segs=6, v_segs=5, mat_idx=2)
+        bm_add_rivet_stud(bm_loco, (0.20 + wx_o, 0.30 + wy_o, 2.58 + wh_h), 0.020, mat_idx=2)
+    # Brass whistle pull-lever arm & lanyard rod entering cab roof
+    bm_add_bar(bm_loco, (0.20, 0.30, 2.55), (0.20, 0.55, 2.48), width=0.010, thickness=0.010, mat_idx=2)
 
     # Richly Framed Parabolic Brass Front Headlamp Housing centered dead-on Socket_Headlamp (Blender (0, -1.76, 1.78))
     bm_add_box(bm_loco, (0.0, -1.52, 1.59), (0.30, 0.30, 0.055), mat_idx=1, bevel=0.008)  # mounting shelf
@@ -7191,15 +7605,43 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
     # Open Locomotive Cab (Blender y in [+0.24, +1.54]) + Brass Cab Handrails + Engineer Controls + Glowing Open Firebox
     bm_add_box(bm_loco, (0.0, 0.28, 1.66), (1.38, 0.08, 1.56), mat_idx=0)
     for sx in (-0.36, 0.36):
-        bm_add_cylinder(bm_loco, (sx, 0.24, 1.98), 0.192, 0.192, 0.12, segments=20, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=2)
-        bm_add_cylinder(bm_loco, (sx, 0.24, 1.98), 0.150, 0.150, 0.13, segments=20, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=5)
+        # Outer stepped brass spectacle-plate porthole ring + dark iron inner recess collar
+        bm_add_cylinder(bm_loco, (sx, 0.24, 1.98), 0.192, 0.192, 0.11, segments=18, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=2)
+        bm_add_cylinder(bm_loco, (sx, 0.255, 1.98), 0.156, 0.156, 0.10, segments=16, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=1)
+        # Recessed closed-manifold circular warm frosted cab spectacle glass (Mat_FrostedWindow mat_idx=13 -> guaranteed outward normal!)
+        glass_faces = bm_add_cylinder(
+            bm_loco,
+            (sx, 0.245, 1.98),
+            0.146,
+            0.146,
+            0.095,
+            segments=12,
+            rot=(math.pi * 0.5, 0.0, 0.0),
+            mat_idx=13,
+        )
+        for gf in glass_faces:
+            for lp in gf.loops:
+                co = lp.vert.co
+                u_gl = 0.5 + ((co.x - sx) / 0.32)
+                v_gl = 0.5 + ((co.z - 1.98) / 0.32)
+                lp[uv_loco].uv = (max(0.05, min(0.95, u_gl)), max(0.05, min(0.95, v_gl)))
+        # Delicate antique-brass vertical & horizontal porthole cross-bar framing the recessed glass
+        bm_add_box(bm_loco, (sx, 0.194, 1.98), (0.018, 0.018, 0.29), mat_idx=2)
+        bm_add_box(bm_loco, (sx, 0.194, 1.98), (0.29, 0.018, 0.018), mat_idx=2)
+        # Projecting brass weather-visor brow hoods over each circular cab spectacle window
+        bm_add_box(bm_loco, (sx, 0.16, 2.15), (0.28, 0.11, 0.020), rot=(0.24, 0.0, 0.0), mat_idx=2)
     # Cab waist side panels + arched brass side-window trim + curved brass cab handrails & iron stirrup steps!
     for sx in (-1.0, 1.0):
         px_c = sx * 0.67
         bm_add_box(bm_loco, (px_c, 0.90, 1.24), (0.07, 1.28, 0.72), mat_idx=0)
         bm_add_box(bm_loco, (px_c + sx * 0.04, 0.90, 1.24), (0.015, 1.06, 0.46), mat_idx=3)  # crimson side cab panel
+        bm_add_box(bm_loco, (px_c + sx * 0.044, 0.90, 1.49), (0.014, 1.12, 0.022), mat_idx=2)  # upper brass cab pinstripe
         bm_add_box(bm_loco, (px_c, 0.90, 1.62), (0.10, 1.32, 0.052), mat_idx=2)              # brass sill
         bm_add_box(bm_loco, (px_c, 1.50, 1.98), (0.08, 0.08, 0.92), mat_idx=3)
+        # Arched upper brass side-cutout trim + corner spandrel gussets framing the open cab side window
+        for ay_sp in (0.42, 1.38):
+            bm_add_box(bm_loco, (px_c, ay_sp, 2.34), (0.075, 0.22, 0.20), mat_idx=0)
+            bm_add_bar(bm_loco, (px_c, ay_sp + (0.10 if ay_sp < 0.9 else -0.10), 2.40), (px_c, ay_sp - (0.08 if ay_sp < 0.9 else -0.08), 2.18), width=0.032, thickness=0.078, mat_idx=2)
         # Overhead horizontal brass side cab grab rail + twin vertical curved brass boarding handrails with stanchions!
         bm_add_cylinder(bm_loco, (sx * 0.73, 0.90, 2.38), 0.014, 0.014, 1.24, segments=8, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=2)
         for hy in (0.36, 1.48):
@@ -7212,26 +7654,29 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
             bm_add_tube_along_points(bm_loco, hr_pts, radius=0.017, segments=8, closed=False, mat_idx=2)
             for st_z in (1.28, 1.88):
                 bm_add_bar(bm_loco, (sx * 0.68, hy, st_z), (sx * 0.78, hy, st_z), width=0.018, thickness=0.018, mat_idx=2)
-                bm_add_sphere(bm_loco, (sx * 0.78, hy, st_z), 0.023, u_segs=6, v_segs=5, mat_idx=2)
+                bm_add_rivet_stud(bm_loco, (sx * 0.78, hy, st_z), 0.022, mat_idx=2)
         # Forged cast-iron cab entry stirrup step hanging beneath running board
         bm_add_box(bm_loco, (sx * 0.70, 1.22, 0.56), (0.03, 0.36, 0.42), mat_idx=1)
         bm_add_box(bm_loco, (sx * 0.72, 1.22, 0.36), (0.14, 0.38, 0.035), mat_idx=1)
 
-    # Curved vaulted cab roof + brass overhang rain gutters + winter snow dusting + warm interior ceiling cab lamp
+    # Curved vaulted cab roof with extended rear shelter overhang + brass rain gutters + roof ventilator hatch + winter snow dusting
     roof_segs = 10
-    roof_w = 1.62
+    roof_w = 1.66
     for ri in range(roof_segs):
         u0 = ri / roof_segs - 0.5
         u1 = (ri + 1) / roof_segs - 0.5
         um = (u0 + u1) * 0.5
         seg_w = roof_w / roof_segs
-        z_arch = 2.48 + 0.18 * math.cos(um * math.pi)
-        tilt = math.atan2(-0.18 * math.pi * math.sin(um * math.pi), roof_w)
-        bm_add_box(bm_loco, (um * roof_w, 0.92, z_arch), (seg_w + 0.02, 1.56, 0.06), rot=(0.0, -tilt, 0.0), mat_idx=1)
+        z_arch = 2.48 + 0.19 * math.cos(um * math.pi)
+        tilt = math.atan2(-0.19 * math.pi * math.sin(um * math.pi), roof_w)
+        bm_add_box(bm_loco, (um * roof_w, 0.98, z_arch), (seg_w + 0.02, 1.74, 0.06), rot=(0.0, -tilt, 0.0), mat_idx=1)
         if abs(um) < 0.42:
-            bm_add_box(bm_loco, (um * roof_w, 0.92, z_arch + 0.048), (seg_w + 0.02, 1.44, 0.045), rot=(0.0, -tilt, 0.0), mat_idx=12, bevel=0.01)
-    for sx in (-0.82, 0.82):
-        bm_add_cylinder(bm_loco, (sx, 0.92, 2.47), 0.022, 0.022, 1.58, segments=8, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=2)
+            bm_add_box(bm_loco, (um * roof_w, 0.98, z_arch + 0.048), (seg_w + 0.02, 1.62, 0.045), rot=(0.0, -tilt, 0.0), mat_idx=12, bevel=0.01)
+    # Raised riveted brass sliding roof ventilator hatch crowning the cab roof
+    bm_add_box(bm_loco, (0.0, 0.94, 2.71), (0.56, 0.58, 0.075), mat_idx=1, bevel=0.012)
+    bm_add_box(bm_loco, (0.0, 0.94, 2.755), (0.60, 0.62, 0.025), mat_idx=2)
+    for sx in (-0.84, 0.84):
+        bm_add_cylinder(bm_loco, (sx, 0.98, 2.47), 0.022, 0.022, 1.76, segments=8, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=2)
     bm_add_cylinder(bm_loco, (0.0, 0.88, 2.54), 0.075, 0.055, 0.07, segments=10, mat_idx=2)
     bm_add_sphere(bm_loco, (0.0, 0.88, 2.47), 0.052, u_segs=8, v_segs=6, mat_idx=5)
 
@@ -7263,16 +7708,37 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
     bm_add_cylinder(bm_loco, (-0.16, 0.58, 1.54), 0.068, 0.068, 0.02, segments=14, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=5)
     bm_add_cylinder(bm_loco, (0.14, 0.60, 1.52), 0.018, 0.016, 0.34, segments=8, rot=(0.35, -0.25, 0.0), mat_idx=2)
     bm_add_sphere(bm_loco, (0.18, 0.66, 1.67), 0.032, u_segs=8, v_segs=6, mat_idx=2)
+    # Brass engineer steam-brake column & copper steam-manifold pipes inside cab
+    bm_add_cylinder(bm_loco, (0.44, 0.68, 1.16), 0.032, 0.028, 0.58, segments=10, mat_idx=2)
+    bm_add_box(bm_loco, (0.44, 0.72, 1.47), (0.14, 0.035, 0.025), rot=(0.0, 0.0, 0.35), mat_idx=2)
 
-    # Lateral Steam Cylinders & Slide-Bar Guides at Front (Blender y = -1.16, z = 0.42, x = +-0.54)
+    # Lateral Steam Cylinders, Upper Valve Chests, Live-Steam Pipes, Drain Cocks & Motion Brackets (Blender y = -1.16, z = 0.42, x = +-0.54)
     for sx in (-1.0, 1.0):
         cx = sx * 0.54
         bm_add_cylinder(bm_loco, (cx, -1.16, WHEEL_RADIUS), 0.182, 0.182, 0.52, segments=18, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=1)
         bm_add_cylinder(bm_loco, (cx, -1.42, WHEEL_RADIUS), 0.194, 0.184, 0.055, segments=18, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=2)
         bm_add_cylinder(bm_loco, (cx, -0.90, WHEEL_RADIUS), 0.194, 0.184, 0.055, segments=18, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=2)
-        bm_add_box(bm_loco, (cx * 0.94, -1.16, WHEEL_RADIUS + 0.22), (0.20, 0.40, 0.18), mat_idx=1)
+        # Turned brass piston-rod gland stuffing-box collar on rear cylinder cover + flange bolts
+        bm_add_cylinder(bm_loco, (cx, -0.84, WHEEL_RADIUS), 0.068, 0.058, 0.075, segments=12, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=2)
+        for bi in range(6):
+            ba = bi * (math.pi / 3.0)
+            bm_add_rivet_stud(bm_loco, (cx + 0.16 * math.cos(ba), -1.45, WHEEL_RADIUS + 0.16 * math.sin(ba)), 0.012, mat_idx=2)
+        # Upper steam valve chest + bolted brass cover plate + curved live-steam feed pipe from smokebox!
+        bm_add_box(bm_loco, (cx * 0.94, -1.16, WHEEL_RADIUS + 0.22), (0.21, 0.42, 0.18), mat_idx=1, bevel=0.01)
+        bm_add_box(bm_loco, (cx * 0.94, -1.16, WHEEL_RADIUS + 0.32), (0.23, 0.44, 0.025), mat_idx=2)
+        steam_pipe_pts = [
+            Vector((sx * 0.34, -1.20, 1.02)),
+            Vector((sx * 0.48, -1.18, 0.88)),
+            Vector((sx * 0.51, -1.16, WHEEL_RADIUS + 0.30)),
+        ]
+        bm_add_tube_along_points(bm_loco, steam_pipe_pts, radius=0.036, segments=8, closed=False, mat_idx=1)
+        # Twin brass cylinder drain cocks under cylinder belly (aligned over Socket_Cylinder_L/R steam hiss!)
+        for dy_cock in (-1.30, -1.02):
+            bm_add_cylinder(bm_loco, (cx + sx * 0.08, dy_cock, WHEEL_RADIUS - 0.19), 0.022, 0.014, 0.08, segments=8, mat_idx=2)
+        # Parallel polished steel crosshead slide-bars + forged cast-iron motion bracket plate anchoring rear end to frame!
         for sz_off in (-0.065, 0.065):
             bm_add_box(bm_loco, (cx, -0.66, WHEEL_RADIUS + sz_off), (0.032, 0.46, 0.024), mat_idx=8)
+        bm_add_box(bm_loco, (sx * 0.44, -0.44, WHEEL_RADIUS + 0.12), (0.28, 0.045, 0.36), mat_idx=1, bevel=0.008)
 
     # Forged Cast-Iron Driving Wheel Brake Shoes, Hangers & Underframe Brake Rigging Cross-Beams!
     # Hugs the inner-facing tread arc of all 4 driving wheels (r = 0.436m) with crisp clearance to rotating tires!
@@ -7298,6 +7764,21 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
     for ay in (-0.72, 0.72):
         bm_add_cylinder(bm_loco, (0.0, ay, WHEEL_RADIUS), 0.055, 0.055, TRACK_GAUGE + 0.04, segments=12, rot=(0.0, math.pi * 0.5, 0.0), mat_idx=8)
 
+    # Box UVs for all non-window faces of LocomotiveBody (preserve exact [0,1] UVs on frosted cab spectacle windows!)
+    for face in bm_loco.faces:
+        if face.material_index == 13:
+            continue
+        n = face.normal
+        ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
+        for lp in face.loops:
+            co = lp.vert.co
+            if az >= ax and az >= ay:
+                lp[uv_loco].uv = (co.x * 0.8, co.y * 0.8)
+            elif ax >= ay and ax >= az:
+                lp[uv_loco].uv = (co.y * 0.8, co.z * 0.8)
+            else:
+                lp[uv_loco].uv = (co.x * 0.8, co.z * 0.8)
+
     create_mesh_object(
         "LocomotiveBody",
         bm_loco,
@@ -7307,11 +7788,12 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
             mats["Mat_LocoCrimson"], mats["Mat_Embers"], mats["Mat_WarmBulb"],
             mats["Mat_SpruceTimber"], mats["Mat_FirNeedles"], mats["Mat_SteelRail"],
             mats["Mat_GlassBauble_Gold"], mats["Mat_VelvetRed"], mats["Mat_Coal"],
-            mats["Mat_Snow"],
+            mats["Mat_Snow"], mats["Mat_FrostedWindow"],
         ],
         parent=loco_root,
         uv_scale=0.8,
         smooth_angle_deg=36.0,
+        keep_existing_uv=True,
     )
 
     # Locomotive Required Sockets (Exact Three.js Y-up placement!)
@@ -7379,11 +7861,19 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
     # Heavy steel drawbar connecting Locomotive rear (+1.68 -> world z=-1.68) to Tender front (world z=-2.06)
     bm_add_box(bm_ten, (0.0, -1.24, 0.54), (0.09, 0.48, 0.06), mat_idx=1)
 
-    # Riveted Brunswick-green Tender Tank Walls with flared upper coping & brass side grab handrails
+    # Riveted Brunswick-green Tender Tank Walls with recessed crimson panels, brass pinstripes, coping & rear tail-lamp
     bm_add_box(bm_ten, (0.0, 0.0, 0.96), (1.34, 1.94, 0.78), mat_idx=0, bevel=0.02)
     for sx in (-1.0, 1.0):
         px_t = sx * 0.68
-        bm_add_box(bm_ten, (px_t, 0.0, 0.96), (0.02, 1.78, 0.56), mat_idx=3)
+        bm_add_box(bm_ten, (px_t, 0.0, 0.96), (0.02, 1.78, 0.54), mat_idx=3)
+        # Upper & lower brass pinstripe trim bars + vertical riveted framing battens + centered brass tender plaque
+        for pz_t in (0.68, 1.24):
+            bm_add_box(bm_ten, (px_t + sx * 0.008, 0.0, pz_t), (0.016, 1.82, 0.022), mat_idx=2)
+        for by_str in (-0.86, 0.0, 0.86):
+            bm_add_box(bm_ten, (px_t + sx * 0.006, by_str, 0.96), (0.016, 0.045, 0.68), mat_idx=1)
+            for rz_t in (0.74, 0.96, 1.18):
+                bm_add_rivet_stud(bm_ten, (px_t + sx * 0.015, by_str, rz_t), 0.010, mat_idx=2)
+        bm_add_box(bm_ten, (px_t + sx * 0.012, 0.0, 0.96), (0.016, 0.46, 0.14), mat_idx=2, bevel=0.006)
         bm_add_box(bm_ten, (px_t * 1.03, 0.0, 1.38), (0.10, 2.02, 0.07), rot=(0.0, -0.35 if sx > 0 else 0.35, 0.0), mat_idx=0)
         # Front vertical brass tender boarding rail
         tr_pts = [
@@ -7394,15 +7884,22 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
         ]
         bm_add_tube_along_points(bm_ten, tr_pts, radius=0.015, segments=6, closed=False, mat_idx=2)
     bm_add_box(bm_ten, (0.0, 0.98, 1.38), (1.42, 0.10, 0.07), rot=(0.35, 0.0, 0.0), mat_idx=0)
+    # Rear tender crimson trim panel, brass water-tank filler hatch behind bunker & framed brass rear tail-lamp!
+    bm_add_box(bm_ten, (0.0, 0.975, 0.96), (1.14, 0.02, 0.52), mat_idx=3)
+    bm_add_cylinder(bm_ten, (0.0, 0.80, 1.40), 0.13, 0.12, 0.09, segments=12, mat_idx=1)
+    bm_add_cylinder(bm_ten, (0.0, 0.80, 1.45), 0.14, 0.14, 0.025, segments=12, mat_idx=2)
+    bm_add_box(bm_ten, (0.0, 1.04, 1.18), (0.14, 0.14, 0.18), mat_idx=2, bevel=0.01)
+    bm_add_cylinder(bm_ten, (0.0, 1.12, 1.18), 0.055, 0.052, 0.03, segments=12, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=2)
+    bm_add_sphere(bm_ten, (0.0, 1.135, 1.18), 0.044, u_segs=8, v_segs=6, scale=(1.0, 0.35, 1.0), mat_idx=6)
 
-    # Glistening Heaped Anthracite Coal Load (mound + 45 faceted individual coal chunks!)
-    bm_add_sphere(bm_ten, (0.0, 0.02, 1.34), 0.62, u_segs=14, v_segs=8, scale=(0.94, 1.36, 0.52), mat_idx=4)
+    # Glistening Heaped Anthracite Coal Load (mound + 36 faceted individual coal chunks!)
+    bm_add_sphere(bm_ten, (0.0, -0.02, 1.34), 0.60, u_segs=14, v_segs=8, scale=(0.94, 1.28, 0.52), mat_idx=4)
     rng_c = random.Random(189809)
-    for ci in range(45):
+    for ci in range(36):
         cx = rng_c.uniform(-0.48, 0.48)
-        cy = rng_c.uniform(-0.72, 0.72)
-        dome_z = 1.40 + 0.24 * max(0.0, 1.0 - (cx / 0.58) ** 2 - (cy / 0.85) ** 2)
-        sz = rng_c.uniform(0.09, 0.18)
+        cy = rng_c.uniform(-0.72, 0.64)
+        dome_z = 1.40 + 0.24 * max(0.0, 1.0 - (cx / 0.58) ** 2 - (cy / 0.82) ** 2)
+        sz = rng_c.uniform(0.095, 0.185)
         bm_add_box(
             bm_ten,
             (cx, cy, dome_z),
@@ -7422,7 +7919,7 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
         "CoalTenderBody",
         bm_ten,
         col,
-        materials=[mats["Mat_LocoBoiler"], mats["Mat_CastIron"], mats["Mat_BrushedBrass"], mats["Mat_LocoCrimson"], mats["Mat_Coal"], mats["Mat_SteelRail"]],
+        materials=[mats["Mat_LocoBoiler"], mats["Mat_CastIron"], mats["Mat_BrushedBrass"], mats["Mat_LocoCrimson"], mats["Mat_Coal"], mats["Mat_SteelRail"], mats["Mat_WarmBulb"]],
         parent=tender_root,
         uv_scale=0.9,
         smooth_angle_deg=35.0,
@@ -7435,7 +7932,7 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
         ("TenderWheel_RL", (+half_g, 0.28, -0.58), -1.0, +1.0),
         ("TenderWheel_RR", (-half_g, 0.28, -0.58), +1.0, -1.0),
     ]:
-        bm_tw = _build_spoked_wheel_bm(0.28, flange_side=f_side, num_spokes=10, add_crankpin=False, crank_side=c_side)
+        bm_tw = _build_spoked_wheel_bm(0.28, flange_side=f_side, num_spokes=8, add_crankpin=False, crank_side=c_side, tire_segs=18)
         create_mesh_object(tw_name, bm_tw, col, materials=wheel_mats, location=to_blender(twx, twy, twz), parent=tender_root, smooth_angle_deg=38.0)
 
     # =========================================================================
@@ -7443,20 +7940,79 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
     # =========================================================================
     car_root = create_empty("PassengerCarriage", to_blender(0.0, 0.0, -6.40), col, parent=train_root, display_size=0.45)
     bm_car = bmesh.new()
+    uv_car = bm_car.loops.layers.uv.verify()
     # Material indices for PassengerCarriage:
-    # 0: Mat_SpruceTimber (deck, benches, framing)
+    # 0: Mat_SpruceTimber (warm timber paneling, window frames, deck, benches)
     # 1: Mat_LocoCrimson (wainscoted holiday panels)
-    # 2: Mat_BrushedBrass (stanchions, lanterns, handrails, ceiling lamps)
+    # 2: Mat_BrushedBrass (stanchions, lanterns, handrails, ceiling lamps, trim)
     # 3: Mat_CastIron (chassis, bogies, roof frame, lantern scrollwork)
     # 4: Mat_VelvetRed (cushioned bench seats & festive bows)
     # 5: Mat_WarmBulb (carriage lantern globes, ceiling lamps & garland fairy bulbs)
     # 6: Mat_FirNeedles (evergreen garland swags)
-    # 7: Mat_Snow (snow-dusted arched carriage roof)
+    # 7: Mat_Snow (snow-dusted arched carriage roof & clerestory monitor)
     # 8: Mat_SteelRail (turned spring buffers, axles)
     # 9: Mat_GiftWrap_Red
     # 10: Mat_GiftWrap_Green
     # 11: Mat_GiftWrap_Blue
     # 12: Mat_GiftWrap_Gold (ribbons, sculpted multi-loop bows & gold baubles)
+    # 13: Mat_FrostedWindow (warm glowing recessed coach & clerestory window panes with exact unit UV!)
+
+    def _add_car_window_x(x_plane: float, sign_out: float, cy: float, cz: float, wy: float, wz: float, mat_win: int = 13) -> None:
+        """Warm timber-framed glowing coach window on a side wall (facing +X or -X) with recessed glazing & brass sill."""
+        hwy, hwz = wy * 0.5, wz * 0.5
+        # Outer warm timber casing frame + projecting brass sill ledge + center wooden mullion cross
+        bm_add_box(bm_car, (x_plane, cy, cz + hwz + 0.032), (0.095, wy + 0.10, 0.064), mat_idx=0)
+        bm_add_box(bm_car, (x_plane + sign_out * 0.015, cy, cz - hwz - 0.028), (0.115, wy + 0.12, 0.052), mat_idx=2)
+        for sy_j in (-1.0, 1.0):
+            bm_add_box(bm_car, (x_plane, cy + sy_j * (hwy + 0.032), cz), (0.095, 0.064, wz + 0.02), mat_idx=0)
+        bm_add_box(bm_car, (x_plane + sign_out * 0.020, cy, cz), (0.028, 0.028, wz), mat_idx=0)
+        bm_add_box(bm_car, (x_plane + sign_out * 0.020, cy, cz + hwz * 0.22), (0.028, wy, 0.026), mat_idx=0)
+        # Double-sided recessed warm glowing glass quads (outward & inward so interior glows warmly too!)
+        for sd, x_g in ((sign_out, x_plane + sign_out * 0.012), (-sign_out, x_plane - sign_out * 0.012)):
+            if sd > 0:
+                verts_w = [
+                    bm_car.verts.new(Vector((x_g, cy - hwy, cz - hwz))),
+                    bm_car.verts.new(Vector((x_g, cy + hwy, cz - hwz))),
+                    bm_car.verts.new(Vector((x_g, cy + hwy, cz + hwz))),
+                    bm_car.verts.new(Vector((x_g, cy - hwy, cz + hwz))),
+                ]
+            else:
+                verts_w = [
+                    bm_car.verts.new(Vector((x_g, cy + hwy, cz - hwz))),
+                    bm_car.verts.new(Vector((x_g, cy - hwy, cz - hwz))),
+                    bm_car.verts.new(Vector((x_g, cy - hwy, cz + hwz))),
+                    bm_car.verts.new(Vector((x_g, cy + hwy, cz + hwz))),
+                ]
+            fw = bm_car.faces.new(verts_w)
+            fw.material_index = mat_win
+            apply_face_unit_uv(fw, uv_car)
+
+    def _add_car_window_y(y_plane: float, sign_out: float, cx: float, cz: float, wx: float, wz: float, mat_win: int = 13) -> None:
+        """Warm timber-framed glowing coach window on front/rear end bulkhead (facing -Y or +Y)."""
+        hwx, hwz = wx * 0.5, wz * 0.5
+        bm_add_box(bm_car, (cx, y_plane, cz + hwz + 0.032), (wx + 0.10, 0.095, 0.064), mat_idx=0)
+        bm_add_box(bm_car, (cx, y_plane + sign_out * 0.015, cz - hwz - 0.028), (wx + 0.12, 0.115, 0.052), mat_idx=2)
+        for sx_j in (-1.0, 1.0):
+            bm_add_box(bm_car, (cx + sx_j * (hwx + 0.032), y_plane, cz), (0.064, 0.095, wz + 0.02), mat_idx=0)
+        bm_add_box(bm_car, (cx, y_plane + sign_out * 0.020, cz + hwz * 0.22), (wx, 0.028, 0.026), mat_idx=0)
+        for sd, y_g in ((sign_out, y_plane + sign_out * 0.012), (-sign_out, y_plane - sign_out * 0.012)):
+            if sd < 0:
+                verts_w = [
+                    bm_car.verts.new(Vector((cx - hwx, y_g, cz - hwz))),
+                    bm_car.verts.new(Vector((cx + hwx, y_g, cz - hwz))),
+                    bm_car.verts.new(Vector((cx + hwx, y_g, cz + hwz))),
+                    bm_car.verts.new(Vector((cx - hwx, y_g, cz + hwz))),
+                ]
+            else:
+                verts_w = [
+                    bm_car.verts.new(Vector((cx + hwx, y_g, cz - hwz))),
+                    bm_car.verts.new(Vector((cx - hwx, y_g, cz - hwz))),
+                    bm_car.verts.new(Vector((cx - hwx, y_g, cz + hwz))),
+                    bm_car.verts.new(Vector((cx + hwx, y_g, cz + hwz))),
+                ]
+            fw = bm_car.faces.new(verts_w)
+            fw.material_index = mat_win
+            apply_face_unit_uv(fw, uv_car)
 
     # Riveted chassis underframe, crimson buffer beams, turned spring buffers, coupling chains, oak floor deck
     bm_add_box(bm_car, (0.0, 0.0, 0.44), (1.36, 3.85, 0.22), mat_idx=3)
@@ -7474,26 +8030,61 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
         for sy_h in (-1.35, 0.0, 1.35):
             bm_add_box(bm_car, (sx * 0.74, sy_h, 0.40), (0.03, 0.04, 0.18), mat_idx=3)
 
-    # Front & Rear Wainscoted Bulkheads + Open-Sided Waist Panels (clear 360-degree view!)
-    for by_end in (-1.86, 1.86):
-        bm_add_box(bm_car, (0.0, by_end, 0.94), (1.48, 0.09, 0.68), mat_idx=1, bevel=0.01)
+    # Warm Timber & Crimson Wainscoted Bulkheads + Framed Glowing Victorian Coach Windows!
+    # Keep central boarding bay (y in [-0.52, +0.52]) & front center sightline open-air for Socket_PassengerSeat!
+    for by_end, sd_end in [(-1.86, -1.0), (1.86, 1.0)]:
+        bm_add_box(bm_car, (0.0, by_end, 0.94), (1.48, 0.09, 0.68), mat_idx=0, bevel=0.01)
+        bm_add_box(bm_car, (0.0, by_end + sd_end * 0.036, 0.94), (1.30, 0.025, 0.48), mat_idx=1)
         bm_add_box(bm_car, (0.0, by_end, 1.30), (1.52, 0.12, 0.06), mat_idx=2)
-    for sx in (-0.72, 0.72):
-        bm_add_box(bm_car, (sx, -1.16, 0.92), (0.08, 1.35, 0.62), mat_idx=1)
-        bm_add_box(bm_car, (sx, 1.16, 0.92), (0.08, 1.35, 0.62), mat_idx=1)
-        bm_add_box(bm_car, (sx, 0.0, 0.84), (0.06, 0.98, 0.44), mat_idx=0)  # low boarding gate
-        bm_add_box(bm_car, (sx, -1.16, 1.25), (0.10, 1.38, 0.05), mat_idx=2)
-        bm_add_box(bm_car, (sx, 1.16, 1.25), (0.10, 1.38, 0.05), mat_idx=2)
+        # Upper warm timber header fascia across bulkhead top under arched roof
+        bm_add_box(bm_car, (0.0, by_end, 2.22), (1.48, 0.10, 0.14), mat_idx=0)
+        if sd_end > 0:
+            # Rear parcel bulkhead: twin large warm timber-framed glowing coach windows flanking central brass lantern post!
+            bm_add_box(bm_car, (0.0, by_end, 1.76), (0.16, 0.09, 0.86), mat_idx=0)
+            for cx_w in (-0.39, 0.39):
+                _add_car_window_y(by_end, sd_end, cx_w, 1.74, 0.48, 0.68)
+        else:
+            # Front bulkhead: warm glazed corner sidelight windows leaving center panoramic sightline to locomotive wide open!
+            for cx_w in (-0.54, 0.54):
+                _add_car_window_y(by_end, sd_end, cx_w, 1.74, 0.24, 0.68)
 
-    # 8 Turned Brass Roof Stanchions + Festive Crimson Velvet Bow Ties
+    for sx in (-1.0, 1.0):
+        px_w = sx * 0.72
+        for bay_cy in (-1.18, 1.18):
+            # Warm tongue-and-groove timber outer casing + recessed crimson wainscot panel + brass belt-rail molding
+            bm_add_box(bm_car, (px_w, bay_cy, 0.93), (0.085, 1.34, 0.64), mat_idx=0)
+            bm_add_box(bm_car, (px_w + sx * 0.038, bay_cy, 0.93), (0.022, 1.18, 0.44), mat_idx=1)
+            for py_bat in (bay_cy - 0.62, bay_cy, bay_cy + 0.62):
+                bm_add_box(bm_car, (px_w + sx * 0.044, py_bat, 0.93), (0.020, 0.055, 0.62), mat_idx=0)
+            bm_add_box(bm_car, (px_w, bay_cy, 1.26), (0.11, 1.38, 0.05), mat_idx=2)
+            # Upper timber eave frieze board + twin framed glowing coach windows per bay (8 glowing side windows total!)
+            bm_add_box(bm_car, (px_w, bay_cy, 2.19), (0.095, 1.36, 0.14), mat_idx=0)
+            bm_add_box(bm_car, (px_w + sx * 0.046, bay_cy, 2.19), (0.016, 1.34, 0.032), mat_idx=2)
+            bm_add_box(bm_car, (px_w, bay_cy, 1.72), (0.09, 0.08, 0.84), mat_idx=0)  # central bay mullion post
+            for wy_off in (-0.32, 0.32):
+                _add_car_window_x(px_w, sx, bay_cy + wy_off, 1.72, 0.50, 0.68)
+        # Central open-air boarding bay: low timber gate + curved vertical brass boarding grab rails!
+        bm_add_box(bm_car, (px_w, 0.0, 0.84), (0.06, 0.98, 0.44), mat_idx=0)
+        bm_add_box(bm_car, (px_w + sx * 0.026, 0.0, 0.84), (0.018, 0.82, 0.28), mat_idx=1)
+        bm_add_box(bm_car, (px_w, 0.0, 1.07), (0.08, 1.00, 0.035), mat_idx=2)
+        for hy_g in (-0.49, 0.49):
+            gr_pts = [
+                Vector((sx * 0.73, hy_g, 0.68)),
+                Vector((sx * 0.80, hy_g, 0.76)),
+                Vector((sx * 0.80, hy_g, 1.92)),
+                Vector((sx * 0.73, hy_g, 2.00)),
+            ]
+            bm_add_tube_along_points(bm_car, gr_pts, radius=0.015, segments=6, closed=False, mat_idx=2)
+
+    # 8 Turned Brass Roof Stanchions + Brass Finial Collars
     for sx in (-0.71, 0.71):
         for py in (-1.84, -0.52, 0.52, 1.84):
             bm_add_cylinder(bm_car, (sx, py, 1.72), 0.032, 0.028, 1.14, segments=10, mat_idx=2)
             bm_add_sphere(bm_car, (sx, py, 1.30), 0.048, u_segs=8, v_segs=6, mat_idx=2)
             bm_add_sphere(bm_car, (sx, py, 2.22), 0.044, u_segs=8, v_segs=6, mat_idx=2)
 
-    # Arched Timber & Snow-Dusted Excursion Roof (z ~ 2.28 .. 2.48m) + Scalloped Crimson Eave Valance
-    c_segs = 10
+    # Arched Timber & Snow-Dusted Excursion Roof (z ~ 2.26 .. 2.48m) + Victorian Raised Clerestory Monitor Roof!
+    c_segs = 8
     c_w = 1.68
     for ci in range(c_segs):
         u0 = ci / c_segs - 0.5
@@ -7503,7 +8094,38 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
         z_a = 2.26 + 0.22 * math.cos(um * math.pi)
         tilt = math.atan2(-0.22 * math.pi * math.sin(um * math.pi), c_w)
         bm_add_box(bm_car, (um * c_w, 0.0, z_a), (seg_w + 0.02, 4.12, 0.06), rot=(0.0, -tilt, 0.0), mat_idx=0)
-        bm_add_box(bm_car, (um * c_w, 0.0, z_a + 0.062), (seg_w + 0.035, 4.04, 0.075), rot=(0.0, -tilt, 0.0), mat_idx=7, bevel=0.015)
+        bm_add_box(bm_car, (um * c_w, 0.0, z_a + 0.062), (seg_w + 0.035, 4.04, 0.075), rot=(0.0, -tilt, 0.0), mat_idx=7)
+
+    # Classic 1898 Victorian Raised Clerestory Monitor Roof with Glowing Vent Panes & Snow Cap!
+    cl_hw = 0.36
+    bm_add_box(bm_car, (0.0, 0.0, 2.58), (cl_hw * 2.0, 3.36, 0.16), mat_idx=0)
+    bm_add_box(bm_car, (0.0, 0.0, 2.68), (cl_hw * 2.0 + 0.14, 3.52, 0.055), mat_idx=0)
+    bm_add_box(bm_car, (0.0, 0.0, 2.745), (cl_hw * 2.0 + 0.10, 3.44, 0.085), mat_idx=7, bevel=0.025)
+    for sx in (-1.0, 1.0):
+        bm_add_cylinder(bm_car, (sx * (cl_hw + 0.07), 0.0, 2.68), 0.014, 0.014, 3.52, segments=6, rot=(math.pi * 0.5, 0.0, 0.0), mat_idx=2)
+        for c_yi in range(6):
+            cy_cl = -1.32 + c_yi * 0.528
+            # Warm glowing clerestory monitor vent glass pane (exact unit UV!)
+            x_g = sx * (cl_hw + 0.008)
+            hwy_c, hwz_c = 0.21, 0.052
+            if sx > 0:
+                verts_cl = [
+                    bm_car.verts.new(Vector((x_g, cy_cl - hwy_c, 2.585 - hwz_c))),
+                    bm_car.verts.new(Vector((x_g, cy_cl + hwy_c, 2.585 - hwz_c))),
+                    bm_car.verts.new(Vector((x_g, cy_cl + hwy_c, 2.585 + hwz_c))),
+                    bm_car.verts.new(Vector((x_g, cy_cl - hwy_c, 2.585 + hwz_c))),
+                ]
+            else:
+                verts_cl = [
+                    bm_car.verts.new(Vector((x_g, cy_cl + hwy_c, 2.585 - hwz_c))),
+                    bm_car.verts.new(Vector((x_g, cy_cl - hwy_c, 2.585 - hwz_c))),
+                    bm_car.verts.new(Vector((x_g, cy_cl - hwy_c, 2.585 + hwz_c))),
+                    bm_car.verts.new(Vector((x_g, cy_cl + hwy_c, 2.585 + hwz_c))),
+                ]
+            f_cl = bm_car.faces.new(verts_cl)
+            f_cl.material_index = 13
+            apply_face_unit_uv(f_cl, uv_car)
+
     # 2 Warm Interior Brass Ceiling Coach Lamps along roof centerline (well above seated passenger camera!)
     for ly_ceil in (-0.90, 0.85):
         bm_add_cylinder(bm_car, (0.0, ly_ceil, 2.42), 0.055, 0.075, 0.06, segments=10, mat_idx=2)
@@ -7533,33 +8155,31 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
         (0.32, -1.46, 0.71, (0.26, 0.24, 0.20), -0.18, 11, 12),
     ]
     for gx, gy, gz, (gw, gd, gh), gyaw, gmat, rib_mat in gift_specs:
-        bm_add_box(bm_car, (gx, gy, gz), (gw, gd, gh), rot=(0.0, 0.0, gyaw), mat_idx=gmat, bevel=0.012)
-        # Crossed satin ribbon straps wrapping tightly around parcel
+        bm_add_box(bm_car, (gx, gy, gz), (gw, gd, gh), rot=(0.0, 0.0, gyaw), mat_idx=gmat)
         bm_add_box(bm_car, (gx, gy, gz), (gw + 0.022, 0.052, gh + 0.022), rot=(0.0, 0.0, gyaw), mat_idx=rib_mat)
         bm_add_box(bm_car, (gx, gy, gz), (0.052, gd + 0.022, gh + 0.022), rot=(0.0, 0.0, gyaw), mat_idx=rib_mat)
-        # Sculpted 3D 4-loop rosette ribbon bow + center knot perched on parcel top!
         top_z = gz + gh * 0.5 + 0.025
-        bm_add_sphere(bm_car, (gx, gy, top_z), 0.032, u_segs=6, v_segs=5, mat_idx=rib_mat)
+        bm_add_rivet_stud(bm_car, (gx, gy, top_z), 0.032, mat_idx=rib_mat)
         for li in range(4):
             la = gyaw + li * (math.pi * 0.5) + math.pi * 0.25
             lx = gx + 0.055 * math.cos(la)
             ly = gy + 0.055 * math.sin(la)
-            bm_add_box(bm_car, (lx, ly, top_z + 0.018), (0.085, 0.042, 0.045), rot=(0.28, 0.0, la), mat_idx=rib_mat, bevel=0.008)
+            bm_add_box(bm_car, (lx, ly, top_z + 0.018), (0.085, 0.042, 0.045), rot=(0.28, 0.0, la), mat_idx=rib_mat)
 
     # Evergreen Garland Swags with Gold Baubles, Crimson Velvet Bows & Warm Fairy Bulbs along Both Roof Eaves!
     for sx in (-0.82, 0.82):
         g_pts = []
-        for gi in range(25):
-            u = gi / 24.0
+        for gi in range(19):
+            u = gi / 18.0
             gy = -1.92 + 3.84 * u
             sag = -0.14 * abs(math.sin(u * 3.0 * math.pi))
             g_pts.append(Vector((sx, gy, 2.22 + sag)))
-        bm_add_tube_along_points(bm_car, g_pts, radius=0.058, segments=6, closed=False, mat_idx=6)
-        for gi in range(2, 23, 3):
+        bm_add_tube_along_points(bm_car, g_pts, radius=0.058, segments=5, closed=False, mat_idx=6)
+        for gi in range(2, 17, 3):
             gp = g_pts[gi]
-            bm_add_sphere(bm_car, (gp.x + (0.04 if sx > 0 else -0.04), gp.y, gp.z - 0.04), 0.036, u_segs=6, v_segs=5, mat_idx=5 if (gi % 2 == 0) else 12)
+            bm_add_rivet_stud(bm_car, (gp.x + (0.04 if sx > 0 else -0.04), gp.y, gp.z - 0.04), 0.036, mat_idx=5 if (gi % 2 == 0) else 12)
         for py_bow in (-1.84, -0.52, 0.52, 1.84):
-            bm_add_box(bm_car, (sx + (0.04 if sx > 0 else -0.04), py_bow, 2.20), (0.05, 0.16, 0.10), mat_idx=4, bevel=0.01)
+            bm_add_box(bm_car, (sx + (0.04 if sx > 0 else -0.04), py_bow, 2.20), (0.05, 0.16, 0.10), mat_idx=4)
 
     # Ornate Front & Rear Tapered Brass Coach Lanterns mounted on Wrought-Iron Scrollwork Bulkhead Posts
     # Aligned dead-on Socket_CarriageLantern_F (Blender y=-1.98, z=1.88) & Socket_CarriageLantern_R (y=+1.98, z=1.88)!
@@ -7601,6 +8221,21 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
     for ay in (-1.30, 1.30):
         bm_add_cylinder(bm_car, (0.0, ay, 0.28), 0.045, 0.045, TRACK_GAUGE + 0.04, segments=10, rot=(0.0, math.pi * 0.5, 0.0), mat_idx=8)
 
+    # Box UVs for all non-window faces of PassengerCarriageBody (preserve exact [0,1] UVs on glowing frosted windows!)
+    for face in bm_car.faces:
+        if face.material_index == 13:
+            continue
+        n = face.normal
+        ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
+        for lp in face.loops:
+            co = lp.vert.co
+            if az >= ax and az >= ay:
+                lp[uv_car].uv = (co.x * 0.85, co.y * 0.85)
+            elif ax >= ay and ax >= az:
+                lp[uv_car].uv = (co.y * 0.85, co.z * 0.85)
+            else:
+                lp[uv_car].uv = (co.x * 0.85, co.z * 0.85)
+
     create_mesh_object(
         "PassengerCarriageBody",
         bm_car,
@@ -7610,11 +8245,12 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
             mats["Mat_CastIron"], mats["Mat_VelvetRed"], mats["Mat_WarmBulb"],
             mats["Mat_FirNeedles"], mats["Mat_Snow"], mats["Mat_SteelRail"],
             mats["Mat_GiftWrap_Red"], mats["Mat_GiftWrap_Green"], mats["Mat_GiftWrap_Blue"],
-            mats["Mat_GiftWrap_Gold"],
+            mats["Mat_GiftWrap_Gold"], mats["Mat_FrostedWindow"],
         ],
         parent=car_root,
         uv_scale=0.85,
         smooth_angle_deg=36.0,
+        keep_existing_uv=True,
     )
 
     # 4 Spoked Carriage Wheels (r = 0.28m)
@@ -7624,7 +8260,7 @@ def build_steam_train_scene(tex_cache: dict[str, tuple]) -> None:
         ("CarriageWheel_RL", (+half_g, 0.28, -1.30), -1.0, +1.0),
         ("CarriageWheel_RR", (-half_g, 0.28, -1.30), +1.0, -1.0),
     ]:
-        bm_cw = _build_spoked_wheel_bm(0.28, flange_side=f_side, num_spokes=10, add_crankpin=False, crank_side=c_side)
+        bm_cw = _build_spoked_wheel_bm(0.28, flange_side=f_side, num_spokes=8, add_crankpin=False, crank_side=c_side, tire_segs=18)
         create_mesh_object(cw_name, bm_cw, col, materials=wheel_mats, location=to_blender(cwx, cwy, cwz), parent=car_root, smooth_angle_deg=38.0)
 
     # Carriage Required Sockets (exact Three.js Y-up local coordinates inside PassengerCarriage!)

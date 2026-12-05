@@ -55,13 +55,13 @@ const MUG_SHOW_RATE = 9.0;
 const MUG_HIDE_RATE = 11.0;
 
 const SIP_DURATION_SEC = 1.35;
-const MUG_STEAM_COUNT = 5;
-const MUG_STEAM_CYCLE_SEC = 2.15;
+const MUG_STEAM_COUNT = 8;
+const MUG_STEAM_CYCLE_SEC = 2.25;
 
 // Snowball toss physics & collision radii
 const SNOWBALL_COOLDOWN_SEC = 0.42;
 const SNOWBALL_POOL_SIZE = 6;
-const SNOWBALL_PARTICLE_POOL_SIZE = 72;
+const SNOWBALL_PARTICLE_POOL_SIZE = 108;
 const SNOWBALL_THROW_SPEED = 15.5;
 const SNOWBALL_THROW_UP_BOOST = 2.4;
 const SNOWBALL_GRAVITY = -13.5;
@@ -149,11 +149,11 @@ function initIdentityMatrices(mesh: THREE.InstancedMesh, count: number): void {
 }
 
 /**
- * Gently perturbs an icosphere's vertices deterministically so each thrown
- * snowball has an organic, hand-packed winter silhouette.
+ * Gently perturbs an icosphere's vertices deterministically with hand-compressed
+ * palm facets and finger dimples so each thrown snowball has an authentic packed-snow relief.
  */
 function buildHandPackedSnowballGeometry(): THREE.IcosahedronGeometry {
-  const geo = new THREE.IcosahedronGeometry(SNOWBALL_RADIUS, 2);
+  const geo = new THREE.IcosahedronGeometry(SNOWBALL_RADIUS, 3);
   const posAttr = geo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < posAttr.count; i++) {
     const vx = posAttr.getX(i);
@@ -164,11 +164,14 @@ function buildHandPackedSnowballGeometry(): THREE.IcosahedronGeometry {
       const nx = vx / len;
       const ny = vy / len;
       const nz = vz / len;
+      // Subtle asymmetric packing + cupped palm flats + organic micro-lumps
+      const asym = 1.0 + 0.045 * nx * ny - 0.032 * nz * nz;
       const lump =
-        1.0 +
-        0.075 * Math.sin(nx * 5.2 + ny * 3.7) * Math.cos(nz * 4.9 - nx * 2.4) +
-        0.045 * Math.sin(ny * 8.1 - nz * 6.3);
-      posAttr.setXYZ(i, vx * lump, vy * lump, vz * lump);
+        0.072 * Math.sin(nx * 5.4 + ny * 3.9) * Math.cos(nz * 5.1 - nx * 2.6) +
+        0.042 * Math.sin(ny * 8.7 - nz * 6.9 + nx * 3.1) +
+        0.022 * Math.cos(nx * 14.2 + nz * 12.6 - ny * 11.4);
+      const scale = asym + lump;
+      posAttr.setXYZ(i, vx * scale, vy * scale, vz * scale);
     }
   }
   posAttr.needsUpdate = true;
@@ -562,40 +565,59 @@ export class HandheldPropsAndSnowballs {
     const uTime = this.shaders.uniforms.time;
     const uAmbient = this.shaders.uniforms.ambientTint;
 
-    // 1a. Deep burgundy glazed stoneware ceramic material (TSL MeshStandardNodeMaterial)
+    // 1a. Kiln-fired glazed stoneware Glühwein mug (TSL MeshStandardNodeMaterial)
     const ceramicMat = this.registerMat(new THREE.MeshStandardNodeMaterial());
     ceramicMat.name = 'GluhweinBurgundyCeramicTSL';
-    ceramicMat.metalness = 0.06;
-    ceramicMat.envMapIntensity = 1.45;
+    ceramicMat.metalness = 0.05;
+    ceramicMat.envMapIntensity = 1.65;
     ceramicMat.side = THREE.FrontSide;
 
-    // Hand-thrown glaze tonal gradient (deep claret base -> glossy burgundy shoulder)
+    // Hand-thrown potter's wheel bands, kiln mineral glaze speckle & unglazed raw stoneware foot
     const hNorm = clamp(positionLocal.y.add(0.056).div(0.112), 0.0, 1.0);
-    const wheelBand = sin(positionLocal.y.mul(220.0)).mul(0.025);
-    const glazeDark = vec3(0.16, 0.02, 0.042);
-    const glazeMid = vec3(0.37, 0.048, 0.092);
-    const glazeHighlight = vec3(0.5, 0.088, 0.138);
-    const ceramicTone = mix(
-      mix(glazeDark, glazeMid, smoothstep(0.05, 0.58, hNorm)),
-      glazeHighlight,
-      smoothstep(0.62, 0.96, hNorm),
+    const unglazedFoot = float(1.0).sub(smoothstep(0.05, 0.13, hNorm));
+    const wheelBand = sin(positionLocal.y.mul(235.0)).mul(0.022);
+    const glazeSpeck = sin(
+      positionLocal.x.mul(185.0).add(positionLocal.z.mul(165.0)),
+    )
+      .mul(cos(positionLocal.y.mul(210.0).sub(positionLocal.x.mul(130.0))))
+      .mul(0.5)
+      .add(0.5);
+    const rimDrip = smoothstep(0.82, 0.98, hNorm);
+
+    const rawClayFoot = vec3(0.28, 0.2, 0.145);
+    const glazeDark = vec3(0.055, 0.006, 0.009);
+    const glazeMid = vec3(0.16, 0.014, 0.019);
+    const glazeLip = vec3(0.26, 0.032, 0.035);
+    const glazedTone = mix(
+      mix(glazeDark, glazeMid, smoothstep(0.08, 0.56, hNorm)),
+      glazeLip,
+      rimDrip.mul(0.65).add(smoothstep(0.66, 0.96, hNorm).mul(0.28)),
+    ).mul(float(0.94).add(glazeSpeck.mul(0.12)).add(wheelBand));
+    ceramicMat.colorNode = mix(glazedTone, rawClayFoot, unglazedFoot);
+
+    // Rich glossy vitreous glaze sheen (roughness 0.12..0.24) vs tactile matte stoneware base (0.76)
+    const glazeRough = clamp(
+      float(0.22)
+        .sub(smoothstep(0.2, 0.88, hNorm).mul(0.085))
+        .sub(glazeSpeck.mul(0.028))
+        .sub(wheelBand.mul(0.45)),
+      0.11,
+      0.29,
     );
-    ceramicMat.colorNode = ceramicTone.mul(float(1.0).add(wheelBand));
-    ceramicMat.roughnessNode = clamp(
-      float(0.22).sub(smoothstep(0.25, 0.88, hNorm).mul(0.075)).sub(wheelBand.mul(0.5)),
-      0.12,
-      0.34,
-    );
+    ceramicMat.roughnessNode = mix(glazeRough, float(0.76), unglazedFoot);
 
     const mugViewDir = normalize(positionView.negate());
     const mugNdotV = max(dot(normalize(normalView), mugViewDir), 0.0);
     const mugFresnel = float(1.0).sub(mugNdotV);
     const mugRim = mugFresnel.mul(mugFresnel).mul(mugFresnel);
+    const glazeClearcoatGlint = mugRim
+      .mul(float(1.0).sub(unglazedFoot))
+      .mul(float(0.62).add(rimDrip.mul(0.38)));
     ceramicMat.emissiveNode = uAmbient.rgb
-      .mul(mugRim)
-      .mul(0.18)
-      .add(vec3(0.14, 0.042, 0.028).mul(mugFresnel.mul(mugFresnel)).mul(0.52))
-      .add(vec3(0.045, 0.01, 0.014));
+      .mul(glazeClearcoatGlint)
+      .mul(0.16)
+      .add(vec3(0.1, 0.034, 0.014).mul(mugFresnel.mul(mugFresnel)).mul(0.42))
+      .add(vec3(0.012, 0.002, 0.002));
 
     // Turned stoneware profile (outer foot -> curved belly -> flared lip -> inner cavity)
     const profilePoints: THREE.Vector2[] = [
@@ -700,11 +722,11 @@ export class HandheldPropsAndSnowballs {
     const rippleB = sin(wineR.mul(16.0).sub(uTime.mul(2.4))).mul(0.5);
     const liquidWave = rippleA.mul(0.6).add(rippleB.mul(0.4));
 
-    const deepGarnet = vec3(0.11, 0.008, 0.02);
-    const warmRuby = vec3(0.36, 0.024, 0.058);
+    const deepGarnet = vec3(0.045, 0.002, 0.004);
+    const warmRuby = vec3(0.16, 0.009, 0.011);
     wineMat.colorNode = mix(warmRuby, deepGarnet, smoothstep(0.18, 0.96, wineR));
     wineMat.roughnessNode = clamp(
-      float(0.09).add(liquidWave.mul(0.025)),
+      float(0.085).add(liquidWave.mul(0.025)),
       0.05,
       0.16,
     );
@@ -713,12 +735,12 @@ export class HandheldPropsAndSnowballs {
     const wineNdotV = max(dot(normalize(normalView), wineViewDir), 0.0);
     const wineFresnel = float(1.0).sub(wineNdotV);
     const shimmerGlint = clamp(liquidWave.mul(0.5).add(0.5), 0.0, 1.0);
-    wineMat.emissiveNode = vec3(0.24, 0.025, 0.042)
+    wineMat.emissiveNode = vec3(0.095, 0.008, 0.009)
       .mul(float(1.0).sub(wineR.mul(0.55)))
       .add(
-        vec3(0.45, 0.16, 0.06)
+        vec3(0.26, 0.085, 0.025)
           .mul(wineFresnel.mul(wineFresnel))
-          .mul(float(0.32).add(shimmerGlint.mul(0.28))),
+          .mul(float(0.28).add(shimmerGlint.mul(0.24))),
       );
 
     const wineGeo = this.registerGeo(new THREE.CircleGeometry(0.0368, 28));
@@ -853,42 +875,55 @@ export class HandheldPropsAndSnowballs {
     const rx = positionLocal.x.mul(cRot).sub(positionLocal.y.mul(sRot));
     const ry = positionLocal.x.mul(sRot).add(positionLocal.y.mul(cRot));
 
-    // In cameraGroup space, XY quad naturally billboards straight toward the camera!
+    // In cameraGroup space, softly elongated vertical XY quad curls like rising vapor wisps
     mat.positionNode = aSteamPos.add(
-      vec3(rx.mul(aSteamMeta.x), ry.mul(aSteamMeta.x), float(0.0)),
+      vec3(
+        rx.mul(aSteamMeta.x).mul(0.86),
+        ry.mul(aSteamMeta.x).mul(1.26),
+        float(0.0),
+      ),
     );
 
     const vAlpha = varying(aSteamMeta.y, 'vMugSteamAlpha');
     const vSeed = varying(aSteamMeta.w, 'vMugSteamSeed');
 
-    // Organic soft multi-lobe curling vapor cloud (zero hard quad edges)
+    // Organic soft multi-lobe curling vapor tendril (zero hard quad edges)
     const p = uv().sub(0.5).mul(2.0);
     const t = this.shaders.uniforms.time;
-    const swirlX = sin(p.y.mul(2.8).sub(t.mul(1.4)).add(vSeed.mul(12.0))).mul(0.16);
-    const swirlY = cos(p.x.mul(2.4).add(t.mul(1.1)).add(vSeed.mul(9.0))).mul(0.12);
+    const swirlX = sin(p.y.mul(3.4).sub(t.mul(1.65)).add(vSeed.mul(14.0)))
+      .mul(0.22)
+      .add(cos(p.y.mul(6.2).sub(t.mul(2.4)).add(vSeed.mul(7.0))).mul(0.08));
+    const swirlY = cos(p.x.mul(2.6).add(t.mul(1.15)).add(vSeed.mul(9.0))).mul(0.12);
     const q = p.add(vec2(swirlX, swirlY));
 
     const r2Core = dot(q, q);
-    const lobeA = dot(q.sub(vec2(0.24, 0.16)), q.sub(vec2(0.24, 0.16)));
-    const lobeB = dot(q.sub(vec2(-0.24, -0.1)), q.sub(vec2(-0.24, -0.1)));
+    const lobeA = dot(q.sub(vec2(0.2, 0.24)), q.sub(vec2(0.2, 0.24)));
+    const lobeB = dot(q.sub(vec2(-0.22, -0.14)), q.sub(vec2(-0.22, -0.14)));
+    const lobeC = dot(q.sub(vec2(0.06, -0.32)), q.sub(vec2(0.06, -0.32)));
     const c0 = max(float(0.0), float(1.0).sub(r2Core));
-    const c1 = max(float(0.0), float(1.0).sub(lobeA.mul(1.45)));
-    const c2 = max(float(0.0), float(1.0).sub(lobeB.mul(1.45)));
+    const c1 = max(float(0.0), float(1.0).sub(lobeA.mul(1.55)));
+    const c2 = max(float(0.0), float(1.0).sub(lobeB.mul(1.55)));
+    const c3 = max(float(0.0), float(1.0).sub(lobeC.mul(1.75)));
     const cloud = clamp(
-      c0.mul(c0).mul(0.72).add(c1.mul(c1).mul(0.36)).add(c2.mul(c2).mul(0.34)),
+      c0
+        .mul(c0)
+        .mul(0.62)
+        .add(c1.mul(c1).mul(0.36))
+        .add(c2.mul(c2).mul(0.34))
+        .add(c3.mul(c3).mul(0.24)),
       0.0,
       1.0,
     );
     // Feathered outer circular vignette guarantees zero square clipping
     const edgeMask = max(float(0.0), float(1.0).sub(dot(p, p)));
-    const feather = edgeMask.mul(edgeMask);
+    const feather = edgeMask.mul(edgeMask).mul(edgeMask);
     const density = cloud.mul(feather);
 
-    // Warm spiced lantern glow at lower base transitioning to frosty vapor higher up
-    const warmSteam = vec3(1.0, 0.94, 0.85);
-    const coolSteam = vec3(0.92, 0.95, 1.0);
+    // Warm spiced-lantern glow near mug rim transitioning to silky cool vapor higher up
+    const warmSteam = vec3(1.0, 0.93, 0.82);
+    const coolSteam = vec3(0.9, 0.94, 1.0);
     mat.colorNode = mix(warmSteam, coolSteam, smoothstep(-0.6, 0.8, p.y));
-    mat.opacityNode = clamp(density.mul(vAlpha), 0.0, 0.42);
+    mat.opacityNode = clamp(density.mul(vAlpha), 0.0, 0.4);
 
     const mesh = new THREE.InstancedMesh(geo, mat, MUG_STEAM_COUNT);
     mesh.name = 'GluhweinSteamPuffsMesh';
@@ -1070,28 +1105,39 @@ export class HandheldPropsAndSnowballs {
     const mat = this.registerMat(new THREE.MeshStandardNodeMaterial());
     mat.name = 'ThrownSnowballTSL';
     mat.metalness = 0.0;
-    mat.roughness = 0.72;
-    mat.envMapIntensity = 1.25;
+    mat.envMapIntensity = 1.15;
 
-    // Crisp winter packed-snow shading + sparkling icy moonlight rim so flying balls read clearly
-    const grain = sin(positionLocal.x.mul(52.0).add(positionLocal.y.mul(41.0)))
-      .mul(cos(positionLocal.z.mul(56.0).sub(positionLocal.y.mul(33.0))))
+    // Multi-frequency hand-packed snow grain relief + recessed icy shadows + fine frost twinkle
+    const grainCoarse = sin(positionLocal.x.mul(48.0).add(positionLocal.y.mul(39.0)))
+      .mul(cos(positionLocal.z.mul(52.0).sub(positionLocal.y.mul(31.0))))
       .mul(0.5)
       .add(0.5);
+    const grainFine = sin(positionLocal.x.mul(135.0).sub(positionLocal.z.mul(122.0)))
+      .mul(cos(positionLocal.y.mul(140.0).add(positionLocal.x.mul(98.0))))
+      .mul(0.5)
+      .add(0.5);
+    const packedGrain = grainCoarse.mul(0.62).add(grainFine.mul(0.38));
+
     mat.colorNode = mix(
-      vec3(0.87, 0.93, 0.99),
-      vec3(0.99, 1.0, 1.0),
-      grain.mul(0.45).add(0.55),
+      vec3(0.78, 0.87, 0.97),
+      vec3(0.98, 0.995, 1.0),
+      packedGrain.mul(0.58).add(0.42),
     );
+    mat.roughnessNode = mix(float(0.86), float(0.62), grainFine);
 
     const viewDir = normalize(cameraPosition.sub(positionWorld));
-    const ndotv = max(dot(normalize(normalWorld), viewDir), 0.0);
+    const nW = normalize(normalWorld);
+    const ndotv = max(dot(nW, viewDir), 0.0);
     const rim = float(1.0).sub(ndotv);
-    const topGlow = max(normalWorld.y, 0.0);
+    const topGlow = max(nW.y, 0.0);
+    const crystalSpark = smoothstep(0.86, 0.99, grainFine)
+      .mul(float(0.45).add(rim.mul(0.55)))
+      .mul(this.shaders.uniforms.snowSparkle);
     mat.emissiveNode = this.shaders.uniforms.ambientTint.rgb
       .mul(rim.mul(rim))
-      .mul(0.45)
-      .add(vec3(0.16, 0.2, 0.28).mul(float(0.35).add(topGlow.mul(0.45))));
+      .mul(0.36)
+      .add(vec3(0.14, 0.18, 0.25).mul(float(0.3).add(topGlow.mul(0.4))))
+      .add(vec3(0.55, 0.65, 0.8).mul(crystalSpark));
 
     const mesh = new THREE.InstancedMesh(geo, mat, SNOWBALL_POOL_SIZE);
     mesh.name = 'SnowballProjectilePoolMesh';
@@ -1398,20 +1444,22 @@ export class HandheldPropsAndSnowballs {
     speedScale: number,
     addWarmBrassGlint: boolean,
   ): void {
-    for (let i = 0; i < count; i++) {
+    // 1. Crisp flying packed-snow chunks (heavier ballistic scatter on impact)
+    const chunkCount = Math.max(6, Math.round(count * 0.55));
+    for (let i = 0; i < chunkCount; i++) {
       const theta = Math.random() * Math.PI * 2;
-      const upBias = 0.25 + Math.random() * 0.85;
-      const speed = (1.1 + Math.random() * 2.8) * speedScale;
+      const upBias = 0.25 + Math.random() * 0.82;
+      const speed = (1.35 + Math.random() * 3.1) * speedScale;
       const horiz = Math.sqrt(Math.max(0.05, 1.0 - upBias * upBias * 0.45));
       const vx = Math.cos(theta) * horiz * speed;
-      const vy = (0.75 + Math.random() * 2.45) * speedScale;
+      const vy = (0.95 + Math.random() * 2.6) * speedScale;
       const vz = Math.sin(theta) * horiz * speed;
 
       const isGoldenGlint = addWarmBrassGlint && i < 3;
       const isCoolFlake = !isGoldenGlint && i % 3 === 0;
       const r = isGoldenGlint ? 1.0 : isCoolFlake ? 0.84 : 0.96;
-      const g = isGoldenGlint ? 0.92 : isCoolFlake ? 0.92 : 0.98;
-      const b = isGoldenGlint ? 0.72 : 1.0;
+      const g = isGoldenGlint ? 0.9 : isCoolFlake ? 0.92 : 0.98;
+      const b = isGoldenGlint ? 0.68 : 1.0;
 
       this.spawnPowderParticle(
         0,
@@ -1421,15 +1469,44 @@ export class HandheldPropsAndSnowballs {
         vx,
         vy,
         vz,
-        0.045 + Math.random() * 0.04,
-        0.095 + Math.random() * 0.075,
-        0.38 + Math.random() * 0.34,
+        0.028 + Math.random() * 0.032,
+        0.05 + Math.random() * 0.04,
+        0.34 + Math.random() * 0.28,
         r,
         g,
         b,
-        0.86,
-        -7.2,
-        2.6,
+        0.9,
+        -9.4,
+        1.8,
+      );
+    }
+
+    // 2. Soft billowing snow-puff powder cloud hanging gently in the cold night air
+    const puffCount = Math.max(8, Math.round(count * 0.85));
+    for (let i = 0; i < puffCount; i++) {
+      const theta = Math.random() * Math.PI * 2;
+      const speed = (0.45 + Math.random() * 1.45) * speedScale;
+      const vx = Math.cos(theta) * speed;
+      const vy = (0.35 + Math.random() * 1.15) * speedScale;
+      const vz = Math.sin(theta) * speed;
+
+      this.spawnPowderParticle(
+        1,
+        x + (Math.random() - 0.5) * 0.14,
+        y + (Math.random() - 0.5) * 0.1,
+        z + (Math.random() - 0.5) * 0.14,
+        vx,
+        vy,
+        vz,
+        0.075 + Math.random() * 0.055,
+        0.24 + Math.random() * 0.16,
+        0.52 + Math.random() * 0.38,
+        0.92,
+        0.96,
+        1.0,
+        0.52,
+        -1.6,
+        3.8,
       );
     }
   }

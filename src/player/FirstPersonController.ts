@@ -27,9 +27,10 @@ const SPAWN_Z = 14.5;
 const WALK_SPEED = 2.75; // m/s
 const JOG_SPEED = 4.9; // m/s
 const CARRIAGE_WALK_SPEED = 1.65; // m/s inside passenger carriage
-const MOVE_ACCEL_RATE = 11.0; // exponential acceleration factor
-const SNOW_DAMP_RATE = 7.5; // crisp snowy deceleration damping
-const GROUND_FOLLOW_RATE = 16.0;
+const MOVE_ACCEL_RATE = 9.6; // smooth weighted acceleration factor
+const COBBLE_DAMP_RATE = 9.2; // crisp firm cobblestone/wood stopping traction
+const SNOW_DAMP_RATE = 6.8; // cushioned powdery snow deceleration
+const GROUND_FOLLOW_RATE = 15.0;
 
 const PLAYER_RADIUS = 0.42; // m capsule radius
 const PLAYER_RADIUS_SQ = PLAYER_RADIUS * PLAYER_RADIUS;
@@ -38,11 +39,19 @@ const EYE_HEIGHT = 1.68; // m eye level above feet
 const PLAZA_BOUND = 27.5; // m half-extent [-27.5, 27.5]
 const COLLISION_PASSES = 3;
 
-// Stride, head-bob, and footsteps
+// Organic figure-8 stride, head-bob, idle breathing, landing cushion & footsteps
 const STRIDE_LENGTH = 1.45; // m per footstep
-const HEAD_BOB_VERTICAL_WALK = 0.032; // m
-const HEAD_BOB_VERTICAL_JOG = 0.052; // m
-const HEAD_BOB_LATERAL = 0.015; // m
+const HEAD_BOB_VERTICAL_WALK = 0.029; // m
+const HEAD_BOB_VERTICAL_JOG = 0.048; // m
+const HEAD_BOB_LATERAL_WALK = 0.014; // m
+const HEAD_BOB_LATERAL_JOG = 0.021; // m
+const HEAD_BOB_ROLL_WALK = 0.0052; // rad subtle stance-foot lean
+const HEAD_BOB_ROLL_JOG = 0.0092; // rad
+const HEAD_BOB_PITCH_WALK = 0.0032; // rad subtle stride nod
+const HEAD_BOB_PITCH_JOG = 0.0055; // rad
+const IDLE_BREATH_RATE = 1.48; // rad/s (~4.25s natural winter breath cycle)
+const LANDING_SPRING_K = 115.0;
+const LANDING_SPRING_DAMP = 18.5;
 
 // Look controls
 const MAX_PITCH_RAD = THREE.MathUtils.degToRad(82);
@@ -117,11 +126,16 @@ export class FirstPersonController {
   private playerPitch = 0;
   private currentSpeed = 0;
 
-  // Head-bob & footstep state
+  // Head-bob, idle breathing, momentum ramp, landing cushion & footstep state
   private headBobEnabled = true;
   private stridePhase = 0;
   private strideAccum = 0;
   private bobWeight = 0;
+  private breathTime = 0;
+  private moveInputRamp = 0;
+  private landingDip = 0;
+  private landingVel = 0;
+  private prevSampledGroundY = Number.NaN;
 
   // Rideable train state
   private ridingTrain = false;
@@ -499,9 +513,14 @@ export class FirstPersonController {
     this.currentSpeed = 0;
     this.bobWeight = 0;
     this.strideAccum = 0;
+    this.moveInputRamp = 0;
+    this.prevSampledGroundY = this.playerPos.y;
+    // Tactile landing weight cushion when stepping off the Winterbahn carriage onto snow
+    this.landingDip = 0;
+    this.landingVel = this.headBobEnabled ? -0.34 : 0;
 
     if (!this.photoMode.enabled) {
-      this.applyPlayerCameraPose(0, 0);
+      this.applyPlayerCameraPose(0, 0, 0, 0);
     }
 
     this.callbacks.onRideChange?.(false);
@@ -779,6 +798,11 @@ export class FirstPersonController {
 
     const hasInput = moveForward !== 0 || moveRight !== 0;
     if (hasInput) {
+      // Smooth ease-in momentum ramp over the initial ~0.18s so first steps feel grounded & weighted
+      this.moveInputRamp = Math.min(1, this.moveInputRamp + dt * 5.6);
+      const rampEase =
+        this.moveInputRamp * this.moveInputRamp * (3 - 2 * this.moveInputRamp);
+
       // Horizontal forward and right unit vectors from playerYaw
       const sinYaw = Math.sin(this.playerYaw);
       const cosYaw = Math.cos(this.playerYaw);
@@ -790,14 +814,19 @@ export class FirstPersonController {
         .addScaledVector(this.tmpForward, moveForward)
         .addScaledVector(this.tmpRight, moveRight);
 
-      const targetSpeed = sprinting ? JOG_SPEED : WALK_SPEED;
+      const targetSpeed = (sprinting ? JOG_SPEED : WALK_SPEED) * (0.35 + 0.65 * rampEase);
       this.tmpWish.normalize().multiplyScalar(targetSpeed);
     } else {
+      this.moveInputRamp = Math.max(0, this.moveInputRamp - dt * 7.0);
       this.tmpWish.set(0, 0, 0);
     }
 
-    // Smooth exponential acceleration & snowy damping
-    const rate = hasInput ? MOVE_ACCEL_RATE : SNOW_DAMP_RATE;
+    // Surface-aware exponential acceleration & deceleration (crisp cobbles vs cushioned powdery snow)
+    const dampRate =
+      this.cachedGroundSurface === 'cobblestone' || this.cachedGroundSurface === 'wood'
+        ? COBBLE_DAMP_RATE
+        : SNOW_DAMP_RATE;
+    const rate = hasInput ? MOVE_ACCEL_RATE : dampRate;
     const alpha = 1 - Math.exp(-rate * dt);
     this.velocity.x += (this.tmpWish.x - this.velocity.x) * alpha;
     this.velocity.z += (this.tmpWish.z - this.velocity.z) * alpha;
@@ -853,12 +882,46 @@ export class FirstPersonController {
       }
     }
 
-    // Smoothly follow cached sampled ground height
+    // Smoothly follow cached sampled ground height & detect step-downs for landing weight cushion
     this.sampleGroundCached(this.playerPos.x, this.playerPos.z);
+    if (!Number.isNaN(this.prevSampledGroundY)) {
+      const groundDelta = this.cachedGroundHeight - this.prevSampledGroundY;
+      if (groundDelta < -0.025 && this.headBobEnabled) {
+        // Inject gentle proportional knee-cushion velocity when stepping down drifts/curbs
+        this.landingVel = Math.max(
+          -0.42,
+          this.landingVel + Math.max(-0.22, groundDelta * 2.2),
+        );
+      }
+    }
+    this.prevSampledGroundY = this.cachedGroundHeight;
+
     const groundAlpha = 1 - Math.exp(-GROUND_FOLLOW_RATE * dt);
     this.playerPos.y += (this.cachedGroundHeight - this.playerPos.y) * groundAlpha;
 
-    // Measure actual horizontal travel for footsteps & sinusoidal head-bob
+    // Integrate critically-damped landing weight cushion spring
+    if (
+      this.headBobEnabled &&
+      (Math.abs(this.landingDip) > 1e-5 || Math.abs(this.landingVel) > 1e-5)
+    ) {
+      const accel =
+        -LANDING_SPRING_K * this.landingDip - LANDING_SPRING_DAMP * this.landingVel;
+      this.landingVel += accel * dt;
+      this.landingDip = THREE.MathUtils.clamp(
+        this.landingDip + this.landingVel * dt,
+        -0.058,
+        0.014,
+      );
+      if (Math.abs(this.landingDip) < 1e-4 && Math.abs(this.landingVel) < 1e-4) {
+        this.landingDip = 0;
+        this.landingVel = 0;
+      }
+    } else {
+      this.landingDip = 0;
+      this.landingVel = 0;
+    }
+
+    // Measure actual horizontal travel for footsteps & organic figure-8 head-bob
     const stepDx = this.playerPos.x - prevX;
     const stepDz = this.playerPos.z - prevZ;
     const actualDistSq = stepDx * stepDx + stepDz * stepDz;
@@ -866,7 +929,7 @@ export class FirstPersonController {
     const actualSpeed = dt > 1e-5 ? actualDist / dt : 0;
     this.currentSpeed = actualSpeed;
 
-    // Surface-aware footsteps every ~1.45m stride (reusing footstepEvent in place)
+    // Surface-aware footsteps every ~1.45m stride synchronized with figure-8 heel-strike valley
     if (actualDist > 1e-5) {
       this.stridePhase += (actualDist / STRIDE_LENGTH) * Math.PI;
       this.strideAccum += actualDist;
@@ -881,11 +944,12 @@ export class FirstPersonController {
       }
     }
 
-    // Smoothly blend sinusoidal head-bobbing
+    // Smoothly crossfade between organic figure-8 walking gait and gentle idle breathing sway
+    this.breathTime += dt;
     const targetBobWeight = this.headBobEnabled
-      ? THREE.MathUtils.clamp(actualSpeed / WALK_SPEED, 0, 1.35)
+      ? THREE.MathUtils.clamp(actualSpeed / WALK_SPEED, 0, 1.32)
       : 0;
-    const bobAlpha = 1 - Math.exp(-10 * dt);
+    const bobAlpha = 1 - Math.exp(-8.5 * dt);
     this.bobWeight += (targetBobWeight - this.bobWeight) * bobAlpha;
 
     const sprintBlend = THREE.MathUtils.clamp(
@@ -898,12 +962,47 @@ export class FirstPersonController {
       HEAD_BOB_VERTICAL_JOG,
       sprintBlend,
     );
-    const bobY =
-      Math.sin(this.stridePhase * 2 - Math.PI * 0.5) * bobAmpY * this.bobWeight;
-    const bobX =
-      Math.sin(this.stridePhase) * HEAD_BOB_LATERAL * this.bobWeight;
+    const bobAmpX = THREE.MathUtils.lerp(
+      HEAD_BOB_LATERAL_WALK,
+      HEAD_BOB_LATERAL_JOG,
+      sprintBlend,
+    );
+    const bobAmpRoll = THREE.MathUtils.lerp(
+      HEAD_BOB_ROLL_WALK,
+      HEAD_BOB_ROLL_JOG,
+      sprintBlend,
+    );
+    const bobAmpPitch = THREE.MathUtils.lerp(
+      HEAD_BOB_PITCH_WALK,
+      HEAD_BOB_PITCH_JOG,
+      sprintBlend,
+    );
 
-    this.applyPlayerCameraPose(bobX, bobY);
+    // Natural asymmetric vertical gait (cushioned heel-strike trough + smooth mid-stance rise)
+    const verticalWave =
+      Math.sin(this.stridePhase * 2 - Math.PI * 0.5) +
+      0.14 * Math.sin(this.stridePhase * 4 - Math.PI * 0.5);
+    const walkBobY = verticalWave * bobAmpY * this.bobWeight;
+    const walkBobX = Math.sin(this.stridePhase) * bobAmpX * this.bobWeight;
+    const walkRoll = -Math.cos(this.stridePhase) * bobAmpRoll * this.bobWeight;
+    const walkPitch = Math.sin(this.stridePhase * 2) * bobAmpPitch * this.bobWeight;
+
+    // Gentle calm breathing sway fading smoothly in when idle (disabled when headBobEnabled is false)
+    const idleWeight = this.headBobEnabled
+      ? Math.max(0, 1 - this.bobWeight * 1.45)
+      : 0;
+    const breathRad = this.breathTime * IDLE_BREATH_RATE;
+    const breathY = Math.sin(breathRad) * 0.0042 * idleWeight;
+    const breathX = Math.sin(breathRad * 0.5 + 0.7) * 0.0018 * idleWeight;
+    const breathPitch = Math.sin(breathRad - 0.35) * 0.0009 * idleWeight;
+    const breathRoll = Math.cos(breathRad * 0.5) * 0.0007 * idleWeight;
+
+    const totalBobX = walkBobX + breathX;
+    const totalBobY = walkBobY + breathY + this.landingDip;
+    const totalPitchOffset = walkPitch + breathPitch + this.landingDip * 0.35;
+    const totalRoll = walkRoll + breathRoll;
+
+    this.applyPlayerCameraPose(totalBobX, totalBobY, totalPitchOffset, totalRoll);
   }
 
   private updateRidingTrain(
@@ -992,20 +1091,26 @@ export class FirstPersonController {
       }
     }
 
-    // Subtle head-bob from pacing inside the carriage
+    // Subtle figure-8 head-bob from pacing inside the carriage + gentle idle breath
+    this.breathTime += dt;
     const targetBob = this.headBobEnabled
       ? THREE.MathUtils.clamp(localSpeed / WALK_SPEED, 0, 0.7)
       : 0;
-    const bobAlpha = 1 - Math.exp(-10 * dt);
+    const bobAlpha = 1 - Math.exp(-9.0 * dt);
     this.bobWeight += (targetBob - this.bobWeight) * bobAlpha;
 
+    const idleWeight = this.headBobEnabled
+      ? Math.max(0, 1 - this.bobWeight * 1.6)
+      : 0;
+    const breathY = Math.sin(this.breathTime * IDLE_BREATH_RATE) * 0.0032 * idleWeight;
     const bobY =
       Math.sin(this.stridePhase * 2 - Math.PI * 0.5) *
-      HEAD_BOB_VERTICAL_WALK *
-      0.65 *
-      this.bobWeight;
+        HEAD_BOB_VERTICAL_WALK *
+        0.65 *
+        this.bobWeight +
+      breathY;
     const bobX =
-      Math.sin(this.stridePhase) * HEAD_BOB_LATERAL * 0.65 * this.bobWeight;
+      Math.sin(this.stridePhase) * HEAD_BOB_LATERAL_WALK * 0.65 * this.bobWeight;
 
     this.applyCarriageCameraPose(carriageMatrix, bobX, bobY);
   }
@@ -1400,7 +1505,12 @@ export class FirstPersonController {
       .applyMatrix4(carriageMatrix);
   }
 
-  private applyPlayerCameraPose(bobRight: number, bobUp: number): void {
+  private applyPlayerCameraPose(
+    bobRight: number,
+    bobUp: number,
+    pitchOffset = 0,
+    rollOffset = 0,
+  ): void {
     const cosYaw = Math.cos(this.playerYaw);
     const sinYaw = Math.sin(this.playerYaw);
     this.camera.position.set(
@@ -1408,7 +1518,12 @@ export class FirstPersonController {
       this.playerPos.y + EYE_HEIGHT + bobUp,
       this.playerPos.z - sinYaw * bobRight,
     );
-    this.camera.rotation.set(this.playerPitch, this.playerYaw, 0);
+    const pitch = THREE.MathUtils.clamp(
+      this.playerPitch + pitchOffset,
+      -MAX_PITCH_RAD,
+      MAX_PITCH_RAD,
+    );
+    this.camera.rotation.set(pitch, this.playerYaw, rollOffset);
   }
 
   private applyCarriageCameraPose(

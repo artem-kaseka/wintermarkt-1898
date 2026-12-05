@@ -71,9 +71,9 @@ export interface SnowmanCheerResult {
 // ---------------------------------------------------------------------------
 
 const MAX_DT = 0.08;
-const PARTICLE_COUNT = 120;
+const PARTICLE_COUNT = 168;
 const SPLINE_SAMPLES = 96;
-const FAR_THROTTLE_DIST_SQ = 26 * 26;
+const FAR_THROTTLE_DIST_SQ = 22 * 22;
 const HEIGHT_GRID_MIN = -15;
 const HEIGHT_GRID_MAX = 15;
 const HEIGHT_GRID_SIZE = 31; // 1.0m spacing covering [-15, 15]
@@ -153,6 +153,12 @@ interface SharedGeometries {
   bootLathe: THREE.BufferGeometry;
   sleighRunner: THREE.BufferGeometry;
   sleighSidePanel: THREE.BufferGeometry;
+  sleighBrassCoping: THREE.BufferGeometry;
+  sleighGarlandCore: THREE.BufferGeometry;
+  snowballOrganic: THREE.BufferGeometry;
+  snowBaseDrift: THREE.BufferGeometry;
+  carrotOrganic: THREE.BufferGeometry;
+  gnarledTwigArm: THREE.BufferGeometry;
   all: THREE.BufferGeometry[];
 }
 
@@ -677,6 +683,173 @@ function createSharedGeometries(): SharedGeometries {
   sleighSideRaw.rotateY(-Math.PI * 0.5); // map shape +X -> +Z forward, extrusion depth -> X
   const sleighSidePanel = toNonIndexedClean(sleighSideRaw);
 
+  // Continuous curved antique brass coping rail tracing the EXACT upper scrolled rim of sleighSidePanel (zero stray spears!)
+  const copingCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.62, 0.87),
+    new THREE.Vector3(0, 0.67, 0.76),
+    new THREE.Vector3(0, 0.50, 0.45),
+    new THREE.Vector3(0, 0.365, 0.16),
+    new THREE.Vector3(0, 0.44, -0.18),
+    new THREE.Vector3(0, 0.64, -0.46),
+    new THREE.Vector3(0, 0.80, -0.70),
+    new THREE.Vector3(0, 0.82, -0.85),
+  ]);
+  const sleighBrassCoping = toNonIndexedClean(
+    new THREE.TubeGeometry(copingCurve, 26, 0.017, 6, false),
+  );
+
+  // Soft curved braided evergreen pine swag hugging exterior sleigh side panel cleanly (no angular spiky cones!)
+  const swagCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.64, -0.62),
+    new THREE.Vector3(0, 0.54, -0.34),
+    new THREE.Vector3(0, 0.48, 0.0),
+    new THREE.Vector3(0, 0.53, 0.34),
+    new THREE.Vector3(0, 0.61, 0.60),
+  ]);
+  const swagRaw = new THREE.TubeGeometry(swagCurve, 24, 0.036, 7, false);
+  {
+    // Organic needle-bough fullness taper (plumper near center swag & gentle pinched ends, rippled bough contour)
+    const posAttr = swagRaw.getAttribute('position') as THREE.BufferAttribute;
+    const uvAttr = swagRaw.getAttribute('uv') as THREE.BufferAttribute;
+    const normAttr = swagRaw.getAttribute('normal') as THREE.BufferAttribute;
+    for (let vi = 0; vi < posAttr.count; vi++) {
+      const u = uvAttr.getX(vi);
+      const v = uvAttr.getY(vi);
+      const endTaper = Math.sin(u * Math.PI);
+      const fluff =
+        Math.sin(u * 42.0 + v * 12.5) * 0.008 +
+        Math.cos(u * 24.0 - v * 18.8) * 0.006;
+      const radialDelta = (endTaper * 0.014 - 0.010) + fluff;
+      posAttr.setXYZ(
+        vi,
+        posAttr.getX(vi) + normAttr.getX(vi) * radialDelta * 0.65,
+        posAttr.getY(vi) + normAttr.getY(vi) * radialDelta,
+        posAttr.getZ(vi) + normAttr.getZ(vi) * radialDelta,
+      );
+    }
+    posAttr.needsUpdate = true;
+    swagRaw.computeVertexNormals();
+  }
+  const sleighGarlandCore = toNonIndexedClean(swagRaw);
+
+  // Organic hand-packed uneven snowball (soft pat indentations, natural gravity-flattened base, zero perfect-sphere look!)
+  const snowballRaw = new THREE.SphereGeometry(1, 16, 12);
+  {
+    const posAttr = snowballRaw.getAttribute('position') as THREE.BufferAttribute;
+    for (let vi = 0; vi < posAttr.count; vi++) {
+      const px = posAttr.getX(vi);
+      const py = posAttr.getY(vi);
+      const pz = posAttr.getZ(vi);
+      const bump =
+        Math.sin(px * 4.3 + py * 3.1 + 0.7) * Math.cos(pz * 3.9 - py * 2.4) * 0.052 +
+        Math.sin(pz * 6.7 - px * 5.2 + py * 4.1) * 0.026 +
+        Math.cos(px * 9.1 + pz * 8.4) * 0.012;
+      // Gently flatten underside so packed snow tiers seat solidly with realistic weight
+      const flatBottom = py < -0.52 ? (py + 0.52) * 0.16 : 0;
+      const radial = 1.0 + bump;
+      posAttr.setXYZ(vi, px * radial, py * radial - flatBottom, pz * radial);
+    }
+    posAttr.needsUpdate = true;
+    snowballRaw.computeVertexNormals();
+  }
+  const snowballOrganic = toNonIndexedClean(snowballRaw);
+
+  // Soft wind-sculpted ground snowdrift collar blending snowman base naturally into plaza snow
+  const snowBaseRaw = new THREE.SphereGeometry(1, 14, 6, 0, Math.PI * 2, 0, Math.PI * 0.5);
+  {
+    const posAttr = snowBaseRaw.getAttribute('position') as THREE.BufferAttribute;
+    for (let vi = 0; vi < posAttr.count; vi++) {
+      const px = posAttr.getX(vi);
+      const py = posAttr.getY(vi);
+      const pz = posAttr.getZ(vi);
+      const ang = Math.atan2(pz, px);
+      const drift = 1.0 + Math.sin(ang * 3.0 + 0.5) * 0.09 + Math.cos(ang * 5.0 - 0.8) * 0.05;
+      posAttr.setXYZ(vi, px * drift, py * (0.94 + Math.sin(ang * 2.0) * 0.08), pz * drift);
+    }
+    posAttr.needsUpdate = true;
+    snowBaseRaw.computeVertexNormals();
+  }
+  const snowBaseDrift = toNonIndexedClean(snowBaseRaw);
+
+  // Sculpted bumpy organic carrot nose (LatheGeometry with root growth rings & slight crooked tip!)
+  const carrotPts: Array<[number, number]> = [];
+  for (let ci = 0; ci <= 12; ci++) {
+    const t = ci / 12; // 0 = base at y=-0.5, 1 = tip at y=+0.5
+    const y = -0.5 + t;
+    const baseTap = Math.pow(1 - t, 0.82);
+    const ringRipple = t > 0.05 && t < 0.92 ? 1.0 + Math.sin(t * Math.PI * 11.0) * 0.075 : 1.0;
+    const rad = ci === 0 ? 0.004 : ci === 12 ? 0.004 : Math.max(0.06, baseTap * ringRipple);
+    carrotPts.push([rad, y]);
+  }
+  const carrotOrganic = makeLathe(carrotPts, 10);
+  {
+    const posAttr = carrotOrganic.getAttribute('position') as THREE.BufferAttribute;
+    for (let vi = 0; vi < posAttr.count; vi++) {
+      const px = posAttr.getX(vi);
+      const py = posAttr.getY(vi);
+      const pz = posAttr.getZ(vi);
+      const t = THREE.MathUtils.clamp(py + 0.5, 0, 1);
+      // Slight natural organic crook & bumpy carrot surface
+      const crookX = t * t * 0.14;
+      const crookZ = Math.sin(t * Math.PI) * 0.08;
+      const lump = 1.0 + Math.sin(py * 19.0 + Math.atan2(pz, px) * 2.0) * 0.06;
+      posAttr.setXYZ(vi, px * lump + crookX, py, pz * lump + crookZ);
+    }
+    posAttr.needsUpdate = true;
+    carrotOrganic.computeVertexNormals();
+  }
+
+  // Gnarled curved wooden branch segment (origin at shoulder (0,0,0), extends along +X to ~1.0m with natural crook!)
+  const twigCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.0, 0.0, 0.0),
+    new THREE.Vector3(0.24, 0.045, 0.025),
+    new THREE.Vector3(0.52, 0.032, -0.018),
+    new THREE.Vector3(0.78, 0.095, 0.022),
+    new THREE.Vector3(1.0, 0.145, 0.010),
+  ]);
+  const twigSegs = 12;
+  const twigRadSegs = 6;
+  const twigFrames = twigCurve.computeFrenetFrames(twigSegs, false);
+  const twigPts = twigCurve.getPoints(twigSegs);
+  const twigPos: number[] = [];
+  const twigUvs: number[] = [];
+  const twigIdx: number[] = [];
+  for (let i = 0; i <= twigSegs; i++) {
+    const t = i / twigSegs;
+    const knot = 1.0 + Math.sin(t * Math.PI * 5.0) * 0.14;
+    const rad = (0.034 * (1 - t * 0.52)) * knot;
+    const p = twigPts[i];
+    const N = twigFrames.normals[i];
+    const B = twigFrames.binormals[i];
+    for (let j = 0; j <= twigRadSegs; j++) {
+      const a = (j / twigRadSegs) * Math.PI * 2;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      twigPos.push(
+        p.x + rad * (ca * N.x + sa * B.x),
+        p.y + rad * (ca * N.y + sa * B.y),
+        p.z + rad * (ca * N.z + sa * B.z),
+      );
+      twigUvs.push(j / twigRadSegs, t * 2.0);
+    }
+  }
+  const twigStride = twigRadSegs + 1;
+  for (let i = 0; i < twigSegs; i++) {
+    for (let j = 0; j < twigRadSegs; j++) {
+      const a = i * twigStride + j;
+      const b = a + 1;
+      const c = (i + 1) * twigStride + j;
+      const d = c + 1;
+      twigIdx.push(a, b, c, b, d, c);
+    }
+  }
+  const gnarledTwigRaw = new THREE.BufferGeometry();
+  gnarledTwigRaw.setAttribute('position', new THREE.Float32BufferAttribute(twigPos, 3));
+  gnarledTwigRaw.setAttribute('uv', new THREE.Float32BufferAttribute(twigUvs, 2));
+  gnarledTwigRaw.setIndex(twigIdx);
+  gnarledTwigRaw.computeVertexNormals();
+  const gnarledTwigArm = toNonIndexedClean(gnarledTwigRaw);
+
   const all = [
     sphere6,
     sphere8,
@@ -713,6 +886,12 @@ function createSharedGeometries(): SharedGeometries {
     bootLathe,
     sleighRunner,
     sleighSidePanel,
+    sleighBrassCoping,
+    sleighGarlandCore,
+    snowballOrganic,
+    snowBaseDrift,
+    carrotOrganic,
+    gnarledTwigArm,
   ];
 
   return {
@@ -751,6 +930,12 @@ function createSharedGeometries(): SharedGeometries {
     bootLathe,
     sleighRunner,
     sleighSidePanel,
+    sleighBrassCoping,
+    sleighGarlandCore,
+    snowballOrganic,
+    snowBaseDrift,
+    carrotOrganic,
+    gnarledTwigArm,
     all,
   };
 }
@@ -900,6 +1085,10 @@ interface CharacterTexturePack {
   furNormal: THREE.DataTexture;
   furGrain: THREE.DataTexture;
   leatherNormal: THREE.DataTexture;
+  leatherGrain: THREE.DataTexture;
+  skinNormal: THREE.DataTexture;
+  hairNormal: THREE.DataTexture;
+  hairGrain: THREE.DataTexture;
   all: THREE.Texture[];
 }
 
@@ -1098,7 +1287,7 @@ function createCharacterTextures(): CharacterTexturePack {
   };
   const furPack = makeNormalAndGrainFromHeight(size, furHeight, 3.05, 4, 4);
 
-  // 5. Fine pebbled Victorian calfskin leather normal map (boots & Santa's belt)
+  // 5. Fine pebbled & scuffed Victorian calfskin leather normal + grain map (boots & Santa's belt)
   const leatherSize = 128;
   const leatherHeight = (x: number, y: number): number => {
     const cellX = x >> 2;
@@ -1107,11 +1296,37 @@ function createCharacterTextures(): CharacterTexturePack {
     const fy = (y & 3) / 4 - 0.5;
     const d2 = fx * fx + fy * fy;
     const pebble = Math.max(0, 1 - d2 * 3.2) * (0.65 + hash2D(cellX, cellY, 31) * 0.35);
+    const scuff = (smoothNoise2DTiled(x / leatherSize, y / leatherSize, 8, 97) - 0.5) * 0.22;
     const fine = (hash2D(x, y, 47) - 0.5) * 0.12;
-    return THREE.MathUtils.clamp(0.35 + pebble * 0.55 + fine, 0, 1);
+    return THREE.MathUtils.clamp(0.35 + pebble * 0.52 + scuff + fine, 0, 1);
   };
   const leatherPack = makeNormalAndGrainFromHeight(leatherSize, leatherHeight, 1.9, 3, 3);
-  leatherPack.grain.dispose();
+
+  // 6. Subtle organic micro-pore human skin normal map (128x128 lightweight dermal relief)
+  const skinSize = 128;
+  const skinHeight = (x: number, y: number): number => {
+    const u = x / skinSize;
+    const v = y / skinSize;
+    const poreA = smoothNoise2DTiled(u, v, 32, 411) * 0.45;
+    const poreB = smoothNoise2DTiled(u, v, 64, 439) * 0.35;
+    const dimple = Math.max(0, 0.55 - smoothNoise2DTiled(u, v, 48, 463)) * 0.30;
+    return THREE.MathUtils.clamp(0.50 + (poreA + poreB - 0.40) * 0.36 - dimple * 0.25, 0, 1);
+  };
+  const skinPack = makeNormalAndGrainFromHeight(skinSize, skinHeight, 0.95, 5, 5);
+  skinPack.grain.dispose();
+
+  // 7. Directional combed hair strand & fine satin ribbon weave normal + grain maps
+  const hairSize = 128;
+  const hairHeight = (x: number, y: number): number => {
+    const u = x / hairSize;
+    const v = y / hairSize;
+    const wave = smoothNoise2DTiled(u, v, 6, 821) * 0.45;
+    const strandA = Math.sin((u * 46 + wave * 2.2) * Math.PI * 2) * 0.24;
+    const strandB = Math.cos((u * 88 - v * 3 + wave) * Math.PI * 2) * 0.14;
+    const clump = (smoothNoise2DTiled(u, v, 16, 853) - 0.5) * 0.24;
+    return THREE.MathUtils.clamp(0.50 + strandA + strandB + clump, 0, 1);
+  };
+  const hairPack = makeNormalAndGrainFromHeight(hairSize, hairHeight, 1.35, 4, 3);
 
   return {
     woolNormal: woolPack.normal,
@@ -1123,6 +1338,10 @@ function createCharacterTextures(): CharacterTexturePack {
     furNormal: furPack.normal,
     furGrain: furPack.grain,
     leatherNormal: leatherPack.normal,
+    leatherGrain: leatherPack.grain,
+    skinNormal: skinPack.normal,
+    hairNormal: hairPack.normal,
+    hairGrain: hairPack.grain,
     all: [
       woolPack.normal,
       woolPack.grain,
@@ -1133,6 +1352,10 @@ function createCharacterTextures(): CharacterTexturePack {
       furPack.normal,
       furPack.grain,
       leatherPack.normal,
+      leatherPack.grain,
+      skinPack.normal,
+      hairPack.normal,
+      hairPack.grain,
     ],
   };
 }
@@ -1167,103 +1390,150 @@ interface VictorianMaterials {
   burlap: THREE.MeshStandardNodeMaterial;
   pretzelGold: THREE.MeshStandardNodeMaterial;
   paddleWhite: THREE.MeshStandardNodeMaterial;
+  sleighLacquer: THREE.MeshStandardNodeMaterial;
+  sleighWalnut: THREE.MeshStandardNodeMaterial;
+  feltCharcoal: THREE.MeshStandardNodeMaterial;
   texPack: CharacterTexturePack;
   textures: THREE.Texture[];
   all: THREE.Material[];
 }
 
+type WinterTemplateKind = 'wool' | 'velvet' | 'knit' | 'fur' | 'leather' | 'skin';
+
+interface WinterTemplateSet {
+  shaders: TSLShaderBundle;
+  grains: Record<Exclude<WinterTemplateKind, 'skin'>, THREE.Texture>;
+  normals: Record<WinterTemplateKind, THREE.Texture>;
+}
+
+function createWinterTemplateSet(
+  shaders: TSLShaderBundle,
+  texPack: CharacterTexturePack,
+): WinterTemplateSet {
+  return {
+    shaders,
+    grains: {
+      wool: texPack.woolGrain,
+      velvet: texPack.velvetGrain,
+      knit: texPack.knitGrain,
+      fur: texPack.furGrain,
+      leather: texPack.leatherGrain,
+    },
+    normals: {
+      wool: texPack.woolNormal,
+      velvet: texPack.velvetNormal,
+      knit: texPack.knitNormal,
+      fur: texPack.furNormal,
+      leather: texPack.leatherNormal,
+      skin: texPack.skinNormal,
+    },
+  };
+}
+
 function createWinterNodeMaterial(
   name: string,
+  kind: WinterTemplateKind,
   hexColor: number,
   roughness: number,
-  metalness: number,
-  shaders: TSLShaderBundle,
-  rimStrength = 0.08,
+  templateSet: WinterTemplateSet,
+  rimStrength = 0.07,
   opts?: {
-    normalMap?: THREE.Texture;
     normalScale?: number;
-    woolGrain?: THREE.Texture;
     grainRepeat?: [number, number];
     grainContrast?: number;
+    roughVar?: number;
     snowDust?: number;
     warmSkinWrap?: number;
-    velvetTint?: [number, number, number];
-    fuzzTint?: [number, number, number];
+    sheenColor?: number;
+    sheenStrength?: number;
+    sheenRimBoost?: number;
   },
 ): THREE.MeshStandardNodeMaterial {
   const mat = new THREE.MeshStandardNodeMaterial();
   mat.name = name;
   mat.color = new THREE.Color(hexColor);
   mat.roughness = roughness;
-  mat.metalness = metalness;
+  // Unified dielectric metalness = 0.0 + pure uniform() parameters so all materials per class
+  // emit byte-for-byte identical WGSL (1 shared GPU fragment shader, shadow-pass safe!).
+  mat.metalness = 0.0;
   mat.side = THREE.FrontSide;
+  mat.normalMap = templateSet.normals[kind];
+  const ns = opts?.normalScale ?? (kind === 'skin' ? 0.14 : 0.30);
+  mat.normalScale = new THREE.Vector2(ns, ns);
 
-  if (opts?.normalMap) {
-    mat.normalMap = opts.normalMap;
-    const ns = opts.normalScale ?? 0.3;
-    mat.normalScale = new THREE.Vector2(ns, ns);
-  }
-
-  const baseColor = new THREE.Color(hexColor);
-  if (opts?.woolGrain || (opts?.snowDust && opts.snowDust > 0)) {
-    const baseVec = vec3(baseColor.r, baseColor.g, baseColor.b);
-    const [gx, gy] = opts.grainRepeat ?? [6.0, 6.0];
-    const gc = opts.grainContrast ?? 0.24;
-    const grained = opts.woolGrain
-      ? baseVec.mul(texture(opts.woolGrain, uv().mul(vec2(gx, gy))).r.mul(gc).add(1.0 - gc * 0.5))
-      : baseVec;
-    if (opts.snowDust && opts.snowDust > 0) {
-      const snowMask = smoothstep(0.68, 0.96, normalWorld.y)
-        .mul(shaders.uniforms.snowCoverage)
-        .mul(opts.snowDust);
-      mat.colorNode = mix(grained, vec3(0.92, 0.95, 1.0), snowMask);
-    } else {
-      mat.colorNode = grained;
-    }
-  }
-
+  const shaders = templateSet.shaders;
   const viewDir = normalize(cameraPosition.sub(positionWorld));
   const ndotv = max(dot(normalWorld, viewDir), 0.0);
   const oneMinus = float(1.0).sub(ndotv);
-  const rim = oneMinus.mul(oneMinus).mul(oneMinus);
   const sheen = oneMinus.mul(oneMinus);
+  const rim = sheen.mul(oneMinus);
 
-  if (opts?.warmSkinWrap && opts.warmSkinWrap > 0) {
-    // Warm subsurface-tinted winter skin: soft rose-peach lantern forward wrap + translucent edge scatter!
-    const lanternWrap = max(dot(normalWorld, normalize(vec3(0.18, 0.34, 0.85))), 0.0)
-      .mul(0.55)
-      .add(0.45);
-    const sssScatter = vec3(0.20, 0.078, 0.048)
-      .mul(lanternWrap.mul(0.58).add(sheen.mul(0.62)))
-      .mul(opts.warmSkinWrap);
-    const ambientRim = shaders.uniforms.ambientTint.rgb.mul(rim).mul(rimStrength);
-    mat.emissiveNode = ambientRim.add(sssScatter);
-  } else if (opts?.velvetTint) {
-    const [vr, vg, vb] = opts.velvetTint;
-    // Plush velvet pile grazing sheen peaking smoothly along curved sleeve & robe contours
-    const velvetSheen = vec3(vr, vg, vb).mul(sheen.mul(0.85).add(rim.mul(0.35))).mul(0.24);
-    const ambientRim = shaders.uniforms.ambientTint.rgb.mul(rim).mul(rimStrength);
-    mat.emissiveNode = ambientRim.add(velvetSheen);
-  } else if (opts?.fuzzTint) {
-    const [fr, fg, fb] = opts.fuzzTint;
-    const fuzzRim = vec3(fr, fg, fb).mul(sheen).mul(0.14);
-    const ambientRim = shaders.uniforms.ambientTint.rgb.mul(rim).mul(rimStrength);
-    mat.emissiveNode = ambientRim.add(fuzzRim);
-  } else if (rimStrength > 0) {
-    mat.emissiveNode = shaders.uniforms.ambientTint.rgb.mul(rim).mul(rimStrength);
+  if (kind === 'skin') {
+    const uRim = uniform(rimStrength);
+    const uSss = uniform(opts?.warmSkinWrap ?? 0.42);
+    const uRoughBase = uniform(roughness);
+    const lanternWrap = max(dot(normalWorld, normalize(vec3(0.20, 0.34, 0.84))), 0.0)
+      .mul(0.45)
+      .add(0.55);
+    const warmSSS = vec3(0.056, 0.022, 0.015)
+      .mul(lanternWrap.mul(0.40).add(sheen.mul(0.60)))
+      .mul(uSss);
+    const ambientRim = shaders.uniforms.ambientTint.rgb.mul(rim).mul(uRim);
+    const poreSample = texture(templateSet.normals.skin, uv().mul(vec2(5.0, 5.0))).b;
+    mat.emissiveNode = ambientRim.add(warmSSS);
+    mat.roughnessNode = clamp(
+      uRoughBase.add(float(0.95).sub(poreSample).mul(0.22)),
+      0.22,
+      0.86,
+    );
+    return mat;
   }
+
+  const [gx, gy] = opts?.grainRepeat ?? [5.0, 5.0];
+  const uBaseColor = uniform(new THREE.Color(hexColor));
+  const uSheenColor = uniform(new THREE.Color(opts?.sheenColor ?? hexColor));
+  const uParamsA = uniform(
+    new THREE.Vector4(gx, gy, opts?.grainContrast ?? 0.22, opts?.snowDust ?? 0.0),
+  );
+  const uParamsB = uniform(
+    new THREE.Vector4(
+      rimStrength,
+      opts?.sheenStrength ?? 0.05,
+      opts?.sheenRimBoost ?? 0.15,
+      opts?.roughVar ?? 0.08,
+    ),
+  );
+  const uRoughBase = uniform(roughness);
+
+  const grainSample = texture(templateSet.grains[kind], uv().mul(uParamsA.xy)).r;
+  const grained = uBaseColor.mul(
+    grainSample.mul(uParamsA.z).add(float(1.0).sub(uParamsA.z.mul(0.5))),
+  );
+  const snowMask = smoothstep(0.72, 0.97, normalWorld.y)
+    .mul(shaders.uniforms.snowCoverage)
+    .mul(uParamsA.w);
+  mat.colorNode = mix(grained, vec3(0.91, 0.94, 0.99), snowMask);
+  mat.roughnessNode = clamp(
+    uRoughBase.add(float(0.5).sub(grainSample).mul(uParamsB.w)),
+    0.16,
+    0.98,
+  );
+  const ambientRim = shaders.uniforms.ambientTint.rgb.mul(rim).mul(uParamsB.x);
+  const fabricSheen = uSheenColor.mul(sheen.add(rim.mul(uParamsB.z))).mul(uParamsB.y);
+  mat.emissiveNode = ambientRim.add(fabricSheen);
 
   return mat;
 }
 
 function createVictorianMaterials(shaders: TSLShaderBundle): VictorianMaterials {
   const texPack = createCharacterTextures();
+  const tmplSet = createWinterTemplateSet(shaders, texPack);
 
-  // 1. Shared vertex-colored woven Victorian wool/tweed material (crisp herringbone normal + slub grain + wool sheen)
+  // 1. Shared vertex-colored woven Victorian wool/tweed material (also used for Kraft/Tartan sleigh gifts!)
   const victorianVertex = new THREE.MeshStandardNodeMaterial();
   victorianVertex.name = 'LivingMarketVictorianFabric';
-  victorianVertex.roughness = 0.82;
-  victorianVertex.metalness = 0.02;
+  victorianVertex.roughness = 0.84;
+  victorianVertex.metalness = 0.0;
   victorianVertex.side = THREE.FrontSide;
   victorianVertex.normalMap = texPack.woolNormal;
   victorianVertex.normalScale = new THREE.Vector2(0.38, 0.38);
@@ -1272,22 +1542,21 @@ function createVictorianMaterials(shaders: TSLShaderBundle): VictorianMaterials 
     const grain = texture(texPack.woolGrain, uv().mul(vec2(6.0, 6.0))).r.mul(0.26).add(0.87);
     const snowDust = smoothstep(0.76, 0.98, normalWorld.y)
       .mul(shaders.uniforms.snowCoverage)
-      .mul(0.11);
-    victorianVertex.colorNode = mix(vc.mul(grain), vec3(0.92, 0.95, 1.0), snowDust);
+      .mul(0.10);
+    victorianVertex.colorNode = mix(vc.mul(grain), vec3(0.91, 0.94, 0.99), snowDust);
 
     const viewDir = normalize(cameraPosition.sub(positionWorld));
     const oneMinus = float(1.0).sub(max(dot(normalWorld, viewDir), 0.0));
     const sheen = oneMinus.mul(oneMinus);
     const rim = sheen.mul(oneMinus);
-    // Subtle woven melton microfiber grazing sheen + cool twilight rim
-    const woolSheen = vc.mul(sheen).mul(0.10);
-    victorianVertex.emissiveNode = shaders.uniforms.ambientTint.rgb.mul(rim).mul(0.085).add(woolSheen);
+    const woolSheen = vc.mul(sheen).mul(0.08);
+    victorianVertex.emissiveNode = shaders.uniforms.ambientTint.rgb.mul(rim).mul(0.07).add(woolSheen);
   }
 
   // 2. Shared vertex-colored cable-knit material (scarf collars, fluttering scarf tails, knit mittens & beanies!)
   const victorianKnit = new THREE.MeshStandardNodeMaterial();
   victorianKnit.name = 'LivingMarketVictorianKnit';
-  victorianKnit.roughness = 0.88;
+  victorianKnit.roughness = 0.89;
   victorianKnit.metalness = 0.0;
   victorianKnit.side = THREE.FrontSide;
   victorianKnit.normalMap = texPack.knitNormal;
@@ -1297,18 +1566,18 @@ function createVictorianMaterials(shaders: TSLShaderBundle): VictorianMaterials 
     const knitGrain = texture(texPack.knitGrain, uv().mul(vec2(4.0, 5.0))).r.mul(0.28).add(0.86);
     const snowDust = smoothstep(0.80, 0.98, normalWorld.y)
       .mul(shaders.uniforms.snowCoverage)
-      .mul(0.09);
-    victorianKnit.colorNode = mix(vc.mul(knitGrain), vec3(0.92, 0.95, 1.0), snowDust);
+      .mul(0.08);
+    victorianKnit.colorNode = mix(vc.mul(knitGrain), vec3(0.91, 0.94, 0.99), snowDust);
 
     const viewDir = normalize(cameraPosition.sub(positionWorld));
     const oneMinus = float(1.0).sub(max(dot(normalWorld, viewDir), 0.0));
     const sheen = oneMinus.mul(oneMinus);
     const rim = sheen.mul(oneMinus);
-    const yarnFuzz = vc.mul(sheen).mul(0.13);
-    victorianKnit.emissiveNode = shaders.uniforms.ambientTint.rgb.mul(rim).mul(0.09).add(yarnFuzz);
+    const yarnFuzz = vc.mul(sheen).mul(0.10);
+    victorianKnit.emissiveNode = shaders.uniforms.ambientTint.rgb.mul(rim).mul(0.075).add(yarnFuzz);
   }
 
-  // 3. Shared vertex-colored curly shearling fur trim material (fur collars, coat hems, cuffs & astrakhan caps!)
+  // 3. Shared vertex-colored curly shearling fur trim material
   const victorianFur = new THREE.MeshStandardNodeMaterial();
   victorianFur.name = 'LivingMarketVictorianFur';
   victorianFur.roughness = 0.92;
@@ -1325,75 +1594,74 @@ function createVictorianMaterials(shaders: TSLShaderBundle): VictorianMaterials 
     const oneMinus = float(1.0).sub(max(dot(normalWorld, viewDir), 0.0));
     const sheen = oneMinus.mul(oneMinus);
     const rim = sheen.mul(oneMinus);
-    const furFluff = vc.mul(sheen).mul(0.16);
-    victorianFur.emissiveNode = shaders.uniforms.ambientTint.rgb.mul(rim).mul(0.11).add(furFluff);
+    const furFluff = vc.mul(sheen).mul(0.12);
+    victorianFur.emissiveNode = shaders.uniforms.ambientTint.rgb.mul(rim).mul(0.09).add(furFluff);
   }
 
-  // 4. Smooth vertex-colored head/skin/hair/hat material with warm skin-selective subsurface scattering!
+  // 4. Photorealistic vertex-colored fallback head/skin/hair/hat material with subtle warm SSS
   const victorianHead = new THREE.MeshStandardNodeMaterial();
   victorianHead.name = 'LivingMarketVictorianHead';
-  victorianHead.roughness = 0.58;
-  victorianHead.metalness = 0.01;
+  victorianHead.roughness = 0.74;
+  victorianHead.metalness = 0.0;
   victorianHead.side = THREE.FrontSide;
+  victorianHead.normalMap = texPack.skinNormal;
+  victorianHead.normalScale = new THREE.Vector2(0.12, 0.12);
   {
     const vc = vertexColor().rgb;
     const hatSnow = smoothstep(0.88, 0.99, normalWorld.y)
       .mul(shaders.uniforms.snowCoverage)
       .mul(0.06);
-    victorianHead.colorNode = mix(vc, vec3(0.92, 0.95, 1.0), hatSnow);
+    victorianHead.colorNode = mix(vc, vec3(0.91, 0.94, 0.99), hatSnow);
 
     const viewDir = normalize(cameraPosition.sub(positionWorld));
     const ndotv = max(dot(normalWorld, viewDir), 0.0);
     const oneMinus = float(1.0).sub(ndotv);
     const sheen = oneMinus.mul(oneMinus);
     const rim = sheen.mul(oneMinus);
-    // Isolate warm skin/cheek/ear/lip hues softly so dark hats, dark hair & bright ribbons stay crisp
     const skinMask = smoothstep(0.10, 0.34, vc.r.sub(vc.b))
       .mul(smoothstep(0.36, 0.62, vc.r))
       .mul(smoothstep(0.08, 0.26, vc.g));
-    const lanternWrap = max(dot(normalWorld, normalize(vec3(0.18, 0.34, 0.85))), 0.0)
-      .mul(0.55)
-      .add(0.45);
-    const warmSkinSSS = vec3(0.165, 0.064, 0.042)
-      .mul(lanternWrap.mul(0.60).add(sheen.mul(0.72)))
-      .mul(skinMask);
-    const hairHatSheen = vc.mul(vec3(0.05, 0.042, 0.036)).mul(ndotv);
+    const lanternWrap = max(dot(normalWorld, normalize(vec3(0.20, 0.34, 0.84))), 0.0)
+      .mul(0.45)
+      .add(0.55);
+    const warmSkinSSS = vec3(0.056, 0.022, 0.015)
+      .mul(lanternWrap.mul(0.45).add(sheen.mul(0.55)))
+      .mul(skinMask)
+      .mul(0.55);
     victorianHead.emissiveNode = shaders.uniforms.ambientTint.rgb
       .mul(rim)
-      .mul(0.065)
-      .add(warmSkinSSS)
-      .add(hairHatSheen);
+      .mul(0.048)
+      .add(warmSkinSSS);
   }
 
-  // 5. Glossy dark iris material with warm double lantern eye-catchlight twinkle!
+  // 5. Realistic corneal dark iris material (crisp tiny natural warm catchlight)
   const eyeGloss = new THREE.MeshStandardNodeMaterial();
   eyeGloss.name = 'LivingMarketEyeGloss';
-  eyeGloss.color = new THREE.Color(0x161114);
-  eyeGloss.roughness = 0.04;
-  eyeGloss.metalness = 0.08;
+  eyeGloss.color = new THREE.Color(0x141013);
+  eyeGloss.roughness = 0.08;
+  eyeGloss.metalness = 0.0;
   eyeGloss.side = THREE.FrontSide;
   {
     const viewDir = normalize(cameraPosition.sub(positionWorld));
-    const glintDirA = normalize(viewDir.add(vec3(0.28, 0.42, 0.14)));
-    const glintDirB = normalize(viewDir.add(vec3(-0.34, -0.22, 0.18)));
-    const glintA = smoothstep(0.90, 0.985, dot(normalWorld, glintDirA));
-    const glintB = smoothstep(0.94, 0.992, dot(normalWorld, glintDirB)).mul(0.45);
-    eyeGloss.emissiveNode = vec3(1.32, 1.20, 1.02).mul(glintA.add(glintB));
+    const glintDirA = normalize(viewDir.add(vec3(0.24, 0.36, 0.18)));
+    const glintA = smoothstep(0.974, 0.996, dot(normalWorld, glintDirA));
+    eyeGloss.emissiveNode = vec3(0.82, 0.74, 0.62).mul(glintA);
   }
 
-  // 6. Warm ivory eye sclera giving Pixar storybook life & expressiveness around dark irises
-  const eyeSclera = createWinterNodeMaterial('LivingMarketEyeSclera', 0xf3ebe0, 0.22, 0.0, shaders, 0.04, {
-    warmSkinWrap: 0.25,
+  // 6. Natural ivory sclera (shares skin template -> 0 extra shader programs!)
+  const eyeSclera = createWinterNodeMaterial('LivingMarketEyeSclera', 'skin', 0xefe7dc, 0.28, tmplSet, 0.03, {
+    normalScale: 0.03,
+    warmSkinWrap: 0.18,
   });
 
-  // 7. Translucent brass-trimmed spectacle glass lenses for Hero Santa
+  // 7. Translucent brass-trimmed spectacle glass lenses for fallback Hero Santa
   const spectacleLens = new THREE.MeshStandardNodeMaterial();
   spectacleLens.name = 'LivingMarketSpectacleLens';
   spectacleLens.color = new THREE.Color(0xfff6e6);
   spectacleLens.roughness = 0.06;
-  spectacleLens.metalness = 0.12;
+  spectacleLens.metalness = 0.10;
   spectacleLens.transparent = true;
-  spectacleLens.opacity = 0.24;
+  spectacleLens.opacity = 0.22;
   spectacleLens.depthWrite = false;
   spectacleLens.side = THREE.DoubleSide;
   {
@@ -1402,122 +1670,215 @@ function createVictorianMaterials(shaders: TSLShaderBundle): VictorianMaterials 
     const oneMinus = float(1.0).sub(ndotv);
     const edgeGlint = oneMinus.mul(oneMinus);
     const sparkDir = normalize(viewDir.add(vec3(0.32, 0.44, 0.16)));
-    const spark = smoothstep(0.88, 0.98, dot(normalWorld, sparkDir));
-    spectacleLens.emissiveNode = vec3(1.0, 0.90, 0.72).mul(edgeGlint.mul(0.28).add(spark.mul(0.85)));
+    const spark = smoothstep(0.92, 0.99, dot(normalWorld, sparkDir));
+    spectacleLens.emissiveNode = vec3(0.96, 0.86, 0.68).mul(edgeGlint.mul(0.22).add(spark.mul(0.68)));
   }
 
-  const skin = createWinterNodeMaterial('Living_WarmSkin', 0xf2bca1, 0.52, 0.0, shaders, 0.045, {
-    warmSkinWrap: 0.85,
+  // ALL 25 named winter materials below reuse the 2 shared WGSL templates (zero per-color pipelines!)
+  const skin = createWinterNodeMaterial('Living_WarmSkin', 'skin', 0xedc0a6, 0.76, tmplSet, 0.035, {
+    normalScale: 0.14,
+    warmSkinWrap: 0.42,
   });
-  const rosyCheek = createWinterNodeMaterial('Living_RosyCheek', 0xe28c84, 0.56, 0.0, shaders, 0.04, {
-    warmSkinWrap: 0.82,
+  const rosyCheek = createWinterNodeMaterial('Living_RosyCheek', 'skin', 0xd6847c, 0.78, tmplSet, 0.035, {
+    normalScale: 0.12,
+    warmSkinWrap: 0.45,
   });
-  const santaVelvet = createWinterNodeMaterial('Living_SantaVelvet', 0xa61020, 0.72, 0.02, shaders, 0.10, {
-    normalMap: texPack.velvetNormal,
-    normalScale: 0.30,
-    woolGrain: texPack.velvetGrain,
-    grainRepeat: [5.0, 5.0],
-    grainContrast: 0.22,
-    snowDust: 0.20,
-    velvetTint: [0.82, 0.15, 0.18],
-  });
-  const fauxFur = createWinterNodeMaterial('Living_FauxFur', 0xf4f7fc, 0.92, 0.0, shaders, 0.12, {
-    normalMap: texPack.furNormal,
-    normalScale: 0.52,
-    woolGrain: texPack.furGrain,
-    grainRepeat: [4.0, 4.0],
-    grainContrast: 0.22,
-    fuzzTint: [0.92, 0.95, 1.0],
-  });
-  const coatBurgundy = createWinterNodeMaterial('Living_CoatBurgundy', 0x6e1c2b, 0.82, 0.02, shaders, 0.09, {
-    normalMap: texPack.woolNormal,
-    normalScale: 0.36,
-    woolGrain: texPack.woolGrain,
-    snowDust: 0.22,
-  });
-  const coatForest = createWinterNodeMaterial('Living_CoatForest', 0x1e4a35, 0.82, 0.02, shaders, 0.09, {
-    normalMap: texPack.woolNormal,
-    normalScale: 0.36,
-    woolGrain: texPack.woolGrain,
-    snowDust: 0.22,
-  });
-  const coatNavy = createWinterNodeMaterial('Living_CoatNavy', 0x1c2d4a, 0.80, 0.02, shaders, 0.09, {
-    normalMap: texPack.woolNormal,
-    normalScale: 0.36,
-    woolGrain: texPack.woolGrain,
-    snowDust: 0.22,
-  });
-  const coatCamel = createWinterNodeMaterial('Living_CoatCamel', 0xa0703e, 0.84, 0.01, shaders, 0.08, {
-    normalMap: texPack.woolNormal,
-    normalScale: 0.36,
-    woolGrain: texPack.woolGrain,
-    snowDust: 0.22,
-  });
-  const coatCharcoal = createWinterNodeMaterial('Living_CoatCharcoal', 0x2a2d34, 0.82, 0.03, shaders, 0.08, {
-    normalMap: texPack.woolNormal,
+  const santaVelvet = createWinterNodeMaterial('Living_SantaVelvet', 'velvet', 0x8d101d, 0.74, tmplSet, 0.08, {
     normalScale: 0.34,
-    woolGrain: texPack.woolGrain,
-    snowDust: 0.18,
-  });
-  const coatPlum = createWinterNodeMaterial('Living_CoatPlum', 0x51244a, 0.82, 0.02, shaders, 0.09, {
-    normalMap: texPack.woolNormal,
-    normalScale: 0.36,
-    woolGrain: texPack.woolGrain,
-    snowDust: 0.22,
-  });
-  const scarfCrimson = createWinterNodeMaterial('Living_ScarfCrimson', 0xc42536, 0.88, 0.0, shaders, 0.09, {
-    normalMap: texPack.knitNormal,
-    normalScale: 0.44,
-    woolGrain: texPack.knitGrain,
-    grainRepeat: [4.0, 5.0],
-    grainContrast: 0.26,
-    fuzzTint: [0.85, 0.24, 0.28],
-  });
-  const scarfCreamGold = createWinterNodeMaterial('Living_ScarfCreamGold', 0xecd59e, 0.86, 0.0, shaders, 0.08, {
-    normalMap: texPack.knitNormal,
-    normalScale: 0.44,
-    woolGrain: texPack.knitGrain,
-    grainRepeat: [4.0, 5.0],
+    grainRepeat: [5.0, 5.0],
     grainContrast: 0.24,
-    fuzzTint: [0.95, 0.88, 0.68],
+    roughVar: 0.12,
+    snowDust: 0.14,
+    sheenColor: 0xc22b36,
+    sheenStrength: 0.15,
+    sheenRimBoost: 0.40,
   });
-  const scarfEmerald = createWinterNodeMaterial('Living_ScarfEmerald', 0x1f6e48, 0.86, 0.0, shaders, 0.08, {
-    normalMap: texPack.knitNormal,
-    normalScale: 0.44,
-    woolGrain: texPack.knitGrain,
-    grainRepeat: [4.0, 5.0],
-    grainContrast: 0.26,
-    fuzzTint: [0.22, 0.65, 0.42],
-  });
-  const scarfSapphire = createWinterNodeMaterial('Living_ScarfSapphire', 0x265ca3, 0.86, 0.0, shaders, 0.08, {
-    normalMap: texPack.knitNormal,
-    normalScale: 0.44,
-    woolGrain: texPack.knitGrain,
-    grainRepeat: [4.0, 5.0],
-    grainContrast: 0.26,
-    fuzzTint: [0.28, 0.56, 0.88],
-  });
-  const carrotOrange = createWinterNodeMaterial('Living_CarrotOrange', 0xeb6e1a, 0.62, 0.0, shaders, 0.06);
-  const hairGolden = createWinterNodeMaterial('Living_HairGolden', 0xd1a45c, 0.68, 0.04, shaders, 0.06);
-  const beardWhite = createWinterNodeMaterial('Living_BeardWhite', 0xf3f5fa, 0.88, 0.0, shaders, 0.12, {
-    normalMap: texPack.furNormal,
-    normalScale: 0.48,
-    woolGrain: texPack.furGrain,
+  const fauxFur = createWinterNodeMaterial('Living_FauxFur', 'fur', 0xf0f3f8, 0.92, tmplSet, 0.09, {
+    normalScale: 0.50,
     grainRepeat: [4.0, 4.0],
-    grainContrast: 0.20,
-    fuzzTint: [0.95, 0.96, 1.0],
+    grainContrast: 0.24,
+    roughVar: 0.08,
+    snowDust: 0.08,
+    sheenColor: 0xe2e8f4,
+    sheenStrength: 0.10,
+    sheenRimBoost: 0.16,
   });
-  const parchment = createWinterNodeMaterial('Living_Parchment', 0xf4e8cb, 0.85, 0.0, shaders, 0.05);
-  const darkLeather = createWinterNodeMaterial('Living_DarkLeather', 0x1c1919, 0.36, 0.08, shaders, 0.07, {
-    normalMap: texPack.leatherNormal,
-    normalScale: 0.24,
+  const coatBurgundy = createWinterNodeMaterial('Living_CoatBurgundy', 'wool', 0x621826, 0.84, tmplSet, 0.07, {
+    normalScale: 0.36,
+    grainRepeat: [5.5, 5.5],
+    grainContrast: 0.24,
+    snowDust: 0.16,
+    sheenColor: 0x8a3a48,
+    sheenStrength: 0.07,
   });
-  const burlap = createWinterNodeMaterial('Living_BurlapSack', 0x9b774c, 0.94, 0.0, shaders, 0.06, {
-    normalMap: texPack.woolNormal,
-    normalScale: 0.44,
+  const coatForest = createWinterNodeMaterial('Living_CoatForest', 'wool', 0x1c4431, 0.84, tmplSet, 0.07, {
+    normalScale: 0.36,
+    grainRepeat: [5.5, 5.5],
+    grainContrast: 0.24,
+    snowDust: 0.16,
+    sheenColor: 0x3b6852,
+    sheenStrength: 0.07,
   });
-  const pretzelGold = createWinterNodeMaterial('Living_PretzelGold', 0xc97f26, 0.44, 0.02, shaders, 0.05);
-  const paddleWhite = createWinterNodeMaterial('Living_PaddleWhite', 0xf3f6fb, 0.72, 0.0, shaders, 0.09);
+  const coatNavy = createWinterNodeMaterial('Living_CoatNavy', 'wool', 0x1a2a44, 0.82, tmplSet, 0.07, {
+    normalScale: 0.36,
+    grainRepeat: [5.5, 5.5],
+    grainContrast: 0.24,
+    snowDust: 0.16,
+    sheenColor: 0x384e70,
+    sheenStrength: 0.07,
+  });
+  const coatCamel = createWinterNodeMaterial('Living_CoatCamel', 'wool', 0x986b3c, 0.85, tmplSet, 0.065, {
+    normalScale: 0.36,
+    grainRepeat: [5.5, 5.5],
+    grainContrast: 0.24,
+    snowDust: 0.16,
+    sheenColor: 0xb88e5e,
+    sheenStrength: 0.065,
+  });
+  const coatCharcoal = createWinterNodeMaterial('Living_CoatCharcoal', 'wool', 0x262930, 0.84, tmplSet, 0.065, {
+    normalScale: 0.34,
+    grainRepeat: [5.5, 5.5],
+    grainContrast: 0.22,
+    snowDust: 0.14,
+    sheenColor: 0x454a56,
+    sheenStrength: 0.06,
+  });
+  const coatPlum = createWinterNodeMaterial('Living_CoatPlum', 'wool', 0x4b2144, 0.84, tmplSet, 0.07, {
+    normalScale: 0.36,
+    grainRepeat: [5.5, 5.5],
+    grainContrast: 0.24,
+    snowDust: 0.16,
+    sheenColor: 0x6e3c66,
+    sheenStrength: 0.07,
+  });
+  const scarfCrimson = createWinterNodeMaterial('Living_ScarfCrimson', 'knit', 0xa82030, 0.89, tmplSet, 0.075, {
+    normalScale: 0.46,
+    grainRepeat: [4.2, 5.2],
+    grainContrast: 0.28,
+    roughVar: 0.10,
+    snowDust: 0.07,
+    sheenColor: 0xc94d58,
+    sheenStrength: 0.085,
+  });
+  const scarfCreamGold = createWinterNodeMaterial('Living_ScarfCreamGold', 'knit', 0xdfd0a6, 0.88, tmplSet, 0.07, {
+    normalScale: 0.46,
+    grainRepeat: [4.2, 5.2],
+    grainContrast: 0.26,
+    roughVar: 0.10,
+    snowDust: 0.06,
+    sheenColor: 0xf0e4c2,
+    sheenStrength: 0.08,
+  });
+  const scarfEmerald = createWinterNodeMaterial('Living_ScarfEmerald', 'knit', 0x1d6240, 0.88, tmplSet, 0.07, {
+    normalScale: 0.46,
+    grainRepeat: [4.2, 5.2],
+    grainContrast: 0.28,
+    roughVar: 0.10,
+    snowDust: 0.07,
+    sheenColor: 0x3a845e,
+    sheenStrength: 0.08,
+  });
+  const scarfSapphire = createWinterNodeMaterial('Living_ScarfSapphire', 'knit', 0x245290, 0.88, tmplSet, 0.07, {
+    normalScale: 0.46,
+    grainRepeat: [4.2, 5.2],
+    grainContrast: 0.28,
+    roughVar: 0.10,
+    snowDust: 0.07,
+    sheenColor: 0x4574b4,
+    sheenStrength: 0.08,
+  });
+  const carrotOrange = createWinterNodeMaterial('Living_CarrotOrange', 'leather', 0xd8621c, 0.68, tmplSet, 0.05, {
+    normalScale: 0.32,
+    grainRepeat: [4.0, 6.0],
+    grainContrast: 0.22,
+    roughVar: 0.12,
+    sheenColor: 0xe6843c,
+    sheenStrength: 0.04,
+  });
+  const hairGolden = createWinterNodeMaterial('Living_HairGolden', 'wool', 0xc99c56, 0.66, tmplSet, 0.055, {
+    normalScale: 0.22,
+    grainRepeat: [4.0, 3.0],
+    grainContrast: 0.18,
+    sheenColor: 0xe4c282,
+    sheenStrength: 0.065,
+  });
+  const beardWhite = createWinterNodeMaterial('Living_BeardWhite', 'fur', 0xf0f2f7, 0.89, tmplSet, 0.09, {
+    normalScale: 0.48,
+    grainRepeat: [4.0, 4.0],
+    grainContrast: 0.22,
+    sheenColor: 0xf4f6fc,
+    sheenStrength: 0.095,
+  });
+  const parchment = createWinterNodeMaterial('Living_Parchment', 'wool', 0xe8dcc0, 0.86, tmplSet, 0.04, {
+    normalScale: 0.14,
+    grainRepeat: [4.0, 4.0],
+    grainContrast: 0.12,
+    sheenColor: 0xf0e6ce,
+    sheenStrength: 0.03,
+  });
+  const darkLeather = createWinterNodeMaterial('Living_DarkLeather', 'leather', 0x1b1716, 0.40, tmplSet, 0.055, {
+    normalScale: 0.26,
+    grainRepeat: [3.2, 3.2],
+    grainContrast: 0.16,
+    roughVar: 0.14,
+    sheenColor: 0x382e28,
+    sheenStrength: 0.04,
+    sheenRimBoost: 0.25,
+  });
+  const burlap = createWinterNodeMaterial('Living_BurlapSack', 'wool', 0x927046, 0.94, tmplSet, 0.05, {
+    normalScale: 0.48,
+    grainRepeat: [7.0, 7.0],
+    grainContrast: 0.30,
+    roughVar: 0.10,
+    sheenColor: 0xb29268,
+    sheenStrength: 0.04,
+  });
+  const pretzelGold = createWinterNodeMaterial('Living_PretzelGold', 'leather', 0xb87022, 0.44, tmplSet, 0.04, {
+    normalScale: 0.18,
+    grainRepeat: [4.0, 4.0],
+    grainContrast: 0.16,
+    roughVar: 0.12,
+    sheenColor: 0xd4923e,
+    sheenStrength: 0.04,
+  });
+  const paddleWhite = createWinterNodeMaterial('Living_PaddleWhite', 'wool', 0xebeef4, 0.78, tmplSet, 0.06, {
+    normalScale: 0.14,
+    grainRepeat: [4.0, 4.0],
+    grainContrast: 0.10,
+    sheenColor: 0xf4f6fa,
+    sheenStrength: 0.04,
+  });
+  // Deep lacquered Victorian burgundy coachwork for Santa's Sleigh (rich varnished gloss, NOT bright toy red!)
+  const sleighLacquer = createWinterNodeMaterial('Living_SleighLacquer', 'leather', 0x4c0d18, 0.28, tmplSet, 0.075, {
+    normalScale: 0.08,
+    grainRepeat: [3.0, 3.0],
+    grainContrast: 0.10,
+    roughVar: 0.09,
+    snowDust: 0.12,
+    sheenColor: 0x7e1e2c,
+    sheenStrength: 0.09,
+    sheenRimBoost: 0.45,
+  });
+  // Dark aged European walnut wood framing & deck for Santa's Sleigh
+  const sleighWalnut = createWinterNodeMaterial('Living_SleighWalnut', 'wool', 0x331d12, 0.58, tmplSet, 0.055, {
+    normalScale: 0.28,
+    grainRepeat: [3.0, 6.0],
+    grainContrast: 0.24,
+    roughVar: 0.14,
+    snowDust: 0.10,
+    sheenColor: 0x523424,
+    sheenStrength: 0.045,
+  });
+  // Weathered matte charcoal Victorian wool/felt for Snowman top hats (zero leather plastic!)
+  const feltCharcoal = createWinterNodeMaterial('Living_FeltCharcoal', 'wool', 0x1b1c22, 0.90, tmplSet, 0.065, {
+    normalScale: 0.26,
+    grainRepeat: [5.0, 5.0],
+    grainContrast: 0.18,
+    roughVar: 0.08,
+    snowDust: 0.20,
+    sheenColor: 0x363a46,
+    sheenStrength: 0.06,
+  });
 
   const all: THREE.Material[] = [
     victorianVertex,
@@ -1549,6 +1910,9 @@ function createVictorianMaterials(shaders: TSLShaderBundle): VictorianMaterials 
     burlap,
     pretzelGold,
     paddleWhite,
+    sleighLacquer,
+    sleighWalnut,
+    feltCharcoal,
   ];
 
   return {
@@ -1581,6 +1945,9 @@ function createVictorianMaterials(shaders: TSLShaderBundle): VictorianMaterials 
     burlap,
     pretzelGold,
     paddleWhite,
+    sleighLacquer,
+    sleighWalnut,
+    feltCharcoal,
     texPack,
     textures: texPack.all,
     all,
@@ -1686,6 +2053,8 @@ interface PersonRig {
   hemPitchVel: number;
   hemRoll: number;
   hemRollVel: number;
+  /** Tracks whether last frame skipped skinned pose due to off-frustum culling (forces instant pose on re-entry). */
+  wasCulled: boolean;
 }
 
 interface SantaActor {
@@ -1832,6 +2201,7 @@ interface StrollingVisitor {
   partnerIndex: number; // -1 if leader/solo, else index of partner to walk beside
   coupleMateIndex: number; // symmetric mate index for BOTH leader & follower (-1 if solo)
   isChild: boolean;
+  isElder: boolean;
   phase: number;
   stridePhase: number;
   walkBlend: number;
@@ -1855,16 +2225,19 @@ interface StrollingVisitor {
   gazeYaw: number;
   gazePitch: number;
   gazeHoldTimer: number;
-  // Living couple conversation micro-story state (zero heap allocations)
+  // Living couple conversation & smooth state transition blends (zero heap allocations)
   chatTimer: number;
   chatCooldown: number;
   chatSpeaking: boolean;
+  chatBlend: number;
+  trainWaveBlend: number;
   prevX: number;
   prevZ: number;
   worldX: number;
   worldY: number;
   worldZ: number;
   breathTimer: number;
+  mugSteamTimer: number;
   blinkTimer: number;
   sipTimer: number;
   sipCooldown: number;
@@ -2043,7 +2416,7 @@ export class LivingMarketSystem {
   private readonly particlePool: ParticleSlot[] = [];
   private particleCursor = 0;
 
-  // Frame counter & reusable zero-alloc scratch math objects
+  // Frame counter & reusable zero-alloc scratch math objects (including camera Frustum & mug steam)
   private frameIndex = 0;
   private disposed = false;
   private readonly tmpCamRight = new THREE.Vector3();
@@ -2051,6 +2424,10 @@ export class LivingMarketSystem {
   private readonly tmpCamBack = new THREE.Vector3();
   private readonly tmpCamPos = new THREE.Vector3();
   private readonly tmpLocoWorld = new THREE.Vector3();
+  private readonly tmpMugWorld = new THREE.Vector3();
+  private readonly cameraFrustum = new THREE.Frustum();
+  private readonly frustumProjScreen = new THREE.Matrix4();
+  private readonly frustumSphere = new THREE.Sphere();
 
   constructor(config: LivingMarketConfig) {
     this.group.name = 'LivingMarketRoot';
@@ -2184,7 +2561,7 @@ export class LivingMarketSystem {
     const { elapsed, camera, playerPosition, trainEvent } = input;
     this.frameIndex++;
 
-    // Extract camera basis once for billboarded breath & sparkle particles (zero-alloc)
+    // Extract camera basis & update zero-alloc view frustum once per frame
     camera.updateMatrixWorld();
     camera.matrixWorld.extractBasis(this.tmpCamRight, this.tmpCamUp, this.tmpCamBack);
     if (this.tmpCamRight.lengthSq() > 1e-6) {
@@ -2194,6 +2571,11 @@ export class LivingMarketSystem {
       this.uCamUp.value.copy(this.tmpCamUp).normalize();
     }
     camera.getWorldPosition(this.tmpCamPos);
+    this.frustumProjScreen.multiplyMatrices(
+      camera.projectionMatrix,
+      camera.matrixWorldInverse,
+    );
+    this.cameraFrustum.setFromProjectionMatrix(this.frustumProjScreen);
 
     const windStrength = this.shaders.uniforms.windStrength.value;
     const windDirX = this.shaders.uniforms.windDirection.value.x;
@@ -2249,6 +2631,48 @@ export class LivingMarketSystem {
     this.particleMat.dispose();
 
     this.group.clear();
+  }
+
+  // -------------------------------------------------------------------------
+  // Zero-Alloc Frustum Visibility & Staggered Skeleton LOD (> 22m)
+  // -------------------------------------------------------------------------
+
+  private isActorInFrustum(x: number, y: number, z: number, radius = 2.45): boolean {
+    this.frustumSphere.center.set(x, y + 0.95, z);
+    this.frustumSphere.radius = radius;
+    return this.cameraFrustum.intersectsSphere(this.frustumSphere);
+  }
+
+  /**
+   * Returns true if this rigged character should run `applySkinnedPersonPose` on the current frame.
+   * - Off-frustum actors skip expensive 28-bone quaternion/matrix math completely (0 visual diff!).
+   * - Re-entering the frustum poses immediately on the first visible frame (`wasCulled` guard!).
+   * - Visible actors farther than 22m from `playerPosition` update bones at 30 Hz (staggered by `staggerId & 1`)
+   *   while their world trajectories & smooth state machines keep running at full 60 Hz!
+   */
+  private shouldUpdateSkinnedPose(
+    rig: PersonRig,
+    x: number,
+    y: number,
+    z: number,
+    playerPosition: THREE.Vector3,
+    staggerId: number,
+  ): boolean {
+    if (!rig.skinned) return false;
+    if (!this.isActorInFrustum(x, y, z, 2.5)) {
+      rig.wasCulled = true;
+      return false;
+    }
+    if (rig.wasCulled) {
+      rig.wasCulled = false;
+      return true;
+    }
+    const dx = x - playerPosition.x;
+    const dz = z - playerPosition.z;
+    if (dx * dx + dz * dz > FAR_THROTTLE_DIST_SQ) {
+      return ((this.frameIndex + staggerId) & 1) === 0;
+    }
+    return true;
   }
 
   // -------------------------------------------------------------------------
@@ -2913,8 +3337,8 @@ export class LivingMarketSystem {
   }
 
   // -------------------------------------------------------------------------
-  // 2. Ornate Vintage Wooden Santa Sleigh at (-7.25, groundY, 9.80), yaw = 1.38
-  //    (Positioned cleanly clear of GLB StreetLamp_08, Snowman_3 & Stall 5)
+  // 2. Ornate 1898 Lacquered Burgundy & Walnut Santa Sleigh at (-7.25, groundY, 9.80), yaw = 1.38
+  //    (Positioned cleanly clear of GLB StreetLamp_08, Snowman_3 & Stall 5; exact 1 shadow caster!)
   // -------------------------------------------------------------------------
 
   private buildSantaSleigh(): void {
@@ -2929,104 +3353,161 @@ export class LivingMarketSystem {
     sleigh.rotation.y = yaw;
     this.group.add(sleigh);
 
-    const crimsonBodyB = new SculptBucket();
-    const timberB = new SculptBucket();
-    const cushionB = new SculptBucket();
+    const lacquerBodyB = new SculptBucket();
+    const walnutB = new SculptBucket();
+    const velvetSeatB = new SculptBucket();
+    const furRugB = new SculptBucket();
     const brassB = new SculptBucket();
     const garlandB = new SculptBucket();
     const bowB = new SculptBucket();
+    const parcelsB = new SculptBucket();
+    const twineB = new SculptBucket();
     const glowB = new SculptBucket();
 
-    // Left & right scrolled crimson wooden side walls + curved front dashboard prow + high scrolled backrest
+    // Left & right deep lacquered burgundy coachwork side panels + dark walnut sills/moldings + scrolled antique brass runners!
     for (const side of [-1, 1]) {
       const px = side * 0.44;
-      crimsonBodyB.add(this.geos.sleighSidePanel, px, 0.30, 0.0, 1, 1, 1);
+      lacquerBodyB.add(this.geos.sleighSidePanel, px, 0.30, 0.0, 1, 1, 1);
 
-      // Curved golden-brass sleigh runners with front spirals + stanchions supporting the body
+      // Dark carved walnut lower coach sill beam + recessed molding frame rail along outer flank
+      walnutB.add(this.geos.box, px + side * 0.015, 0.32, -0.02, 0.072, 0.078, 1.54);
+      walnutB.add(this.geos.box, px + side * 0.032, 0.46, -0.14, 0.024, 0.030, 0.96);
+      walnutB.add(this.geos.box, px + side * 0.032, 0.48, 0.48, 0.024, 0.030, 0.44, -0.32, 0, 0);
+      walnutB.add(this.geos.box, px + side * 0.032, 0.68, -0.58, 0.024, 0.030, 0.48, 0.48, 0, 0);
+
+      // Curved antique brass sleigh runners with front volutes + vertical & diagonal wrought-brass scroll struts
       brassB.add(this.geos.sleighRunner, px, 0.0, 0.0, 1, 1, 1);
-      brassB.add(this.geos.cyl8, px, 0.17, -0.62, 0.022, 0.28, 0.022);
-      brassB.add(this.geos.cyl8, px, 0.17, 0.0, 0.022, 0.28, 0.022);
-      brassB.add(this.geos.cyl8, px, 0.18, 0.56, 0.022, 0.28, 0.022, -0.18, 0, 0);
+      brassB.add(this.geos.cyl8, px, 0.17, -0.64, 0.022, 0.28, 0.022);
+      brassB.add(this.geos.cyl8, px, 0.17, -0.04, 0.022, 0.28, 0.022);
+      brassB.add(this.geos.cyl8, px, 0.18, 0.54, 0.022, 0.28, 0.022, -0.16, 0, 0);
+      // Graceful diagonal scrolled brass cross-braces between runners & walnut coach sill
+      brassB.add(this.geos.cyl8, px, 0.18, -0.34, 0.013, 0.42, 0.013, 0.78, 0, 0);
+      brassB.add(this.geos.cyl8, px, 0.18, 0.24, 0.013, 0.42, 0.013, -0.78, 0, 0);
+      // Antique brass runner volute finial medallion
+      brassB.add(this.geos.torusThin, px, 0.56, 0.87, 0.042, 0.042, 0.042, 0, Math.PI * 0.5, 0);
 
-      // Golden brass rail piping tracing upper scrolled side edge
-      brassB.add(this.geos.capsule8, px + side * 0.028, 0.72, -0.62, 0.032, 0.36, 0.032, 0.95, 0, 0);
-      brassB.add(this.geos.capsule8, px + side * 0.028, 0.78, 0.58, 0.032, 0.42, 0.032, -0.82, 0, 0);
+      // Continuous curved antique brass coping rail tracing the EXACT scrolled upper edge of sleighSidePanel + end finials
+      brassB.add(this.geos.sleighBrassCoping, px, 0.30, 0.0, 1, 1, 1);
+      brassB.add(this.geos.sphere8, px, 0.94, 0.85, 0.032, 0.032, 0.032);
+      brassB.add(this.geos.sphere8, px, 1.12, -0.85, 0.036, 0.036, 0.036);
 
-      // Festive evergreen pine garland swag draped along each outer side rail + crimson bow
+      // Soft curved braided evergreen pine garland hugging exterior burgundy coach panel + nestled pine cones & brass bells
+      garlandB.add(this.geos.sleighGarlandCore, px + side * 0.044, 0.0, 0.0, 1, 1, 1);
       for (let gi = 0; gi < 7; gi++) {
-        const f = gi / 6;
-        const gz = -0.64 + f * 1.28;
-        const sag = Math.sin(f * Math.PI) * 0.12;
+        const f = (gi + 0.5) / 7;
+        const gz = -0.56 + f * 1.12;
+        const sag = Math.sin(f * Math.PI) * 0.14;
         const gy = 0.62 - sag;
-        garlandB.add(this.geos.sphere8, px + side * 0.065, gy, gz, 0.068, 0.056, 0.11);
+        // Soft nestled spruce needle tufts hugging along the curved garland (never angular spikes!)
+        garlandB.add(
+          this.geos.sphere8,
+          px + side * 0.056,
+          gy - 0.008,
+          gz,
+          0.024,
+          0.034,
+          0.068,
+          (f - 0.5) * 0.32,
+          side * 0.10,
+          side * 0.12,
+        );
+        if (gi === 1 || gi === 5) {
+          // Small alpine pine cones & tiny antique brass sleigh jingle bells nestled into the bough
+          walnutB.add(this.geos.sphere8, px + side * 0.066, gy - 0.022, gz, 0.020, 0.032, 0.022, 0.35, 0, side * 0.22);
+          brassB.add(this.geos.sphere6, px + side * 0.068, gy - 0.038, gz + 0.045, 0.014, 0.015, 0.014);
+        }
       }
-      bowB.add(this.geos.sphere8, px + side * 0.11, 0.51, 0.0, 0.042, 0.042, 0.042);
-      bowB.add(this.geos.cone8, px + side * 0.11, 0.51, -0.075, 0.045, 0.10, 0.025, Math.PI * 0.5, 0, 0);
-      bowB.add(this.geos.cone8, px + side * 0.11, 0.51, 0.075, 0.045, 0.10, 0.025, -Math.PI * 0.5, 0, 0);
+      // Sculpted deep burgundy velvet swag ribbon bow + draped soft ribbon tails centered cleanly on swag dip
+      bowB.add(this.geos.sphere8, px + side * 0.072, 0.48, 0.0, 0.026, 0.024, 0.026);
+      bowB.add(this.geos.sphere8, px + side * 0.074, 0.485, -0.052, 0.016, 0.028, 0.048, 0.18, 0, 0);
+      bowB.add(this.geos.sphere8, px + side * 0.074, 0.485, 0.052, 0.016, 0.028, 0.048, -0.18, 0, 0);
+      bowB.add(this.geos.box, px + side * 0.070, 0.415, -0.024, 0.009, 0.115, 0.022, 0.16, 0, 0);
+      bowB.add(this.geos.box, px + side * 0.070, 0.415, 0.024, 0.009, 0.115, 0.022, -0.16, 0, 0);
     }
 
-    // Front brass crossbar tying the curled runner tips together
+    // Antique brass crossbars tying curled runner tips & chassis together (keeps exact crossbar at y=0.56, z=0.98 for Reindeer traces!)
     brassB.add(this.geos.cyl8, 0, 0.56, 0.98, 0.022, 0.94, 0.022, 0, 0, Math.PI * 0.5);
-    brassB.add(this.geos.cyl8, 0, 0.10, -0.62, 0.02, 0.9, 0.02, 0, 0, Math.PI * 0.5);
-    brassB.add(this.geos.cyl8, 0, 0.10, 0.52, 0.02, 0.9, 0.02, 0, 0, Math.PI * 0.5);
+    brassB.add(this.geos.cyl8, 0, 0.10, -0.64, 0.02, 0.90, 0.02, 0, 0, Math.PI * 0.5);
+    brassB.add(this.geos.cyl8, 0, 0.10, 0.52, 0.02, 0.90, 0.02, 0, 0, Math.PI * 0.5);
 
-    // Sleigh floor deck, curved front dashboard, rear cargo panel & tall scrolled backrest
-    timberB.add(this.geos.box, 0, 0.32, -0.04, 0.86, 0.07, 1.56);
-    crimsonBodyB.add(this.geos.box, 0, 0.64, 0.78, 0.90, 0.62, 0.065, -0.24, 0, 0); // front dash
-    crimsonBodyB.add(this.geos.box, 0, 0.76, -0.82, 0.90, 0.86, 0.075, -0.14, 0, 0); // scrolled high backrest
-    brassB.add(this.geos.cyl8, 0, 1.18, -0.88, 0.036, 0.94, 0.036, 0, 0, Math.PI * 0.5); // backrest brass scroll crest
-    brassB.add(this.geos.cyl8, 0, 0.94, 0.85, 0.028, 0.92, 0.028, 0, 0, Math.PI * 0.5); // dashboard brass crest
+    // Dark walnut slatted floorboard deck, footrest kickboard & carved rear luggage rail
+    walnutB.add(this.geos.box, 0, 0.32, -0.04, 0.86, 0.07, 1.58);
+    walnutB.add(this.geos.box, 0, 0.37, 0.62, 0.82, 0.05, 0.24, -0.35, 0, 0); // angled coachman footrest
+    walnutB.add(this.geos.box, 0, 0.63, 0.74, 0.80, 0.46, 0.032, -0.24, 0, 0); // inner walnut dashboard wainscot
+    walnutB.add(this.geos.box, 0, 0.74, -0.78, 0.80, 0.70, 0.035, -0.14, 0, 0); // inner walnut backrest panel
 
-    // Plush burgundy velvet bench cushion + tufted backrest bolster
-    cushionB.add(this.geos.box, 0, 0.50, 0.04, 0.80, 0.16, 0.48);
-    cushionB.add(this.geos.cyl12, 0, 0.55, 0.27, 0.075, 0.80, 0.075, 0, 0, Math.PI * 0.5);
-    cushionB.add(this.geos.box, 0, 0.76, -0.22, 0.80, 0.36, 0.12, -0.18, 0, 0);
+    // Deep lacquered burgundy curved dashboard prow & tall scrolled coach backrest
+    lacquerBodyB.add(this.geos.box, 0, 0.64, 0.78, 0.90, 0.62, 0.065, -0.24, 0, 0);
+    lacquerBodyB.add(this.geos.box, 0, 0.76, -0.82, 0.90, 0.86, 0.075, -0.14, 0, 0);
+    brassB.add(this.geos.cyl8, 0, 1.18, -0.88, 0.032, 0.94, 0.032, 0, 0, Math.PI * 0.5); // backrest brass scroll crest
+    brassB.add(this.geos.cyl8, 0, 0.94, 0.85, 0.026, 0.92, 0.026, 0, 0, Math.PI * 0.5); // dashboard brass crest
 
-    // Warm Glowing Brass Dash Lantern mounted proudly on the front dashboard
-    brassB.add(this.geos.cyl8, 0, 0.98, 0.87, 0.016, 0.12, 0.016);
-    brassB.add(this.geos.cyl8, 0, 1.04, 0.87, 0.068, 0.028, 0.068);
-    brassB.add(this.geos.cone8, 0, 1.22, 0.87, 0.088, 0.085, 0.088);
-    brassB.add(this.geos.torusThin, 0, 1.27, 0.87, 0.028, 0.028, 0.028);
-    glowB.add(this.geos.cyl8, 0, 1.12, 0.87, 0.056, 0.13, 0.056);
+    // Tufted crimson velvet coach bench cushion + diamond-tufted backrest bolster + antique brass upholstery studs
+    velvetSeatB.add(this.geos.box, 0, 0.49, 0.04, 0.80, 0.14, 0.48);
+    velvetSeatB.add(this.geos.cyl12, 0, 0.54, 0.27, 0.072, 0.80, 0.072, 0, 0, Math.PI * 0.5);
+    velvetSeatB.add(this.geos.box, 0, 0.76, -0.21, 0.80, 0.38, 0.12, -0.18, 0, 0);
+    velvetSeatB.add(this.geos.cyl12, 0, 0.94, -0.25, 0.064, 0.80, 0.064, 0, 0, Math.PI * 0.5);
+    // Tufted velvet bolster pillows & brass button studs along backrest
+    for (let ti = -1; ti <= 1; ti++) {
+      velvetSeatB.add(this.geos.sphere12, ti * 0.24, 0.76, -0.16, 0.135, 0.14, 0.045, -0.18, 0, 0);
+      brassB.add(this.geos.sphere6, ti * 0.24, 0.76, -0.12, 0.011, 0.011, 0.008);
+      brassB.add(this.geos.sphere6, ti * 0.24, 0.56, 0.10, 0.011, 0.008, 0.011);
+    }
 
-    // Heaped colorful wrapped gift parcels inside the rear sleigh cargo bay!
-    const palette = this.shaders.materials.giftWrapPalette;
-    const sleighGifts: Array<[number, number, number, number, number, number, number, number]> = [
-      [-0.20, 0.52, -0.52, 0.34, 0.32, 0.30, 0.06, 0.18],
-      [0.18, 0.54, -0.50, 0.32, 0.36, 0.32, -0.05, -0.22],
-      [0.0, 0.80, -0.54, 0.36, 0.28, 0.28, 0.08, 0.34],
-      [-0.24, 0.82, -0.46, 0.24, 0.26, 0.24, -0.14, -0.12],
-      [0.24, 0.84, -0.48, 0.24, 0.24, 0.22, 0.15, 0.42],
-      [0.04, 1.02, -0.56, 0.22, 0.22, 0.20, -0.10, 0.16],
-      [-0.18, 0.68, 0.06, 0.26, 0.20, 0.24, 0.04, 0.52], // gift perched on velvet bench!
-      [0.22, 0.66, 0.10, 0.20, 0.18, 0.22, -0.06, -0.28],
+    // Plush draped winter shearling fur lap rug thrown across seat & cascading down front bench edge
+    furRugB.add(this.geos.box, 0.04, 0.585, 0.14, 0.62, 0.048, 0.34, 0.04, 0.08, 0.02);
+    furRugB.add(this.geos.cyl12, 0.06, 0.565, 0.31, 0.042, 0.58, 0.042, 0, 0.08, Math.PI * 0.5);
+    furRugB.add(this.geos.box, 0.08, 0.455, 0.345, 0.56, 0.20, 0.036, 0.14, 0.08, 0.02);
+
+    // Ornate Victorian Brass Carriage Dash Lantern (stanchion, hexagonal bezel cap, vent chimney & warm amber glass!)
+    brassB.add(this.geos.cyl8, 0, 0.98, 0.87, 0.015, 0.11, 0.015);
+    brassB.add(this.geos.cyl8, 0, 1.035, 0.87, 0.066, 0.024, 0.066);
+    brassB.add(this.geos.cone8, 0, 1.21, 0.87, 0.086, 0.072, 0.086);
+    brassB.add(this.geos.cyl8, 0, 1.255, 0.87, 0.028, 0.042, 0.028);
+    brassB.add(this.geos.torusThin, 0, 1.29, 0.87, 0.024, 0.024, 0.024);
+    for (let li = 0; li < 4; li++) {
+      const la = (li / 4) * Math.PI * 2 + Math.PI * 0.25;
+      brassB.add(this.geos.cyl8, Math.cos(la) * 0.056, 1.115, 0.87 + Math.sin(la) * 0.056, 0.006, 0.145, 0.006);
+    }
+    glowB.add(this.geos.cyl8, 0, 1.115, 0.87, 0.048, 0.132, 0.048);
+
+    // Authentic 1898 Victorian kraft paper, deep tartan wool, forest cloth & cream linen gift parcels
+    // merged into ONE vertex-colored mesh + ONE hemp/jute twine mesh (reduces Sleigh draw calls by 6!)
+    const parcelSpecs: Array<[number, number, number, number, number, number, number, number, number]> = [
+      // [x, y, z, w, h, d, rx, ry, hexColor]
+      [-0.20, 0.52, -0.52, 0.34, 0.32, 0.30, 0.06, 0.18, 0xb28a58], // brown Victorian kraft paper
+      [0.18, 0.54, -0.50, 0.32, 0.36, 0.32, -0.05, -0.22, 0x621825], // deep burgundy tartan cloth
+      [0.0, 0.80, -0.54, 0.36, 0.28, 0.28, 0.08, 0.34, 0x1e4230], // dark pine woolen parcel
+      [-0.24, 0.82, -0.46, 0.24, 0.26, 0.24, -0.14, -0.12, 0xd4c39e], // unbleached cream damask linen
+      [0.24, 0.84, -0.48, 0.24, 0.24, 0.22, 0.15, 0.42, 0xa87d4b], // natural kraft wrap
+      [0.04, 1.02, -0.56, 0.22, 0.22, 0.20, -0.10, 0.16, 0x20324a], // Prussian navy cloth wrap
+      [-0.22, 0.68, 0.04, 0.24, 0.18, 0.22, 0.04, 0.48, 0x721c2a], // burgundy tartan parcel on bench
+      [0.24, 0.66, 0.08, 0.19, 0.16, 0.20, -0.06, -0.28, 0xb89362], // kraft twine parcel on bench
     ];
-    for (let gi = 0; gi < sleighGifts.length; gi++) {
-      const [gx, gy, gz, gw, gh, gd, rx, ry] = sleighGifts[gi];
-      const mat = palette.length > 0 ? palette[gi % palette.length] : this.mats.scarfEmerald;
-      const gMesh = new THREE.Mesh(this.geos.box, mat);
-      gMesh.name = `Sleigh_Gift_${gi + 1}`;
-      gMesh.position.set(gx, gy, gz);
-      gMesh.scale.set(gw, gh, gd);
-      gMesh.rotation.set(rx, ry, 0, 'YXZ');
-      gMesh.castShadow = false;
-      gMesh.receiveShadow = true;
-      gMesh.updateMatrix();
-      gMesh.matrixAutoUpdate = false;
-      sleigh.add(gMesh);
-
-      brassB.add(this.geos.box, gx, gy, gz, gw + 0.012, gh + 0.012, 0.032, rx, ry, 0);
-      brassB.add(this.geos.box, gx, gy, gz, 0.032, gh + 0.012, gd + 0.012, rx, ry, 0);
-      bowB.add(this.geos.sphere8, gx, gy + gh * 0.52, gz, 0.042, 0.028, 0.042, rx, ry, 0);
+    for (let gi = 0; gi < parcelSpecs.length; gi++) {
+      const [gx, gy, gz, gw, gh, gd, rx, ry, colHex] = parcelSpecs[gi];
+      parcelsB.add(this.geos.box, gx, gy, gz, gw, gh, gd, rx, ry, 0, colHex);
+      // Natural twisted jute twine cross-straps + knotted twine loop on top
+      twineB.add(this.geos.box, gx, gy, gz, gw + 0.010, gh + 0.010, 0.018, rx, ry, 0);
+      twineB.add(this.geos.box, gx, gy, gz, 0.018, gh + 0.010, gd + 0.010, rx, ry, 0);
+      twineB.add(this.geos.torusThin, gx - 0.018, gy + gh * 0.52, gz, 0.024, 0.016, 0.020, rx + 0.2, ry + 0.4, 0.3);
+      twineB.add(this.geos.torusThin, gx + 0.018, gy + gh * 0.52, gz, 0.024, 0.016, 0.020, rx - 0.2, ry - 0.4, -0.3);
+      // Small crimson wax seal / festive ribbon tag on alternating parcels
+      if ((gi & 1) === 0) {
+        bowB.add(this.geos.cyl8, gx, gy + gh * 0.515, gz, 0.018, 0.008, 0.018, rx, ry, 0);
+      }
     }
 
     const sleighParts: Array<THREE.Mesh | null> = [
-      this.createTrackedMesh(crimsonBodyB, this.mats.santaVelvet, 'Sleigh_Body', false, true, true), // Main sleigh casts shadow
-      this.createTrackedMesh(timberB, this.shaders.materials.spruceTimber, 'Sleigh_Deck', false, false, true),
-      this.createTrackedMesh(cushionB, this.mats.coatBurgundy, 'Sleigh_Cushion', false, false, true),
+      this.createTrackedMesh(lacquerBodyB, this.mats.sleighLacquer, 'Sleigh_Body', false, true, true), // Strictly 1 shadow caster on Sleigh!
+      this.createTrackedMesh(walnutB, this.mats.sleighWalnut, 'Sleigh_WalnutTrimDeck', false, false, true),
+      this.createTrackedMesh(velvetSeatB, this.mats.santaVelvet, 'Sleigh_TuftedSeat', false, false, true),
+      this.createTrackedMesh(furRugB, this.mats.fauxFur, 'Sleigh_FurLapRug', false, false, true),
       this.createTrackedMesh(brassB, this.shaders.materials.brushedBrass, 'Sleigh_BrassRunnersTrim', false, false, true),
-      this.createTrackedMesh(garlandB, this.shaders.materials.firNeedles, 'Sleigh_Garland', false, false, true),
-      this.createTrackedMesh(bowB, this.mats.scarfCrimson, 'Sleigh_RibbonBows', false, false, true),
+      this.createTrackedMesh(garlandB, this.shaders.materials.firNeedles, 'Sleigh_PineGarland', false, false, true),
+      this.createTrackedMesh(bowB, this.mats.coatBurgundy, 'Sleigh_VelvetBows', false, false, true),
+      this.createTrackedMesh(parcelsB, this.mats.victorianVertex, 'Sleigh_GiftParcels', true, false, true),
+      this.createTrackedMesh(twineB, this.mats.burlap, 'Sleigh_GiftTwine', false, false, true),
       this.createTrackedMesh(glowB, this.shaders.materials.goldStar, 'Sleigh_DashLanternGlow', false, false, false),
     ];
     for (const m of sleighParts) {
@@ -3173,8 +3654,20 @@ export class LivingMarketSystem {
       const coalBodyB = new SculptBucket();
       const scarfCollarB = new SculptBucket();
 
-      // Subtle blended ground snow mound so snowman never floats or shows hard seam
-      snowBodyB.add(this.geos.hemi10, 0, -0.02, 0, isBaby ? 0.50 : 0.66, 0.16, isBaby ? 0.50 : 0.66);
+      // Organic wind-sculpted ground snowdrift collar so snowman blends seamlessly into plaza snow
+      const snowYaw = i * 1.17;
+      snowBodyB.add(
+        this.geos.snowBaseDrift,
+        0,
+        -0.025,
+        0,
+        isBaby ? 0.54 : 0.70,
+        0.17,
+        isBaby ? 0.54 : 0.70,
+        0,
+        snowYaw,
+        0,
+      );
 
       let neckY = 1.38;
       let armY = 1.12;
@@ -3182,30 +3675,30 @@ export class LivingMarketSystem {
       let headR = 0.245;
 
       if (isBaby) {
-        // Adorable 2-tier mini snowman (~1.18m total height with scale 0.86)
-        snowBodyB.add(this.geos.sphere12, 0, 0.38, 0, 0.40, 0.36, 0.40);
+        // Organic hand-packed 2-tier mini snowman (~1.18m total height with scale 0.86)
+        snowBodyB.add(this.geos.snowballOrganic, 0, 0.38, 0, 0.41, 0.365, 0.40, 0.04, snowYaw + 0.6, -0.03);
         neckY = 0.72;
         armY = 0.54;
         armX = 0.34;
         headR = 0.255;
-        // 2 cozy coal vest buttons
-        coalBodyB.add(this.geos.sphere8, 0, 0.50, 0.365, 0.036, 0.036, 0.032);
-        coalBodyB.add(this.geos.sphere8, 0, 0.35, 0.385, 0.036, 0.036, 0.032);
+        // 2 irregular hand-pressed coal lumps
+        coalBodyB.add(this.geos.sphere8, -0.006, 0.50, 0.375, 0.038, 0.034, 0.030, 0.2, 0.3, 0.1);
+        coalBodyB.add(this.geos.sphere8, 0.008, 0.35, 0.392, 0.036, 0.040, 0.032, -0.1, 0.5, 0.2);
       } else {
-        // Classic 3-tier plump snow spheres
-        snowBodyB.add(this.geos.sphere12, 0, 0.44, 0, 0.50, 0.45, 0.50);
-        snowBodyB.add(this.geos.sphere12, 0, 1.06, 0, 0.37, 0.35, 0.37);
+        // Organic hand-packed 3-tier slightly uneven snowballs (varied yaw per tier so no two look alike!)
+        snowBodyB.add(this.geos.snowballOrganic, 0, 0.44, 0, 0.51, 0.455, 0.50, 0.02, snowYaw + 0.4, 0.03);
+        snowBodyB.add(this.geos.snowballOrganic, 0.008, 1.06, -0.005, 0.375, 0.355, 0.37, -0.03, snowYaw + 2.1, -0.02);
         neckY = 1.38;
         armY = 1.14;
         armX = 0.34;
         headR = 0.245;
-        // 3 vest coal buttons
-        coalBodyB.add(this.geos.sphere8, 0, 1.22, 0.335, 0.036, 0.036, 0.03);
-        coalBodyB.add(this.geos.sphere8, 0, 1.06, 0.365, 0.038, 0.038, 0.03);
-        coalBodyB.add(this.geos.sphere8, 0, 0.90, 0.345, 0.036, 0.036, 0.03);
+        // 3 irregular faceted coal vest buttons pressed into packed snow
+        coalBodyB.add(this.geos.sphere8, -0.005, 1.22, 0.345, 0.035, 0.038, 0.028, 0.3, 0.1, 0.2);
+        coalBodyB.add(this.geos.sphere8, 0.006, 1.06, 0.372, 0.039, 0.036, 0.030, -0.2, 0.4, 0.1);
+        coalBodyB.add(this.geos.sphere8, -0.004, 0.90, 0.352, 0.036, 0.034, 0.028, 0.1, -0.3, 0.2);
       }
 
-      // Snowman trunk casts crisp soft shadow
+      // Snowman trunk casts crisp soft shadow (exact 7 snowman shadow casters preserved!)
       const snowBodyMesh = this.createTrackedMesh(
         snowBodyB,
         this.shaders.materials.snow,
@@ -3225,7 +3718,7 @@ export class LivingMarketSystem {
       if (snowBodyMesh) torsoGroup.add(snowBodyMesh);
       if (coalBodyMesh) torsoGroup.add(coalBodyMesh);
 
-      // Knitted scarf collar + articulated wind-fluttering scarf tail
+      // Ribbed knitted scarf wrap (double-layered neck coil + curved draping tail with yarn fringe tassels!)
       const scarfMat =
         sp.style === 'mama'
           ? this.mats.scarfCreamGold
@@ -3237,20 +3730,35 @@ export class LivingMarketSystem {
       scarfCollarB.add(
         this.geos.torusThick,
         0,
-        neckY - 0.02,
+        neckY - 0.026,
         0,
-        isBaby ? 0.25 : 0.24,
-        isBaby ? 0.25 : 0.24,
-        0.24,
-        Math.PI * 0.5,
+        isBaby ? 0.255 : 0.245,
+        isBaby ? 0.255 : 0.245,
+        0.22,
+        Math.PI * 0.5 + 0.04,
         0,
-        0,
+        0.04,
       );
+      scarfCollarB.add(
+        this.geos.torusThick,
+        0,
+        neckY + 0.016,
+        0.004,
+        isBaby ? 0.238 : 0.228,
+        isBaby ? 0.238 : 0.228,
+        0.18,
+        Math.PI * 0.5 - 0.05,
+        0,
+        -0.03,
+      );
+      // Knitted side knot tucked at collar edge
+      scarfCollarB.add(this.geos.sphere8, 0.17, neckY - 0.02, 0.16, 0.068, 0.062, 0.060);
       if (sp.style === 'mama') {
         // Cream-gold knitted shawl wrap across Mama's shoulders + pine brooch
         scarfCollarB.add(this.geos.taperCoat, 0, neckY - 0.14, 0, 0.38, 0.24, 0.38);
         const broochB = new SculptBucket();
-        broochB.add(this.geos.sphere8, 0, neckY - 0.12, 0.34, 0.055, 0.055, 0.03);
+        broochB.add(this.geos.cone8, -0.02, neckY - 0.11, 0.35, 0.032, 0.095, 0.02, 0.3, 0.3, 0.45);
+        broochB.add(this.geos.cone8, 0.02, neckY - 0.11, 0.35, 0.032, 0.095, 0.02, 0.3, -0.3, -0.45);
         const broochMesh = this.createTrackedMesh(
           broochB,
           this.shaders.materials.firNeedles,
@@ -3273,16 +3781,32 @@ export class LivingMarketSystem {
 
       const scarfTailPivot = new THREE.Group();
       scarfTailPivot.name = `${sp.id}_ScarfTail`;
-      scarfTailPivot.position.set(0.18, neckY - 0.05, 0.18);
+      scarfTailPivot.position.set(0.17, neckY - 0.03, 0.16);
       torsoGroup.add(scarfTailPivot);
       {
         const tailB = new SculptBucket();
-        tailB.add(this.geos.box, 0.02, -0.18, 0.02, 0.105, 0.36, 0.042, 0.12, 0.25, -0.18);
+        // Curved organic ribbed cloth scarf tail + secondary layered short tail + hanging yarn fringe tassels!
+        tailB.add(this.geos.scarfTailGeo, 0.0, 0.0, 0.0, 1.75, 1.38, 1.35, 0.05, 0.38, -0.14);
+        tailB.add(this.geos.scarfTailGeo, -0.035, -0.01, -0.015, 1.35, 0.92, 1.10, 0.08, 0.12, 0.08);
+        for (let fi = -2; fi <= 2; fi++) {
+          tailB.add(
+            this.geos.capsule8,
+            0.055 + fi * 0.019,
+            -0.385,
+            0.068 + fi * 0.008,
+            0.007,
+            0.052,
+            0.007,
+            0.08,
+            0.38,
+            -0.14 + fi * 0.05,
+          );
+        }
         const tailMesh = this.createTrackedMesh(tailB, scarfMat, `${sp.id}_ScarfTailMesh`, false, false, true);
         if (tailMesh) scarfTailPivot.add(tailMesh);
         if (sp.style === 'caroler' || sp.style === 'stationmaster') {
           const stripeB = new SculptBucket();
-          stripeB.add(this.geos.box, 0.03, -0.27, 0.035, 0.108, 0.065, 0.048, 0.12, 0.25, -0.18);
+          stripeB.add(this.geos.box, 0.048, -0.31, 0.066, 0.112, 0.048, 0.032, 0.06, 0.38, -0.14);
           const stripeMesh = this.createTrackedMesh(
             stripeB,
             this.mats.scarfCreamGold,
@@ -3295,7 +3819,7 @@ export class LivingMarketSystem {
         }
       }
 
-      // --- Articulated Branched Birch-Twig Arms (+ bespoke props!) ---
+      // --- Articulated Gnarled Multi-Branch Wooden Twig Arms (+ bespoke props!) ---
       const armL = new THREE.Group();
       armL.name = `${sp.id}_ArmL`;
       armL.position.set(armX, armY, 0.02);
@@ -3309,42 +3833,68 @@ export class LivingMarketSystem {
       const armLen = isBaby ? 0.38 : 0.56;
       const buildTwigArm = (side: 1 | -1, target: THREE.Group): void => {
         const twigB = new SculptBucket();
+        // Gnarled curved main branch extending naturally outward from packed snow shoulder
         twigB.add(
-          this.geos.cyl8,
-          side * armLen * 0.45,
-          0.06,
-          0.02,
-          0.017,
-          armLen,
-          0.017,
-          0,
-          0,
-          -side * 1.32,
+          this.geos.gnarledTwigArm,
+          -side * 0.03,
+          0.0,
+          0.0,
+          side * armLen,
+          armLen * 1.05,
+          armLen * 0.95,
+          0.08,
+          side * 0.12,
+          side * 0.06,
         );
-        // Forked twig fingers
+        // Mid-branch gnarled bark spur offshoot
+        twigB.add(
+          this.geos.gnarledTwigArm,
+          side * (armLen * 0.44),
+          0.04,
+          0.015,
+          side * (armLen * 0.28),
+          armLen * 0.30,
+          armLen * 0.28,
+          0.22,
+          side * 0.45,
+          side * 0.72,
+        );
+        // 3 organic forked twig fingers at the branch tip
+        twigB.add(
+          this.geos.gnarledTwigArm,
+          side * (armLen * 0.80),
+          0.10,
+          0.012,
+          side * (armLen * 0.30),
+          armLen * 0.34,
+          armLen * 0.28,
+          -0.18,
+          side * 0.24,
+          side * 0.62,
+        );
+        twigB.add(
+          this.geos.gnarledTwigArm,
+          side * (armLen * 0.86),
+          0.11,
+          0.022,
+          side * (armLen * 0.24),
+          armLen * 0.24,
+          armLen * 0.24,
+          0.26,
+          -side * 0.28,
+          -side * 0.38,
+        );
         twigB.add(
           this.geos.cyl8,
-          side * (armLen * 0.88),
-          0.17,
-          0.03,
-          0.01,
+          side * (armLen * 0.96),
           0.16,
-          0.01,
-          0.12,
-          0,
-          -side * 0.72,
-        );
-        twigB.add(
-          this.geos.cyl8,
-          side * (armLen * 0.9),
-          0.06,
-          0.05,
-          0.01,
+          0.024,
+          0.007,
+          0.11,
+          0.007,
           0.14,
-          0.01,
-          0.25,
           0,
-          -side * 1.55,
+          -side * 1.15,
         );
         const twigMesh = this.createTrackedMesh(
           twigB,
@@ -3435,39 +3985,39 @@ export class LivingMarketSystem {
       const hCarrotB = new SculptBucket();
       const hCheekB = new SculptBucket();
 
-      hSnowB.add(this.geos.sphere12, 0, headR * 0.82, 0, headR, headR * 0.96, headR);
+      hSnowB.add(this.geos.snowballOrganic, 0, headR * 0.82, 0, headR, headR * 0.96, headR, 0.04, snowYaw + 1.4, -0.02);
 
-      // Shiny coal eyes + curved 5-pebble coal smile
+      // Irregular pressed anthracite coal eyes + curved 5-pebble coal smile
       const faceY = headR * 0.82;
-      hCoalB.add(this.geos.sphere6, -0.085, faceY + 0.055, headR * 0.86, 0.026, 0.026, 0.024);
-      hCoalB.add(this.geos.sphere6, 0.085, faceY + 0.055, headR * 0.86, 0.026, 0.026, 0.024);
+      hCoalB.add(this.geos.sphere6, -0.085, faceY + 0.055, headR * 0.88, 0.025, 0.028, 0.023, 0.2, 0.4, 0.1);
+      hCoalB.add(this.geos.sphere6, 0.085, faceY + 0.055, headR * 0.88, 0.027, 0.025, 0.024, -0.2, 0.1, 0.3);
       for (let si = -2; si <= 2; si++) {
         const ang = si * 0.24;
         const smX = Math.sin(ang) * 0.115;
         const smY = faceY - 0.085 + si * si * 0.011;
-        const smZ = Math.cos(ang) * headR * 0.90;
-        hCoalB.add(this.geos.sphere6, smX, smY, smZ, 0.018, 0.018, 0.018);
+        const smZ = Math.cos(ang) * headR * 0.92;
+        hCoalB.add(this.geos.sphere6, smX, smY, smZ, 0.017, 0.019, 0.017, si * 0.2, si * 0.3, 0);
       }
 
-      // Bright orange carrot nose (oversized for Baby Snowman!)
-      const noseLen = isBaby ? 0.25 : 0.21;
-      const noseRad = isBaby ? 0.048 : 0.038;
+      // Sculpted bumpy organic carrot nose with root rings & playful slight bend!
+      const noseLen = isBaby ? 0.24 : 0.21;
+      const noseRad = isBaby ? 0.046 : 0.036;
       hCarrotB.add(
-        this.geos.cone8,
+        this.geos.carrotOrganic,
         0,
         faceY - 0.005,
-        headR + noseLen * 0.42,
+        headR + noseLen * 0.40,
         noseRad,
         noseLen,
         noseRad,
-        Math.PI * 0.5,
+        Math.PI * 0.5 + 0.04,
         0,
-        0,
+        (i % 2 === 0 ? 1 : -1) * 0.12,
       );
 
-      // Cute rosy painted cheeks
-      hCheekB.add(this.geos.sphere8, -0.125, faceY - 0.015, headR * 0.74, 0.036, 0.028, 0.022);
-      hCheekB.add(this.geos.sphere8, 0.125, faceY - 0.015, headR * 0.74, 0.036, 0.028, 0.022);
+      // Subtle frosty winter-blush snow tint on cheeks
+      hCheekB.add(this.geos.sphere8, -0.125, faceY - 0.015, headR * 0.76, 0.034, 0.026, 0.020);
+      hCheekB.add(this.geos.sphere8, 0.125, faceY - 0.015, headR * 0.76, 0.034, 0.026, 0.020);
 
       const hm1 = this.createTrackedMesh(hSnowB, this.shaders.materials.snow, `${sp.id}_HeadSnow`, false, false, true);
       const hm2 = this.createTrackedMesh(hCoalB, this.shaders.materials.coal, `${sp.id}_FaceCoal`, false, false, false);
@@ -3487,18 +4037,19 @@ export class LivingMarketSystem {
 
       let hatExtraHeight = 0.28;
       if (sp.style === 'papa') {
-        // Classic black felt top hat with crimson ribbon & holly sprig
+        // Weathered matte charcoal Victorian wool/felt top hat (ZERO leather plastic!) + crimson satin band & holly sprig
         const hatB = new SculptBucket();
         const ribB = new SculptBucket();
         const hollyB = new SculptBucket();
-        hatB.add(this.geos.cyl12, 0, 0.02, 0, 0.31, 0.036, 0.31, -0.04, 0, 0.06);
-        hatB.add(this.geos.cyl12, -0.01, 0.18, -0.01, 0.21, 0.32, 0.21, -0.04, 0, 0.06);
-        ribB.add(this.geos.cyl12, -0.005, 0.065, -0.005, 0.218, 0.058, 0.218, -0.04, 0, 0.06);
-        hollyB.add(this.geos.cone8, 0.16, 0.09, 0.15, 0.04, 0.11, 0.02, 0.4, 0.5, -0.4);
-        hollyB.add(this.geos.cone8, 0.12, 0.11, 0.17, 0.04, 0.10, 0.02, 0.2, 0.2, 0.3);
-        ribB.add(this.geos.sphere8, 0.145, 0.078, 0.175, 0.022, 0.022, 0.022);
-        const m1 = this.createTrackedMesh(hatB, this.mats.darkLeather, `${sp.id}_TopHat`, false, false, true);
-        const m2 = this.createTrackedMesh(ribB, this.mats.scarfCrimson, `${sp.id}_HatRibbon`, false, false, true);
+        hatB.add(this.geos.cyl12, 0, 0.02, 0, 0.315, 0.034, 0.305, -0.04, 0, 0.06);
+        hatB.add(this.geos.torusThin, 0, 0.026, 0, 0.302, 0.292, 0.10, Math.PI * 0.5 - 0.04, 0, 0.06); // rolled felt brim edge
+        hatB.add(this.geos.cyl12, -0.01, 0.18, -0.01, 0.205, 0.32, 0.205, -0.04, 0, 0.06);
+        ribB.add(this.geos.cyl12, -0.005, 0.068, -0.005, 0.214, 0.056, 0.214, -0.04, 0, 0.06);
+        hollyB.add(this.geos.cone8, 0.16, 0.09, 0.15, 0.04, 0.11, 0.018, 0.4, 0.5, -0.4);
+        hollyB.add(this.geos.cone8, 0.12, 0.11, 0.17, 0.04, 0.10, 0.018, 0.2, 0.2, 0.3);
+        ribB.add(this.geos.sphere8, 0.145, 0.078, 0.175, 0.020, 0.020, 0.020);
+        const m1 = this.createTrackedMesh(hatB, this.mats.feltCharcoal, `${sp.id}_TopHat`, false, false, true);
+        const m2 = this.createTrackedMesh(ribB, this.mats.coatBurgundy, `${sp.id}_HatRibbon`, false, false, true);
         const m3 = this.createTrackedMesh(hollyB, this.shaders.materials.firNeedles, `${sp.id}_HatHolly`, false, false, true);
         if (m1) hatPivot.add(m1);
         if (m2) hatPivot.add(m2);
@@ -3988,6 +4539,7 @@ export class LivingMarketSystem {
       hemPitchVel: 0,
       hemRoll: 0,
       hemRollVel: 0,
+      wasCulled: false,
     };
   }
 
@@ -4922,6 +5474,7 @@ export class LivingMarketSystem {
       hemPitchVel: 0,
       hemRoll: 0,
       hemRollVel: 0,
+      wasCulled: false,
     };
   }
 
@@ -5161,7 +5714,8 @@ export class LivingMarketSystem {
       },
     ];
 
-    const arcRadius = 1.06;
+    // Gentle semicircle widening (1.18m radius) for generous elbow & Victorian skirt clearance between all 4 carolers!
+    const arcRadius = 1.18;
     for (let i = 0; i < carolerSpecs.length; i++) {
       const sp = carolerSpecs[i];
       const ang = centerYaw + Math.PI + sp.arcOffset; // semicircle curving behind center facing outward
@@ -5779,6 +6333,7 @@ export class LivingMarketSystem {
         partnerIndex: sp.partnerIndex,
         coupleMateIndex: sp.partnerIndex,
         isChild: sp.isChild,
+        isElder: sp.person.beardColor !== undefined || sp.person.hairColor === 0xc6cbd4,
         phase: i * 0.93 + 0.25,
         stridePhase: i * 1.4,
         walkBlend: 1,
@@ -5805,12 +6360,15 @@ export class LivingMarketSystem {
         chatTimer: 0,
         chatCooldown: 2.2 + (i % 3) * 1.8,
         chatSpeaking: false,
+        chatBlend: 0,
+        trainWaveBlend: 0,
         prevX: wx,
         prevZ: wz,
         worldX: wx,
         worldY: wy,
         worldZ: wz,
         breathTimer: 1.0 + (i % 5) * 0.65,
+        mugSteamTimer: 0.25 + (i % 4) * 0.18,
         blinkTimer: 0.6 + (i * 0.61) % 3.8,
         sipTimer: 0,
         sipCooldown: 4.0 + (i % 4) * 2.8,
@@ -5975,6 +6533,32 @@ export class LivingMarketSystem {
     p.boost = 1.0;
     p.gravity = 0.04; // slight warm buoyancy
     p.drag = 1.45;
+  }
+
+  /** Spawns a delicate warm curling spiced-wine steam wisp rising above held Glühwein mugs. */
+  private spawnMugSteamWisp(x: number, y: number, z: number): void {
+    const p = this.allocParticleSlot();
+    p.active = true;
+    p.kind = 0;
+    p.age = 0;
+    p.maxAge = 1.25 + this.rng() * 0.55;
+    p.x = x + (this.rng() - 0.5) * 0.025;
+    p.y = y;
+    p.z = z + (this.rng() - 0.5) * 0.025;
+    p.vx = (this.rng() - 0.5) * 0.06;
+    p.vy = 0.24 + this.rng() * 0.12;
+    p.vz = (this.rng() - 0.5) * 0.06;
+    p.startSize = 0.040 + this.rng() * 0.018;
+    p.endSize = 0.175 + this.rng() * 0.07;
+    p.rotation = this.rng() * Math.PI * 2;
+    p.rotSpeed = (this.rng() - 0.5) * 1.15; // gentle organic steam curl
+    p.r = 0.96;
+    p.g = 0.92;
+    p.b = 0.86; // subtle warm lantern-lit Glühwein steam tint
+    p.baseAlpha = 0.19 + this.rng() * 0.07;
+    p.boost = 1.0;
+    p.gravity = 0.09; // buoyant thermal rise
+    p.drag = 1.55;
   }
 
   private spawnSnowPoofBurst(
@@ -6276,7 +6860,7 @@ export class LivingMarketSystem {
     sk.poseBoneCharSpace(b.forearmR, elbowRX, 0, 0);
     sk.poseBoneCharSpace(b.handR, hasPendulumProp ? 0 : handRWaveX, 0, hasPendulumProp ? 0 : handRWaveZ);
 
-    // 7. 4-Phase Anatomical Walking Legs OR Analytical Boot-Grounded Standing IK
+    // 7. 4-Phase Anatomical Walking Legs (with Trendelenburg pelvic-list compensation & toe-out) OR Boot-Grounded Standing IK
     let legLX = 0;
     let legRX = 0;
     if (!isStanding && rig.legL && rig.legR) {
@@ -6286,13 +6870,17 @@ export class LivingMarketSystem {
       const kneeRX = rig.kneeR ? rig.kneeR.rotation.x : 0;
       const ankleLX = rig.ankleL ? rig.ankleL.rotation.x : 0;
       const ankleRX = rig.ankleR ? rig.ankleR.rotation.x : 0;
+      // Counter-roll thighs & boots against Trendelenburg pelvic drop so planted soles stay flush on cobbles!
+      const hipRollComp = -rig.pelvisPivot.rotation.z * 0.58 * walkBlend;
+      const footRollComp = rig.pelvisPivot.rotation.z * 0.38 * walkBlend;
+      const toeOutYaw = rig.isLady ? 0.032 : 0.048;
 
-      sk.poseBoneCharSpace(b.thighL, legLX, 0.025, 0);
+      sk.poseBoneCharSpace(b.thighL, legLX, toeOutYaw, hipRollComp);
       sk.poseBoneCharSpace(b.shinL, kneeLX, 0, 0);
-      sk.poseBoneCharSpace(b.footL, ankleLX, 0, 0);
-      sk.poseBoneCharSpace(b.thighR, legRX, -0.025, 0);
+      sk.poseBoneCharSpace(b.footL, ankleLX, toeOutYaw * 0.5, footRollComp);
+      sk.poseBoneCharSpace(b.thighR, legRX, -toeOutYaw, hipRollComp);
       sk.poseBoneCharSpace(b.shinR, kneeRX, 0, 0);
-      sk.poseBoneCharSpace(b.footR, ankleRX, 0, 0);
+      sk.poseBoneCharSpace(b.footR, ankleRX, -toeOutYaw * 0.5, footRollComp);
     } else {
       const baseLegLen = rig.isChild ? 0.60 : rig.isLady ? 0.88 : 0.90;
       this.applyStandingLegGroundIK(sk, hipDx, hipDy, hipDz, baseLegLen);
@@ -7205,21 +7793,23 @@ export class LivingMarketSystem {
             ? (0.02 + greetSyllable * 0.145) * sk.customerBlend
             : 0;
         rig.jawOpen += (targetJaw - rig.jawOpen) * (1 - Math.exp(-15.0 * dt));
-        const waveWristL = wavingCustomer ? Math.sin(elapsed * 7.2 + sk.phase - 0.85) * 0.24 : 0;
-        this.applySkinnedPersonPose(
-          rig,
-          elapsed,
-          sk.phase,
-          windStrength,
-          0,
-          0,
-          breath,
-          waveWristL * 0.65,
-          waveWristL * 0.55,
-          0,
-          0,
-          true,
-        );
+        if (this.shouldUpdateSkinnedPose(rig, sk.position.x, sk.position.y, sk.position.z, playerPosition, i)) {
+          const waveWristL = wavingCustomer ? Math.sin(elapsed * 7.2 + sk.phase - 0.85) * 0.24 : 0;
+          this.applySkinnedPersonPose(
+            rig,
+            elapsed,
+            sk.phase,
+            windStrength,
+            0,
+            0,
+            breath,
+            waveWristL * 0.65,
+            waveWristL * 0.55,
+            0,
+            0,
+            true,
+          );
+        }
       }
 
       // Soft frosty breath wisps when customer is within 12m
@@ -7394,22 +7984,22 @@ export class LivingMarketSystem {
           tArmRX = rig.baseArmRX - 0.62 * liftEnv;
           tArmRZ = rig.baseArmRZ - 0.14 * liftEnv;
           tElbowRX = rig.baseElbowRX + 0.16 * liftEnv;
-          // Free left hand sweeps courteously during bow, then waves exuberantly on the rise!
+          // Free left hand sweeps courteously in front during bow, then waves cleanly without encroaching on neighbor!
           const wave = Math.sin(elapsed * 9.2 + c.phase);
           const waveLag = Math.sin(elapsed * 9.2 + c.phase - 0.48);
-          tArmLX = -0.35 * bowEnv + (-1.08 + wave * 0.18) * clapEnv;
-          tArmLZ = 0.38 * bowEnv + (0.52 + Math.cos(elapsed * 9.2 + c.phase) * 0.20) * clapEnv;
-          tElbowLX = -0.58 * bowEnv + (-1.02 + waveLag * 0.26) * clapEnv;
+          tArmLX = -0.40 * bowEnv + (-1.12 + wave * 0.16) * clapEnv;
+          tArmLZ = 0.18 * bowEnv + (0.24 + Math.cos(elapsed * 9.2 + c.phase) * 0.12) * clapEnv;
+          tElbowLX = -0.62 * bowEnv + (-1.04 + waveLag * 0.22) * clapEnv;
         } else {
-          // Songbook singers: gracious bow holding hymnal -> joyful rhythmic celebratory applause clap + cheerful wave!
+          // Songbook singers: gracious bow holding hymnal -> joyful rhythmic celebratory applause clap + tucked forward wave!
           const clapPulse = Math.pow(Math.abs(Math.sin(elapsed * 10.5 + c.voiceIndex * 0.35)), 1.6);
           const wave = Math.sin(elapsed * 8.6 + c.phase);
           const waveLag = Math.sin(elapsed * 8.6 + c.phase - 0.48);
           if (i === 1) {
-            // Soprano raises left hand in joyous festive wave while cradling hymnal!
-            tArmLX = rig.baseArmLX * (1 - applauseEnv) + (-0.28 * bowEnv + (-1.02 + wave * 0.16) * clapEnv);
-            tArmLZ = rig.baseArmLZ * (1 - applauseEnv) + (0.28 * bowEnv + (0.48 + Math.cos(elapsed * 8.6 + c.phase) * 0.18) * clapEnv);
-            tElbowLX = rig.baseElbowLX * (1 - applauseEnv) + (-0.75 * bowEnv + (-1.04 + waveLag * 0.24) * clapEnv);
+            // Soprano raises left hand forward-and-up in joyous festive wave (tucked inward cleanly clear of Tenor's sleeve!)
+            tArmLX = rig.baseArmLX * (1 - applauseEnv) + (-0.34 * bowEnv + (-1.16 + wave * 0.14) * clapEnv);
+            tArmLZ = rig.baseArmLZ * (1 - applauseEnv) + (0.12 * bowEnv + (0.18 + Math.cos(elapsed * 8.6 + c.phase) * 0.10) * clapEnv);
+            tElbowLX = rig.baseElbowLX * (1 - applauseEnv) + (-0.78 * bowEnv + (-1.08 + waveLag * 0.20) * clapEnv);
             tArmRX = rig.baseArmRX + 0.12 * bowEnv - 0.14 * clapEnv;
             tArmRZ = rig.baseArmRZ;
             tElbowRX = rig.baseElbowRX + 0.12 * bowEnv - 0.12 * clapEnv;
@@ -7438,14 +8028,14 @@ export class LivingMarketSystem {
         rig.torsoPivot.rotation.y = harmonicSway * 0.055 + this.organicSway(elapsed, c.phase) * 0.024;
 
         if (c.isLanternHolder) {
-          // True 3/4 musical triangle conducting pattern on left arm (Beat 1 down, Beat 2 out, Beat 3 up-rebound!)
+          // True 3/4 musical triangle conducting pattern on left arm (tucked neatly in front of torso, wide clearance!)
           const beatAng = measurePhase * Math.PI * 2;
           const condDown = Math.cos(beatAng); // peaks down on beat 1
-          const condOut = Math.sin(beatAng - 0.65); // sweeps outward on beat 2
+          const condOut = Math.sin(beatAng - 0.65); // sweeps gently on beat 2
           const condRebound = Math.sin(beatAng - 1.15); // graceful forearm follow-through!
-          tArmLX = -0.44 + condDown * 0.18 - collectiveInhale * 0.16 - phraseArc * 0.08;
-          tArmLZ = 0.26 + condOut * 0.18;
-          tElbowLX = -0.94 + condRebound * 0.24 - collectiveInhale * 0.10;
+          tArmLX = -0.46 + condDown * 0.16 - collectiveInhale * 0.14 - phraseArc * 0.08;
+          tArmLZ = 0.14 + condOut * 0.11;
+          tElbowLX = -0.96 + condRebound * 0.22 - collectiveInhale * 0.10;
 
           // Tall brass pole lantern sways softly in 3/4 harmony
           tArmRX = rig.baseArmRX - phraseArc * 0.06 + harmonicSway * 0.04;
@@ -7488,32 +8078,34 @@ export class LivingMarketSystem {
         const targetJaw = applauding ? cheerOpen : Math.max(0.01, singOpen);
         rig.jawOpen += (targetJaw - rig.jawOpen) * (1 - Math.exp(-15.0 * dt));
 
-        // Expressive left wrist flourish for Caroler 4 conducting 3/4 time & cheer waves!
-        let wristLX = 0;
-        let wristLZ = 0;
-        if (applauding && (c.isLanternHolder || i === 1)) {
-          const w = Math.sin(elapsed * 9.0 + c.phase - 0.85) * 0.24 * clapEnv;
-          wristLX = w * 0.7;
-          wristLZ = w * 0.55;
-        } else if (!applauding && c.isLanternHolder) {
-          const beatAng = measurePhase * Math.PI * 2;
-          wristLX = Math.sin(beatAng - 1.55) * 0.22;
-          wristLZ = Math.cos(beatAng - 1.2) * 0.16;
+        if (this.shouldUpdateSkinnedPose(rig, c.position.x, c.position.y, c.position.z, playerPosition, i + 8)) {
+          // Expressive left wrist flourish for Caroler 4 conducting 3/4 time & cheer waves!
+          let wristLX = 0;
+          let wristLZ = 0;
+          if (applauding && (c.isLanternHolder || i === 1)) {
+            const w = Math.sin(elapsed * 9.0 + c.phase - 0.85) * 0.24 * clapEnv;
+            wristLX = w * 0.7;
+            wristLZ = w * 0.55;
+          } else if (!applauding && c.isLanternHolder) {
+            const beatAng = measurePhase * Math.PI * 2;
+            wristLX = Math.sin(beatAng - 1.55) * 0.22;
+            wristLZ = Math.cos(beatAng - 1.2) * 0.16;
+          }
+          this.applySkinnedPersonPose(
+            rig,
+            elapsed,
+            c.phase,
+            windStrength,
+            0,
+            0,
+            breath + collectiveInhale * 0.45,
+            wristLX,
+            wristLZ,
+            0,
+            0,
+            true,
+          );
         }
-        this.applySkinnedPersonPose(
-          rig,
-          elapsed,
-          c.phase,
-          windStrength,
-          0,
-          0,
-          breath + collectiveInhale * 0.45,
-          wristLX,
-          wristLZ,
-          0,
-          0,
-          true,
-        );
       }
 
       // Collective synchronized breath wisps on phrase downbeats + gentle mid-phrase wisps!
@@ -7680,21 +8272,23 @@ export class LivingMarketSystem {
             ? talkWave * 0.13
             : 0;
         rig.jawOpen += (targetJaw - rig.jawOpen) * (1 - Math.exp(-14.0 * dt));
-        const waveW = trainExciting ? Math.sin(elapsed * 9.0 + p.phase - 0.85) * 0.24 : 0;
-        this.applySkinnedPersonPose(
-          rig,
-          elapsed,
-          p.phase,
-          windStrength,
-          0,
-          0,
-          breath,
-          waveW * 0.7,
-          waveW * 0.55,
-          0,
-          0,
-          true,
-        );
+        if (this.shouldUpdateSkinnedPose(rig, p.position.x, p.position.y, p.position.z, playerPosition, i + 12)) {
+          const waveW = trainExciting ? Math.sin(elapsed * 9.0 + p.phase - 0.85) * 0.24 : 0;
+          this.applySkinnedPersonPose(
+            rig,
+            elapsed,
+            p.phase,
+            windStrength,
+            0,
+            0,
+            breath,
+            waveW * 0.7,
+            waveW * 0.55,
+            0,
+            0,
+            true,
+          );
+        }
       }
 
       // Occasional frosty breath wisps when player is near Winterbahn Station
@@ -7827,21 +8421,32 @@ export class LivingMarketSystem {
         ? 0.03 + Math.max(0, Math.sin(elapsed * 6.8) * Math.sin(elapsed * 2.4)) * 0.13
         : 0;
       rig.jawOpen += (targetJaw - rig.jawOpen) * (1 - Math.exp(-14.0 * dt));
-      const waveW = waving ? Math.sin(elapsed * 8.4 - 0.85) * 0.26 : 0;
-      this.applySkinnedPersonPose(
-        rig,
-        elapsed,
-        0.7,
-        windStrength + Math.min(1.2, speed * 0.25),
-        0,
-        0,
-        breath,
-        waveW * 0.65,
-        waveW * 0.55,
-        0,
-        0,
-        true,
-      );
+      if (
+        this.shouldUpdateSkinnedPose(
+          rig,
+          this.tmpLocoWorld.x,
+          this.tmpLocoWorld.y + 1.0,
+          this.tmpLocoWorld.z,
+          playerPosition,
+          15,
+        )
+      ) {
+        const waveW = waving ? Math.sin(elapsed * 8.4 - 0.85) * 0.26 : 0;
+        this.applySkinnedPersonPose(
+          rig,
+          elapsed,
+          0.7,
+          windStrength + Math.min(1.2, speed * 0.25),
+          0,
+          0,
+          breath,
+          waveW * 0.65,
+          waveW * 0.55,
+          0,
+          0,
+          true,
+        );
+      }
     }
   }
 
@@ -7852,8 +8457,6 @@ export class LivingMarketSystem {
     trainEvent: TrainFrameEvent,
     windStrength: number,
   ): void {
-    const camX = this.tmpCamPos.x;
-    const camZ = this.tmpCamPos.z;
     const playerX = playerPosition.x;
     const playerZ = playerPosition.z;
     const locoX = trainEvent.locoPosition.x;
@@ -7861,17 +8464,9 @@ export class LivingMarketSystem {
 
     for (let i = 0; i < this.visitors.length; i++) {
       const v = this.visitors[i];
-      v.accumDt += dt;
-
-      // Distance-throttle far visitors (> 26m from camera update every 2nd frame; couples stay synced!)
-      const camDx = v.worldX - camX;
-      const camDz = v.worldZ - camZ;
-      const isFar = camDx * camDx + camDz * camDz > FAR_THROTTLE_DIST_SQ;
-      if (isFar && ((this.frameIndex + v.index) & 1) === 1 && v.coupleMateIndex < 0) {
-        continue;
-      }
-
-      const stepDt = Math.min(v.accumDt, MAX_DT * 2);
+      // Advance trajectories & smooth state machines every single frame (silky 60 FPS motion at all distances!)
+      // Expensive 28-bone `applySkinnedPersonPose` is frustum-culled & staggered at > 22m below!
+      const stepDt = dt;
       v.accumDt = 0;
 
       const loop = this.loops[v.loopIndex];
@@ -8101,14 +8696,17 @@ export class LivingMarketSystem {
         rig.prevHandZ = velZ;
       }
 
-      // Natural blinking & multi-harmonic ribcage breathing
+      // Natural blinking & multi-harmonic cold-weather ribcage breathing
       v.blinkTimer = this.updateRigBlink(rig, stepDt, v.blinkTimer);
       const breath = this.organicBreath(elapsed, v.phase);
       const sway = this.organicSway(elapsed, v.phase);
 
-      // Advance stridePhase strictly proportional to actual ground distance traveled (ZERO foot-slide!)
-      const legAmp = v.isChild ? 0.56 : 0.45;
-      const kneeSwingAmp = v.isChild ? 1.0 : 0.88;
+      // Realistic stride cadence variation across age & archetypes:
+      // - Children: brisk bouncy stride with higher knee lift & shorter step length
+      // - Victorian ladies: graceful composed promenade stride
+      // - Elder/bearded gentlemen: steady unhurried cadence
+      const legAmp = v.isChild ? 0.56 : rig.isLady ? 0.41 : v.isElder ? 0.39 : 0.45;
+      const kneeSwingAmp = v.isChild ? 1.02 : rig.isLady ? 0.80 : v.isElder ? 0.78 : 0.88;
       const fullStrideDist = 4 * rig.legLength * Math.sin(legAmp);
       if (dDist > 1e-5) {
         v.stridePhase += (dDist / Math.max(0.25, fullStrideDist)) * Math.PI * 2;
@@ -8135,7 +8733,7 @@ export class LivingMarketSystem {
 
       this.updateScarfFlutter(rig.scarfTailPivot, elapsed, v.phase, windStrength, wb);
 
-      // Warm Glühwein mug sipping gesture for mug-carrying visitors!
+      // Warm Glühwein mug sipping gesture & continuous curling mug steam wisps!
       let sipWeight = 0;
       if (rig.prop === 'mug') {
         if (v.sipTimer > 0) {
@@ -8163,6 +8761,32 @@ export class LivingMarketSystem {
             v.sipCooldown = 7.5 + this.rng() * 7.5;
           }
         }
+
+        // Delicate warm curling steam rising directly from held Glühwein mug when within 16m of player!
+        if (playerDistSq < 256) {
+          v.mugSteamTimer -= stepDt;
+          if (v.mugSteamTimer <= 0) {
+            v.mugSteamTimer = 0.42 + this.rng() * 0.28;
+            if (rig.skinned) {
+              this.tmpMugWorld.setFromMatrixPosition(rig.skinned.handMountR.matrixWorld);
+              this.spawnMugSteamWisp(
+                this.tmpMugWorld.x,
+                this.tmpMugWorld.y + 0.095 * rig.scale,
+                this.tmpMugWorld.z,
+              );
+            } else {
+              const fwdX = Math.sin(v.currentYaw);
+              const fwdZ = Math.cos(v.currentYaw);
+              const rgtX = -fwdZ;
+              const rgtZ = fwdX;
+              this.spawnMugSteamWisp(
+                wx + fwdX * 0.26 + rgtX * 0.16,
+                wy + (1.14 + sipWeight * 0.22) * rig.scale,
+                wz + fwdZ * 0.26 + rgtZ * 0.16,
+              );
+            }
+          }
+        }
       }
 
       // Human Gaze Hold + Crisp Saccade State Machine + Cozy Couple Conversational Head-Turns & Nods!
@@ -8172,6 +8796,9 @@ export class LivingMarketSystem {
       const nearPlayer = playerDistSq < 20.25; // 4.5m polite friendly glance
       const isInCouple = mate !== null;
       const coupleChatting = isInCouple && v.chatTimer > 0 && !nearTrain && !nearPlayer;
+      // Smooth continuous blend envelopes for state transitions (ZERO robotic snaps!)
+      v.chatBlend += ((coupleChatting && v.chatSpeaking ? 1 : 0) - v.chatBlend) * (1 - Math.exp(-5.5 * stepDt));
+      v.trainWaveBlend += ((v.isChild && nearTrain ? 1 : 0) - v.trainWaveBlend) * (1 - Math.exp(-6.5 * stepDt));
 
       let targetHeadYaw = v.gazeYaw;
       let targetHeadPitch = v.gazePitch;
@@ -8261,7 +8888,7 @@ export class LivingMarketSystem {
       v.headPitch += (targetHeadPitch - sipWeight * 0.14 - v.headPitch) * saccadeAlpha;
       v.headRoll += (targetHeadRoll - v.headRoll) * (1 - Math.exp(-6.8 * stepDt));
 
-      // Grounded 3-segment biomechanical leg gait (Hip -> Knee -> Ankle Boot)
+      // Grounded 3-segment biomechanical leg gait (Hip -> Knee -> Ankle Foot Roll)
       const swing = Math.sin(v.stridePhase);
       const cosPhase = Math.cos(v.stridePhase);
       const legLX = -swing * legAmp * wb;
@@ -8283,70 +8910,86 @@ export class LivingMarketSystem {
         kneeRX = (kSwingR * kneeSwingAmp + kStanceR) * wb;
         rig.kneeR.rotation.x = kneeRX;
       }
-      // Articulated ankle pitch: crisp heel-strike -> flat-foot stance -> toe push-off -> swing clearance!
+      // Authentic 4-phase ankle foot-roll: dorsiflexed heel-strike -> flat stance loading -> toe-off push -> swing clearance!
       if (rig.ankleL) {
         const pL = v.stridePhase;
-        const cL = Math.cos(pL);
-        const rawBootL = (-0.28 * Math.sin(pL) + 0.12 * (1 + cL)) * (1 - 0.85 * Math.max(0, -cL));
-        rig.ankleL.rotation.x = THREE.MathUtils.clamp(rawBootL * wb - (legLX + kneeLX), -0.45 * wb, 0.42 * wb);
+        const heelStrikeL = Math.pow(Math.max(0, Math.sin(pL - 0.15)), 2) * -0.24; // toe lifts cleanly at heel strike
+        const toeOffL = Math.pow(Math.max(0, -Math.sin(pL + 0.28)), 2) * 0.34; // strong plantar push-off on rear toe
+        const swingClearL = Math.max(0, Math.cos(pL + 0.35)) * -0.10; // clear toes off cobblestones mid-swing
+        const targetWorldBootL = (heelStrikeL + toeOffL + swingClearL) * wb;
+        rig.ankleL.rotation.x = THREE.MathUtils.clamp(targetWorldBootL - (legLX + kneeLX), -0.48 * wb, 0.44 * wb);
       }
       if (rig.ankleR) {
         const pR = v.stridePhase + Math.PI;
-        const cR = Math.cos(pR);
-        const rawBootR = (-0.28 * Math.sin(pR) + 0.12 * (1 + cR)) * (1 - 0.85 * Math.max(0, -cR));
-        rig.ankleR.rotation.x = THREE.MathUtils.clamp(rawBootR * wb - (legRX + kneeRX), -0.45 * wb, 0.42 * wb);
+        const heelStrikeR = Math.pow(Math.max(0, Math.sin(pR - 0.15)), 2) * -0.24;
+        const toeOffR = Math.pow(Math.max(0, -Math.sin(pR + 0.28)), 2) * 0.34;
+        const swingClearR = Math.max(0, Math.cos(pR + 0.35)) * -0.10;
+        const targetWorldBootR = (heelStrikeR + toeOffR + swingClearR) * wb;
+        rig.ankleR.rotation.x = THREE.MathUtils.clamp(targetWorldBootR - (legRX + kneeRX), -0.48 * wb, 0.44 * wb);
       }
 
-      // Grounded vertical pelvis kinematics + subtle deceleration settle-bob + turn banking lean!
+      // Grounded vertical pelvis kinematics + TRUE Trendelenburg Pelvic List (single-leg stance drop) + turn banking!
       const hipDrop = -rig.legLength * (1 - Math.cos(Math.abs(swing) * legAmp)) * 0.85 * wb;
       const midStanceSpring =
-        Math.pow(Math.max(0, Math.cos(v.stridePhase * 2)), 2) * (v.isChild ? 0.015 : 0.010) * wb;
+        Math.pow(Math.max(0, Math.cos(v.stridePhase * 2)), 2) * (v.isChild ? 0.015 : rig.isLady ? 0.008 : 0.011) * wb;
       const settleDip = v.settleTimer > 0 ? -Math.sin((v.settleTimer / 0.55) * Math.PI) * 0.014 : 0;
       const childTreeHop =
         v.isChild && wb < 0.25 && v.pauseActivity === 'admire-tree'
           ? Math.pow(Math.max(0, Math.sin(elapsed * 4.4 + v.phase)), 4) * 0.032
           : 0;
+      // Lateral shift over planted stance foot + Trendelenburg drop of unsupported swing-side hip!
+      const stancePhase = Math.cos(v.stridePhase - 0.10);
+      const latShiftAmp = v.isChild ? 0.024 : rig.isLady ? 0.018 : 0.023;
+      const trendelenburgAmp = v.isChild ? 0.056 : rig.isLady ? 0.052 : v.isElder ? 0.036 : 0.045;
       rig.pelvisPivot.position.y = hipDrop + midStanceSpring + settleDip + childTreeHop;
       rig.pelvisPivot.position.x =
-        -cosPhase * (v.isChild ? 0.024 : 0.022) * wb + sway * 0.012 * (1 - wb);
-      rig.pelvisPivot.rotation.y = -swing * (v.isChild ? 0.115 : 0.082) * wb;
-      // Pelvic hip-drop obliquity + smooth lean-into-turns bank (-turnBank leans top toward +X on left turn!)
+        -stancePhase * latShiftAmp * wb + sway * 0.012 * (1 - wb);
+      rig.pelvisPivot.rotation.y = -swing * (v.isChild ? 0.115 : rig.isLady ? 0.095 : 0.082) * wb;
+      // Positive rotation.z drops -X (right) hip during +X (left) single-leg stance; smoothly composited with turn banking!
       rig.pelvisPivot.rotation.z =
-        -cosPhase * (v.isChild ? 0.034 : 0.026) * wb - v.turnBank * 0.65 - sway * 0.012 * (1 - wb);
+        -stancePhase * trendelenburgAmp * wb - v.turnBank * 0.65 - sway * 0.012 * (1 - wb);
 
       // Full-body organic spine counter-twist + synchronized opposite shoulder-line counter-tilt + lively ribcage breath!
       const spineTwistPhase = Math.sin(v.stridePhase - 0.14);
-      const shoulderTiltPhase = Math.cos(v.stridePhase - 0.18);
-      const ribBreathLift = breath * (0.0085 - 0.0035 * wb);
+      const shoulderTiltPhase = Math.cos(v.stridePhase - 0.16);
+      const ribBreathLift = breath * (0.0095 - 0.0035 * wb);
       rig.torsoPivot.position.y = 0.74 + ribBreathLift + midStanceSpring * 0.35;
-      rig.torsoPivot.scale.set(1, 1 + breath * 0.0075 * (1 - wb * 0.45), 1 + breath * 0.010 * (1 - wb * 0.45));
+      rig.torsoPivot.scale.set(1, 1 + breath * 0.0085 * (1 - wb * 0.40), 1 + breath * 0.0115 * (1 - wb * 0.40));
       const chatSpineYaw = coupleChatting ? THREE.MathUtils.clamp(v.headYaw * 0.16, -0.10, 0.10) : 0;
       rig.torsoPivot.rotation.y =
         spineTwistPhase * (v.isChild ? 0.16 : 0.122) * wb + sway * 0.026 * (1 - wb) + chatSpineYaw;
+      // Shoulder counter-tilt compensates Trendelenburg pelvic drop so head remains naturally level!
       rig.torsoPivot.rotation.z =
-        shoulderTiltPhase * (v.isChild ? 0.048 : 0.036) * wb -
+        shoulderTiltPhase * (trendelenburgAmp * 1.18) * wb -
         v.turnBank * 0.45 +
         sway * 0.020 * (1 - wb);
 
       // Apply head orientation with gentle stabilization counter-roll against torso tilt!
       rig.headPivot.rotation.y = v.headYaw - rig.torsoPivot.rotation.y * 0.18 * wb;
       rig.headPivot.rotation.x = v.headPitch + breath * 0.015;
-      rig.headPivot.rotation.z = v.headRoll - rig.torsoPivot.rotation.z * 0.32;
+      rig.headPivot.rotation.z = v.headRoll - rig.torsoPivot.rotation.z * 0.36;
 
-      // Upper-body posture & 2-segment bent-elbow arm gestures with phase-lagged forearm follow-through!
+      // Upper-body posture & 2-segment bent-elbow arm gestures with SILKY CONTINUOUS state blends!
       const poseAlpha = 1 - Math.exp(-8.5 * stepDt);
       const armLag = Math.sin(v.stridePhase - 0.48);
-      const armSwingAmp = v.isChild ? 0.50 : 0.40;
-      const elbowLagAmp = v.isChild ? 0.50 : 0.42;
+      const armSwingAmp = v.isChild ? 0.52 : rig.isLady ? 0.34 : v.isElder ? 0.36 : 0.42;
+      const elbowLagAmp = v.isChild ? 0.50 : rig.isLady ? 0.36 : 0.42;
 
-      // Subtle forward anticipation lean when accelerating into a walk + gentle momentum settle pitch
+      // Continuous smoothstep blend between paused vignette (0) and strolling gait (1) — ZERO abrupt flips!
+      const walkPoseW = THREE.MathUtils.smoothstep(wb, 0.10, 0.58);
+      const pausePoseW = 1.0 - walkPoseW;
+
       const startAnticipation = !isPaused && v.speedScale < 0.75 ? (1 - v.speedScale) * 0.055 : 0;
       const accelLean = THREE.MathUtils.clamp(v.forwardAccel * 0.016, -0.045, 0.055);
-      let tTorsoX =
+      const elderCarriage = v.isElder ? 0.026 : 0;
+      const walkTorsoX =
         (v.isChild ? 0.058 : 0.032) * wb +
+        elderCarriage +
         startAnticipation +
         accelLean +
-        breath * 0.012 * (1 - wb);
+        breath * 0.014 * (1 - wb);
+
+      let tTorsoX = walkTorsoX;
       let tArmLX: number;
       let tArmLZ: number;
       let tElbowLX: number;
@@ -8356,103 +8999,126 @@ export class LivingMarketSystem {
 
       if (rig.prop === 'gift') {
         const cradleBob = Math.sin(v.stridePhase * 2) * 0.032 * wb + breath * 0.022 * (1 - wb);
-        if (wb <= 0.35 && v.pauseActivity === 'admire-tree') {
-          tTorsoX = -0.055;
-        } else if (wb <= 0.35 && v.pauseActivity === 'browse') {
-          tTorsoX = 0.065;
-        } else if (wb <= 0.35 && v.pauseActivity === 'warm-hands') {
-          tTorsoX = 0.09;
-        }
+        const pauseTorsoX =
+          v.pauseActivity === 'admire-tree'
+            ? -0.055
+            : v.pauseActivity === 'warm-hands'
+              ? 0.095
+              : 0.065;
+        tTorsoX = walkTorsoX * walkPoseW + pauseTorsoX * pausePoseW;
         tArmLX = rig.baseArmLX + cradleBob;
         tArmLZ = rig.baseArmLZ;
         tElbowLX = rig.baseElbowLX - cradleBob * 0.85;
         tArmRX = rig.baseArmRX + cradleBob;
         tArmRZ = rig.baseArmRZ;
         tElbowRX = rig.baseElbowRX - cradleBob * 0.85;
-      } else if (wb > 0.35) {
-        // Strolling arms with true double-pendulum forearm follow-through + subtle couple conversational gesturing!
-        if (v.isChild && nearTrain) {
-          const wave = Math.sin(elapsed * 10.6 + v.phase);
-          const waveLag = Math.sin(elapsed * 10.6 + v.phase - 0.52);
-          tArmLX = -1.16 + wave * 0.18;
-          tArmLZ = 0.48 + Math.cos(elapsed * 10.6 + v.phase) * 0.20;
-          tElbowLX = -1.04 + waveLag * 0.26;
-        } else if (coupleChatting && v.chatSpeaking) {
-          // Warm conversational left-hand gesture while strolling side-by-side!
+      } else {
+        // 1) Compute Strolling Pose (blending smoothly with train-wave & couple-chat gestures!)
+        let walkArmLX = rig.baseArmLX + swing * armSwingAmp * wb;
+        let walkArmLZ = rig.baseArmLZ - Math.max(0, -swing) * 0.05 * wb;
+        let walkElbowLX = Math.min(
+          -0.08,
+          rig.baseElbowLX - Math.max(0, -armLag) * elbowLagAmp * wb + Math.max(0, armLag) * 0.14 * wb,
+        );
+        let walkArmRX =
+          rig.prop === 'none'
+            ? rig.baseArmRX - swing * armSwingAmp * wb
+            : rig.baseArmRX - swing * 0.075 * wb - sipWeight * 0.42;
+        let walkArmRZ =
+          rig.prop === 'none'
+            ? rig.baseArmRZ + Math.max(0, swing) * 0.05 * wb
+            : rig.baseArmRZ + sipWeight * 0.16;
+        let walkElbowRX =
+          rig.prop === 'none'
+            ? Math.min(
+                -0.08,
+                rig.baseElbowRX - Math.max(0, armLag) * elbowLagAmp * wb + Math.max(0, -armLag) * 0.14 * wb,
+              )
+            : rig.baseElbowRX - armLag * 0.055 * wb - sipWeight * 0.46;
+
+        // Smooth blend for couple conversational left-hand gesturing while strolling!
+        if (v.chatBlend > 0.005) {
+          const cb = v.chatBlend;
           const gWave = Math.sin(elapsed * 4.2 + v.phase);
           const gLag = Math.sin(elapsed * 4.2 + v.phase - 0.42);
-          tArmLX = -0.34 + gWave * 0.12 + swing * 0.14 * wb;
-          tArmLZ = 0.05 + Math.cos(elapsed * 4.2 + v.phase) * 0.06;
-          tElbowLX = -0.84 + gLag * 0.18;
-        } else {
-          tArmLX = rig.baseArmLX + swing * armSwingAmp * wb;
-          tArmLZ = rig.baseArmLZ - Math.max(0, -swing) * 0.05 * wb;
-          tElbowLX = Math.min(
-            -0.08,
-            rig.baseElbowLX - Math.max(0, -armLag) * elbowLagAmp * wb + Math.max(0, armLag) * 0.14 * wb,
-          );
+          walkArmLX += (-0.34 + gWave * 0.12 + swing * 0.14 * wb - walkArmLX) * cb;
+          walkArmLZ += (0.05 + Math.cos(elapsed * 4.2 + v.phase) * 0.06 - walkArmLZ) * cb;
+          walkElbowLX += (-0.84 + gLag * 0.18 - walkElbowLX) * cb;
         }
 
-        if (rig.prop === 'none') {
-          if (v.isChild && nearTrain) {
+        // Smooth blend for excited child waving at passing Winterbahn steam train!
+        if (v.trainWaveBlend > 0.005) {
+          const tw = v.trainWaveBlend;
+          const wave = Math.sin(elapsed * 10.6 + v.phase);
+          const waveLag = Math.sin(elapsed * 10.6 + v.phase - 0.52);
+          walkArmLX += (-1.16 + wave * 0.18 - walkArmLX) * tw;
+          walkArmLZ += (0.48 + Math.cos(elapsed * 10.6 + v.phase) * 0.20 - walkArmLZ) * tw;
+          walkElbowLX += (-1.04 + waveLag * 0.26 - walkElbowLX) * tw;
+          if (rig.prop === 'none') {
             const waveR = Math.sin(elapsed * 10.6 + v.phase + 1.2);
             const waveRLag = Math.sin(elapsed * 10.6 + v.phase + 1.2 - 0.52);
-            tArmRX = -1.10 + waveR * 0.16;
-            tArmRZ = -0.46 + Math.cos(elapsed * 10.6 + v.phase) * 0.18;
-            tElbowRX = -1.00 + waveRLag * 0.24;
-          } else {
-            tArmRX = rig.baseArmRX - swing * armSwingAmp * wb;
-            tArmRZ = rig.baseArmRZ + Math.max(0, swing) * 0.05 * wb;
-            tElbowRX = Math.min(
-              -0.08,
-              rig.baseElbowRX - Math.max(0, armLag) * elbowLagAmp * wb + Math.max(0, -armLag) * 0.14 * wb,
-            );
+            walkArmRX += (-1.10 + waveR * 0.16 - walkArmRX) * tw;
+            walkArmRZ += (-0.46 + Math.cos(elapsed * 10.6 + v.phase) * 0.18 - walkArmRZ) * tw;
+            walkElbowRX += (-1.00 + waveRLag * 0.24 - walkElbowRX) * tw;
           }
-        } else {
-          tArmRX = rig.baseArmRX - swing * 0.075 * wb - sipWeight * 0.42;
-          tArmRZ = rig.baseArmRZ + sipWeight * 0.16;
-          tElbowRX = rig.baseElbowRX - armLag * 0.055 * wb - sipWeight * 0.46;
         }
-      } else {
-        // Paused expressive vignettes (fire-basket hand warming, admiring 14m Hero Tree, browsing stalls & couple banter!)
+
+        // 2) Compute Paused Vignette Pose (brazier hand-warming, admiring 14m Hero Tree, browsing stalls)
+        let pauseTorsoX = 0.075 + elderCarriage + breath * 0.014;
+        let pauseArmLX: number;
+        let pauseArmLZ: number;
+        let pauseElbowLX: number;
+        let pauseArmRX: number;
+        let pauseArmRZ: number;
+        let pauseElbowRX: number;
+
         if (v.pauseActivity === 'warm-hands') {
-          const rub = Math.sin(elapsed * 6.4 + v.phase);
-          const rubLag = Math.sin(elapsed * 6.4 + v.phase - 0.42);
-          tTorsoX = 0.15;
-          tArmLX = -0.56 + rub * 0.08;
-          tArmLZ = -0.18 + rub * 0.06;
-          tElbowLX = -0.84 - rubLag * 0.12;
+          // Alternating cozy cold-weather fire-brazier warming: holding palms toward flames + brisk rubbing!
+          const rubCycle = 0.5 + 0.5 * Math.sin(elapsed * 0.85 + v.phase);
+          const rub = Math.sin(elapsed * 6.8 + v.phase) * rubCycle;
+          const rubLag = Math.sin(elapsed * 6.8 + v.phase - 0.42) * rubCycle;
+          const baskSway = Math.sin(elapsed * 1.9 + v.phase) * 0.04 * (1 - rubCycle);
+          pauseTorsoX = 0.16 + elderCarriage + breath * 0.018;
+          pauseArmLX = -0.60 + rub * 0.08 + baskSway;
+          pauseArmLZ = -0.17 + rub * 0.06;
+          pauseElbowLX = -0.82 - rubLag * 0.13 + (1 - rubCycle) * 0.14;
           if (rig.prop === 'none' || rig.prop === 'mug') {
-            tArmRX = -0.56 - rub * 0.08;
-            tArmRZ = 0.18 - rub * 0.06;
-            tElbowRX = -0.84 + rubLag * 0.12;
+            pauseArmRX = -0.60 - rub * 0.08 - baskSway;
+            pauseArmRZ = 0.17 - rub * 0.06;
+            pauseElbowRX = -0.82 + rubLag * 0.13 + (1 - rubCycle) * 0.14;
           } else {
-            tArmRX = rig.baseArmRX + rub * 0.04;
-            tArmRZ = rig.baseArmRZ;
-            tElbowRX = rig.baseElbowRX;
+            pauseArmRX = rig.baseArmRX + rub * 0.04;
+            pauseArmRZ = rig.baseArmRZ;
+            pauseElbowRX = rig.baseElbowRX;
           }
         } else if (v.pauseActivity === 'admire-tree') {
-          tTorsoX = -0.06;
-          // Excited children & conversational partners point gently upward toward the glowing star!
-          const pointUp = v.isChild || (coupleChatting && v.chatSpeaking) ? 1.0 : 0.0;
-          tArmLX = -0.18 - pointUp * 0.56 + breath * 0.05;
-          tArmLZ = 0.12 + pointUp * 0.10;
-          tElbowLX = -0.44 - pointUp * 0.24 + this.organicBreath(elapsed - 0.24, v.phase) * 0.06;
-          tArmRX = rig.baseArmRX + breath * 0.035 - sipWeight * 0.42;
-          tArmRZ = rig.baseArmRZ + sipWeight * 0.16;
-          tElbowRX = rig.baseElbowRX - sipWeight * 0.46;
+          pauseTorsoX = -0.055 + elderCarriage * 0.5;
+          const pointUp = v.isChild ? 1.0 : v.chatBlend;
+          pauseArmLX = -0.18 - pointUp * 0.54 + breath * 0.05;
+          pauseArmLZ = 0.12 + pointUp * 0.10;
+          pauseElbowLX = -0.44 - pointUp * 0.24 + this.organicBreath(elapsed - 0.24, v.phase) * 0.06;
+          pauseArmRX = rig.baseArmRX + breath * 0.035 - sipWeight * 0.42;
+          pauseArmRZ = rig.baseArmRZ + sipWeight * 0.16;
+          pauseElbowRX = rig.baseElbowRX - sipWeight * 0.46;
         } else {
-          // Browsing market stall counter with curious lean & lively conversational/appreciative gesture
           const gesture = Math.sin(elapsed * 3.1 + v.phase);
           const gestureLag = Math.sin(elapsed * 3.1 + v.phase - 0.44);
-          tTorsoX = 0.075 + breath * 0.012;
-          tArmLX = -0.40 + gesture * 0.11;
-          tArmLZ = 0.12 + Math.cos(elapsed * 3.1 + v.phase) * 0.09;
-          tElbowLX = -0.84 + gestureLag * 0.16;
-          tArmRX = rig.baseArmRX + breath * 0.045 - sipWeight * 0.42;
-          tArmRZ = rig.baseArmRZ + sipWeight * 0.16;
-          tElbowRX = rig.baseElbowRX - sipWeight * 0.46;
+          pauseArmLX = -0.40 + gesture * 0.11;
+          pauseArmLZ = 0.12 + Math.cos(elapsed * 3.1 + v.phase) * 0.09;
+          pauseElbowLX = -0.84 + gestureLag * 0.16;
+          pauseArmRX = rig.baseArmRX + breath * 0.045 - sipWeight * 0.42;
+          pauseArmRZ = rig.baseArmRZ + sipWeight * 0.16;
+          pauseElbowRX = rig.baseElbowRX - sipWeight * 0.46;
         }
+
+        // 3) Silky continuous blend between walking & paused vignette poses!
+        tTorsoX = walkTorsoX * walkPoseW + pauseTorsoX * pausePoseW;
+        tArmLX = walkArmLX * walkPoseW + pauseArmLX * pausePoseW;
+        tArmLZ = walkArmLZ * walkPoseW + pauseArmLZ * pausePoseW;
+        tElbowLX = walkElbowLX * walkPoseW + pauseElbowLX * pausePoseW;
+        tArmRX = walkArmRX * walkPoseW + pauseArmRX * pausePoseW;
+        tArmRZ = walkArmRZ * walkPoseW + pauseArmRZ * pausePoseW;
+        tElbowRX = walkElbowRX * walkPoseW + pauseElbowRX * pausePoseW;
       }
 
       rig.torsoPivot.rotation.x += (tTorsoX - rig.torsoPivot.rotation.x) * poseAlpha;
@@ -8485,7 +9151,7 @@ export class LivingMarketSystem {
         wb,
       );
 
-      // Apply full 28-bone biomechanical skeletal pose (gait, cloth drape, 2-bone scarf, blinks & chatter Jaw!)
+      // Apply full 28-bone biomechanical skeletal pose (frustum-culled + staggered > 22m LOD!)
       if (rig.skinned) {
         const chattingNow =
           (coupleChatting && v.chatSpeaking) ||
@@ -8498,42 +9164,45 @@ export class LivingMarketSystem {
             : 0;
         rig.jawOpen += (targetJaw - rig.jawOpen) * (1 - Math.exp(-15.0 * stepDt));
 
-        // Relaxed stride wrist trail or excited train wave wrist flick!
-        let handLX = 0;
-        let handLZ = 0;
-        let handRX = 0;
-        let handRZ = 0;
-        if (wb > 0.35 && v.isChild && nearTrain) {
-          const wL = Math.sin(elapsed * 10.6 + v.phase - 0.85) * 0.24;
-          handLX = wL * 0.65;
-          handLZ = wL * 0.55;
-          if (rig.prop === 'none') {
-            const wR = Math.sin(elapsed * 10.6 + v.phase + 0.35) * 0.22;
-            handRX = wR * 0.65;
-            handRZ = -wR * 0.55;
+        if (this.shouldUpdateSkinnedPose(rig, wx, wy, wz, playerPosition, v.index + 16)) {
+          // Relaxed stride wrist trail or excited train wave wrist flick!
+          let handLX = 0;
+          let handLZ = 0;
+          let handRX = 0;
+          let handRZ = 0;
+          if (v.trainWaveBlend > 0.2 && walkPoseW > 0.25) {
+            const tw = v.trainWaveBlend * walkPoseW;
+            const wL = Math.sin(elapsed * 10.6 + v.phase - 0.85) * 0.24 * tw;
+            handLX = wL * 0.65;
+            handLZ = wL * 0.55;
+            if (rig.prop === 'none') {
+              const wR = Math.sin(elapsed * 10.6 + v.phase + 0.35) * 0.22 * tw;
+              handRX = wR * 0.65;
+              handRZ = -wR * 0.55;
+            }
+          } else if (rig.prop !== 'gift') {
+            const wristTrail = Math.sin(v.stridePhase - 0.92);
+            handLX = wristTrail * 0.14 * wb;
+            if (rig.prop === 'none') {
+              handRX = -wristTrail * 0.14 * wb;
+            }
           }
-        } else if (rig.prop !== 'gift') {
-          const wristTrail = Math.sin(v.stridePhase - 0.92);
-          handLX = wristTrail * 0.14 * wb;
-          if (rig.prop === 'none') {
-            handRX = -wristTrail * 0.14 * wb;
-          }
-        }
 
-        this.applySkinnedPersonPose(
-          rig,
-          elapsed,
-          v.phase,
-          windStrength,
-          wb,
-          swing,
-          breath,
-          handLX,
-          handLZ,
-          handRX,
-          handRZ,
-          false,
-        );
+          this.applySkinnedPersonPose(
+            rig,
+            elapsed,
+            v.phase,
+            windStrength,
+            wb,
+            swing,
+            breath,
+            handLX,
+            handLZ,
+            handRX,
+            handRZ,
+            false,
+          );
+        }
       }
 
       // Soft -4°C breath wisps from nearby visitors within 14m of player
