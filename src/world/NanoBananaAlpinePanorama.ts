@@ -33,6 +33,7 @@ type CanonicalMood = 'twilight' | 'night' | 'snowstorm';
 
 export interface AlpinePanoramaHandle {
   group: THREE.Group;
+  ready: Promise<void>;
   setMood: (mood: AlpinePanoramaMood) => void;
   update: (elapsed: number) => void;
   dispose: () => void;
@@ -391,7 +392,7 @@ export function mountNanoBananaAlpinePanorama(
   };
 
   // Load outer Karwendel Alps panorama (replaces AlpineFoothillRing & AlpineSummitRing on success)
-  void loadPanoramaTextureSafe(PEAKS_REL_PATH, 1).then((tex) => {
+  const peaksReady = loadPanoramaTextureSafe(PEAKS_REL_PATH, 1).then((tex) => {
     if (!tex) return;
     if (disposed) {
       tex.dispose();
@@ -435,7 +436,10 @@ export function mountNanoBananaAlpinePanorama(
   });
 
   // Load inner snow-laden Bavarian Norway spruce treeline panorama
-  void loadPanoramaTextureSafe(TREELINE_REL_PATH, TREELINE_REPEAT_X).then(
+  const treelineReady = loadPanoramaTextureSafe(
+    TREELINE_REL_PATH,
+    TREELINE_REPEAT_X,
+  ).then(
     (tex) => {
       if (!tex) return;
       if (disposed) {
@@ -537,8 +541,11 @@ export function mountNanoBananaAlpinePanorama(
     hiddenLegacyMeshes.length = 0;
   }
 
+  const ready = Promise.allSettled([peaksReady, treelineReady]).then(() => {});
+
   return {
     group,
+    ready,
     setMood,
     update,
     dispose,

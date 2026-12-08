@@ -1,4 +1,19 @@
 import * as THREE from 'three/webgpu';
+import {
+  hydrateCanvasTextureFromUrl,
+  resolveNanoBananaSignUrl,
+} from './NanoBananaSignage';
+
+const pendingSignHydrations = new Set<Promise<boolean>>();
+
+/**
+ * Resolves once all in-flight Nano Banana 3 vintage signboard texture hydrations
+ * initiated by `createVintageSignTexture` have settled.
+ */
+export async function awaitPendingVintageSignHydrations(): Promise<void> {
+  if (pendingSignHydrations.size === 0) return;
+  await Promise.allSettled(Array.from(pendingSignHydrations));
+}
 
 export interface PBRTextureSet {
   albedo: THREE.CanvasTexture;
@@ -2043,6 +2058,11 @@ function buildFrostedWindowTextures(
   const albedoImg = albedoCtx.createImageData(size, size);
   const albedo = albedoImg.data;
 
+  // 1024x1024 interior emissive canvas (pre-allocated for in-place Nano Banana 3 WebGPU upgrade)
+  const { canvas: emissiveCanvas, ctx: emissiveCtx } = createCanvas(size, size);
+  const emissiveImg = emissiveCtx.createImageData(size, size);
+  const emissive = emissiveImg.data;
+
   // Compact 512x512 mask canvas written via 2x2 downsampled arrays (R=pane, G=frost, B=mullion)
   const maskSize = 512;
   const { canvas: maskCanvas, ctx: maskCtx } = createCanvas(maskSize, maskSize);
@@ -2140,6 +2160,9 @@ function buildFrostedWindowTextures(
       let glassR = 96;
       let glassG = 72;
       let glassB = 48;
+      let emitR = 0;
+      let emitG = 0;
+      let emitB = 0;
       let paneRough = 0.07;
 
       if (paneMask > 0) {
@@ -2222,6 +2245,11 @@ function buildFrostedWindowTextures(
         glassG = lerp(baseG, frostG, frostMask);
         glassB = lerp(baseB, frostB, frostMask);
 
+        const glowScale = paneMask * (1 - frostMask * 0.45);
+        emitR = (baseR * 1.15 + bokeh * 80) * glowScale;
+        emitG = (baseG * 0.96 + bokeh * 52) * glowScale;
+        emitB = (baseB * 0.62 + bokeh * 18) * glowScale;
+
         paneRough = lerp(0.06, 0.68 - fernCrystal * 0.16, frostMask);
       }
 
@@ -2247,6 +2275,11 @@ function buildFrostedWindowTextures(
       albedo[o + 2] = (clamp(lerp(glassB, frameB, mullionMask), 0, 255) + 0.5) | 0;
       albedo[o + 3] = 255;
 
+      emissive[o] = (clamp(emitR * (1 - mullionMask), 0, 255) + 0.5) | 0;
+      emissive[o + 1] = (clamp(emitG * (1 - mullionMask), 0, 255) + 0.5) | 0;
+      emissive[o + 2] = (clamp(emitB * (1 - mullionMask), 0, 255) + 0.5) | 0;
+      emissive[o + 3] = 255;
+
       roughness[pIdx] = clamp(
         lerp(paneRough, woodMuntin > 0.45 ? 0.78 : 0.46, mullionMask),
         0.05,
@@ -2270,12 +2303,14 @@ function buildFrostedWindowTextures(
   }
 
   albedoCtx.putImageData(albedoImg, 0, 0);
+  emissiveCtx.putImageData(emissiveImg, 0, 0);
   maskCtx.putImageData(maskImg, 0, 0);
 
   return {
     albedo: finalizeTexture(albedoCanvas, true),
     normal: createDownsampledSobelNormalTexture(height, size, size, 512, 512, 3.6),
     roughness: createDownsampledGrayscaleTexture(roughness, size, size, 512, 512),
+    emissive: finalizeTexture(emissiveCanvas, true),
     mask: finalizeTexture(maskCanvas, false),
   };
 }
@@ -3024,7 +3059,15 @@ export function createVintageSignTexture(
   ctx.fillRect(0, 0, width, 26);
   ctx.restore();
 
-  return finalizeTexture(canvas, true, THREE.ClampToEdgeWrapping);
+  const tex = finalizeTexture(canvas, true, THREE.ClampToEdgeWrapping);
+  const artUrl = resolveNanoBananaSignUrl(title);
+  if (artUrl) {
+    const pending = hydrateCanvasTextureFromUrl(tex, artUrl).finally(() => {
+      pendingSignHydrations.delete(pending);
+    });
+    pendingSignHydrations.add(pending);
+  }
+  return tex;
 }
 
 function disposeTextureSet(set: PBRTextureSet): void {

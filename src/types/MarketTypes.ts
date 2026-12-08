@@ -1,4 +1,5 @@
 import type * as THREE from 'three/webgpu';
+import type { ProceduralTextureLibrary } from '../materials/ProceduralTextures';
 
 export type TimeMood = 'blue-hour' | 'deep-night' | 'blizzard';
 
@@ -243,6 +244,7 @@ export interface TSLShaderMaterials {
 export interface TSLShaderBundle {
   uniforms: TSLShaderUniforms;
   materials: TSLShaderMaterials;
+  textures: ProceduralTextureLibrary;
   createBaubleMaterial: (
     hexColor: number | string,
     roughness?: number,

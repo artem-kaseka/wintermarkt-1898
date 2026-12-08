@@ -57,6 +57,13 @@ import type {
   WeatherIntensity,
 } from './types/MarketTypes';
 import { createTSLShaderBundle } from './materials/TSLShaders';
+import { awaitPendingVintageSignHydrations } from './materials/ProceduralTextures';
+import { upgradeProceduralTexturesWithNanoBanana } from './materials/NanoBananaPBR';
+import { upgradeChalkboardAndClockWithNanoBanana } from './materials/NanoBananaSignage';
+import {
+  mountNanoBananaAlpinePanorama,
+  type AlpinePanoramaHandle,
+} from './world/NanoBananaAlpinePanorama';
 import { loadWintermarktWorld } from './world/MarketLoader';
 import {
   loadCharacterPackSafe,
@@ -969,6 +976,7 @@ export class WintermarktApp {
 
   // Environment, sky, stars & mountains
   private envRenderTarget: THREE.RenderTarget | null = null;
+  private alpinePanorama: AlpinePanoramaHandle | null = null;
   private readonly ownedGeometries: THREE.BufferGeometry[] = [];
   private readonly ownedMaterials: THREE.Material[] = [];
   private readonly uStarCamRight = uniform(new THREE.Vector3(1, 0, 0));
@@ -1172,6 +1180,8 @@ export class WintermarktApp {
     // 6. Build sky dome, twinkling 1,400-star field, and distant Alpine mountain ridges
     this.buildSkyDome();
     this.buildAlpineMountainRing();
+    this.alpinePanorama = mountNanoBananaAlpinePanorama(this.scene);
+    this.alpinePanorama.setMood(this.mood);
     this.buildStarfieldDome();
 
     // 7. Load Blender GLB world & sculpted rigged character library in parallel (zero added latency!)
@@ -1185,6 +1195,25 @@ export class WintermarktApp {
     this.characterPack = loadedCharacters;
     this.scene.add(this.world.marketGroup);
     this.scene.add(this.world.trainSockets.root);
+
+    // 7a. Hydrate all Nano Banana 3 PBR textures, hand-painted signage/clocks, and Alpine sky panoramas
+    //     BEFORE frame 1 and BEFORE enabling "Click to Enter Market" (zero texture pop-in!)
+    this.hud.setLoading('Hydrating hand-painted 1898 artwork & Alpine textures...');
+    let hydrationTimeoutId: number | undefined;
+    await Promise.race([
+      Promise.allSettled([
+        upgradeProceduralTexturesWithNanoBanana(this.shaders.textures),
+        upgradeChalkboardAndClockWithNanoBanana(this.shaders.textures, this.scene),
+        awaitPendingVintageSignHydrations(),
+        this.alpinePanorama?.ready ?? Promise.resolve(),
+      ]),
+      new Promise<void>((resolve) => {
+        hydrationTimeoutId = window.setTimeout(resolve, 8000);
+      }),
+    ]);
+    if (hydrationTimeoutId !== undefined) {
+      window.clearTimeout(hydrationTimeoutId);
+    }
 
     // 7b. Populate living townsfolk, shopkeepers, carolers, Santa Claus, gift sleigh & 7 snowmen
     this.hud.setLoading('Welcoming townsfolk, Santa Claus & snowmen...');
@@ -1374,6 +1403,8 @@ export class WintermarktApp {
     this.train?.dispose();
     this.particles?.dispose();
     this.wonderFx?.dispose();
+    this.alpinePanorama?.dispose();
+    this.alpinePanorama = null;
     this.soundscape?.dispose();
     this.hud?.dispose();
 
@@ -3873,6 +3904,7 @@ export class WintermarktApp {
           : 'blizzard';
 
     this.mood = mappedMood;
+    this.alpinePanorama?.setMood(mappedMood);
     this.hudState.mood = mappedMood;
     this.hudDirty = true;
 
@@ -4331,6 +4363,9 @@ export class WintermarktApp {
     this.curVolumetricMistIntensity +=
       (targetMistIntensity - this.curVolumetricMistIntensity) * lerpAlpha;
     this.uVolumetricMistIntensity.value = this.curVolumetricMistIntensity;
+
+    this.alpinePanorama?.setMood(this.mood);
+    this.alpinePanorama?.update(this.elapsedSeconds);
   }
 
   private syncLocomotiveLightsAndUniforms(dt: number, elapsed: number): void {
@@ -5256,6 +5291,7 @@ export class WintermarktApp {
   private selectMood(mood: TimeMood): void {
     this.ensureAudioUnlocked();
     this.mood = mood;
+    this.alpinePanorama?.setMood(mood);
     this.hudState.mood = mood;
     this.hudDirty = true;
 

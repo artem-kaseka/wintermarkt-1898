@@ -811,6 +811,8 @@ function buildFrostedWindowMaterial(
   const winRough = texture(textures.frostedWindow.roughness, winUV).g;
   const winMaskTex = textures.frostedWindow.mask ?? textures.frostedWindow.roughness;
   const winMask = texture(winMaskTex, winUV);
+  const winEmissiveTex = textures.frostedWindow.emissive ?? textures.frostedWindow.albedo;
+  const winEmissive = texture(winEmissiveTex, winUV).rgb;
 
   const paneMask = winMask.r;
   const texFrost = winMask.g;
@@ -929,30 +931,46 @@ function buildFrostedWindowMaterial(
     1.0,
   ).mul(paneMask);
 
-  // Backlit lace curtains glow gently cream-warm instead of cutting pure black
-  const laceGlow = mix(float(1.0), float(0.76), curtainSil);
+  // Subtle per-window warm color-temperature shift around neutral so Nano Banana 3 painted lace
+  // curtains & candles stay vivid while neighboring townhouse windows vary naturally (2100K..3000K)
+  const tempTint = mix(
+    mix(vec3(1.12, 0.84, 0.58), vec3(1.02, 0.96, 0.88), tWarmMid),
+    vec3(0.95, 0.99, 1.06),
+    tIvory,
+  );
+
+  // Subtle parallax depth life behind the painted glass without washing out lace curtains or candles
+  const laceGlow = mix(float(1.0), float(0.84), curtainSil);
   const rawInterior = mix(
     hearthDeep,
     mix(tungstenMid, amberCore, clamp(roomGradient.sub(0.48), 0.0, 1.0)),
     clamp(roomGradient.mul(0.88), 0.0, 1.0),
   )
-    .mul(float(1.0).sub(silhouette.mul(0.88)))
+    .mul(float(1.0).sub(silhouette.mul(0.75)))
     .mul(laceGlow)
     .mul(float(0.92).add(backWallNoise));
 
-  // Frosted crystal corners diffuse warm interior light softly while keeping crisp dark wooden muntins
-  const diffusedWarm = mix(rawInterior, tungstenMid.mul(0.78), frostDensity.mul(0.66));
-  const interiorEmissive = diffusedWarm
+  const parallaxDepthMod = clamp(float(0.86).add(roomGradient.mul(0.18)), 0.82, 1.16);
+  const paintedInterior = winEmissive
+    .mul(tempTint)
+    .mul(parallaxDepthMod)
+    .add(rawInterior.mul(0.11));
+
+  // Frosted crystal corners gently catch warm interior light while keeping crisp dark oak muntins
+  const diffusedWarm = mix(paintedInterior, paintedInterior.mul(0.84).add(tungstenMid.mul(0.16)), frostDensity.mul(0.42));
+  const rawWindowGlow = diffusedWarm
     .mul(paneMask)
     .mul(roomOccupancy)
     .mul(flicker)
     .mul(uniforms.windowWarmth)
-    .mul(1.38);
+    .mul(1.18);
+  // Soft shoulder prevents bright candle cores from blowing out bloom while preserving crisp lace & frost
+  const interiorEmissive = rawWindowGlow.div(rawWindowGlow.mul(0.28).add(1.0)).mul(1.22);
 
   const frostRimTint = color('#a4c8f0')
     .rgb.mul(uniforms.ambientTint.rgb)
     .mul(frostDensity)
-    .mul(0.22);
+    .mul(0.2);
 
   // Cold Alpine moonlight & crisp outer-glass specular glint across leaded panes (pow-free)
   const glassOneMinus = float(1.0).sub(vDotN);
@@ -963,21 +981,22 @@ function buildFrostedWindowMaterial(
   const moonReflSq = moonReflDot.mul(moonReflDot);
   const moonGlassSpec = color('#cee6ff')
     .rgb.mul(moonReflSq.mul(moonReflSq))
-    .mul(0.46);
+    .mul(0.44);
   const glassMoonSheen = color('#96bce8')
     .rgb.mul(uniforms.ambientTint.rgb)
     .mul(glassFresnel)
-    .mul(0.38)
+    .mul(0.36)
     .add(moonGlassSpec)
     .mul(paneMask)
-    .mul(float(1.0).sub(frostDensity.mul(0.58)));
+    .mul(float(1.0).sub(frostDensity.mul(0.55)));
 
-  // Darken glass albedo slightly in unlit/dim rooms; keep wooden muntins crisp matte dark oak
-  const roomGlassAlbedo = mix(winAlbedo.mul(0.44), winAlbedo, smoothstep(0.12, 0.35, roomOccupancy));
-  mat.colorNode = mix(roomGlassAlbedo, color('#d6e6f6').rgb, frostDensity.mul(0.46));
+  // Keep exterior oak frame & wrought-iron hinges crisp; darken only glass panes in unlit/dim rooms
+  const dimGlassAlbedo = mix(winAlbedo.mul(0.48), winAlbedo, smoothstep(0.12, 0.35, roomOccupancy));
+  const baseWindowAlbedo = mix(winAlbedo, dimGlassAlbedo, paneMask);
+  mat.colorNode = mix(baseWindowAlbedo, color('#d6e6f6').rgb, frostDensity.mul(0.16));
   mat.roughnessNode = clamp(
-    mix(mix(winRough.mul(0.85), float(0.66), frostDensity), float(0.78), mullionMask),
-    0.05,
+    mix(mix(winRough, float(0.62), frostDensity.mul(0.45)), float(0.78), mullionMask),
+    0.08,
     0.9,
   );
   mat.emissiveNode = interiorEmissive.add(frostRimTint).add(glassMoonSheen);
@@ -1777,7 +1796,7 @@ export function createTSLShaderBundle(): TSLShaderBundle {
     signMat.colorNode = signAlbedo;
     signMat.normalNode = normalMap(
       texture(textures.spruceTimber.normal, signUV.mul(vec2(1.0, 0.5))).rgb,
-      vec2(0.38, 0.38),
+      vec2(0.22, 0.22),
     );
     signMat.roughnessNode = clamp(
       texture(textures.spruceTimber.roughness, signUV.mul(vec2(1.0, 0.5))).g.mul(0.84),
@@ -1785,7 +1804,7 @@ export function createTSLShaderBundle(): TSLShaderBundle {
       0.88,
     );
     // Soft warm lantern-lit legibility on gold-painted stall titles
-    signMat.emissiveNode = signAlbedo.mul(color('#ffdda0').rgb).mul(0.11);
+    signMat.emissiveNode = signAlbedo.mul(color('#ffdda0').rgb).mul(0.14);
 
     signMaterialCache.set(cacheKey, signMat);
     dynamicMaterials.push(signMat);
@@ -1838,6 +1857,7 @@ export function createTSLShaderBundle(): TSLShaderBundle {
   return {
     uniforms,
     materials,
+    textures,
     createBaubleMaterial,
     createSignMaterial,
     dispose,
