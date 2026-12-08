@@ -1060,212 +1060,16 @@ const HUD_STYLES = `
   transform: rotate(180deg);
 }
 
-/* Welcome Overlay */
-.wm-welcome-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: var(--wm-z-overlay, 20);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: radial-gradient(
-    circle at 50% 38%,
-    rgba(14, 21, 38, 0.45) 0%,
-    rgba(5, 8, 16, 0.82) 100%
-  );
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  pointer-events: auto;
-  opacity: 1;
-  visibility: visible;
-  transition: opacity 320ms cubic-bezier(0.22, 1, 0.36, 1),
-    visibility 320ms;
-}
-
-.wm-welcome-backdrop.is-hidden {
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-}
-
-.wm-welcome-card {
-  position: relative;
-  width: min(500px, 100%);
-  padding: 34px 36px 28px;
-  background: rgba(10, 15, 27, 0.82);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(240, 184, 93, 0.26);
-  border-radius: var(--wm-radius-lg);
-  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.65),
-    inset 0 1px 0 rgba(255, 240, 208, 0.14);
-  text-align: center;
-  transform: translateY(0) scale(1);
-  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.wm-welcome-backdrop.is-hidden .wm-welcome-card {
-  transform: translateY(12px) scale(0.97);
-}
-
-.wm-welcome-ornament {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-
-.wm-welcome-rule {
-  height: 1px;
-  width: 56px;
-  background: linear-gradient(90deg, transparent, rgba(240, 184, 93, 0.55), transparent);
-}
-
-.wm-welcome-title {
-  margin: 0 0 8px;
-  font-family: var(--wm-font-serif);
-  font-size: clamp(26px, 4.2vw, 34px);
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  line-height: 1.15;
-  color: #fbf4e6;
-  text-shadow: 0 2px 20px rgba(240, 184, 93, 0.24);
-}
-
-.wm-welcome-subtitle {
-  margin: 0 0 24px;
-  font-size: 13.5px;
-  font-weight: 400;
-  letter-spacing: 0.04em;
-  color: var(--wm-text-secondary);
-}
-
-.wm-enter-btn {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  width: min(296px, 100%);
-  padding: 13px 26px;
-  border-radius: var(--wm-radius-pill);
-  border: 1px solid rgba(252, 212, 134, 0.62);
-  background: linear-gradient(
-    180deg,
-    rgba(244, 193, 102, 0.96) 0%,
-    rgba(216, 148, 56, 0.94) 100%
-  );
-  color: #191106;
-  font-family: var(--wm-font-sans);
-  font-size: 14.5px;
-  font-weight: 650;
-  letter-spacing: 0.02em;
-  cursor: pointer;
-  box-shadow: 0 10px 30px rgba(240, 184, 93, 0.28),
-    inset 0 1px 0 rgba(255, 250, 236, 0.55);
-  transition: transform var(--wm-transition-fast),
-    box-shadow var(--wm-transition-fast),
-    filter var(--wm-transition-fast),
-    opacity var(--wm-transition-fast);
-}
-
-.wm-enter-btn:hover:not(:disabled) {
-  filter: brightness(1.06);
-  transform: translateY(-1px);
-  box-shadow: 0 14px 36px rgba(240, 184, 93, 0.4),
-    inset 0 1px 0 rgba(255, 250, 236, 0.65);
-}
-
-.wm-enter-btn:active:not(:disabled) {
-  transform: translateY(1px);
-}
-
-.wm-enter-btn:disabled {
-  opacity: 0.52;
-  cursor: wait;
-  filter: saturate(0.75);
-}
-
-.wm-loading-line {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-height: 22px;
-  margin: 14px 0 6px;
-  font-family: var(--wm-font-mono);
-  font-size: 11.5px;
-  color: #e9d2a4;
-  opacity: 1;
-  transition: opacity 200ms ease;
-}
-
-.wm-loading-line.is-idle {
-  opacity: 0;
-  visibility: hidden;
-  min-height: 8px;
-  margin: 10px 0 4px;
-}
-
-.wm-loading-spinner {
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  border: 1.5px solid rgba(240, 184, 93, 0.28);
-  border-top-color: var(--wm-accent-gold);
-  animation: wm-spin 850ms linear infinite;
-  flex-shrink: 0;
-}
-
-@keyframes wm-spin {
-  to { transform: rotate(360deg); }
-}
-
-.wm-welcome-controls {
-  margin-top: 16px;
-  padding-top: 16px;
-  border-top: 1px solid rgba(255, 232, 194, 0.11);
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px 12px;
-  text-align: center;
-}
-
-.wm-welcome-ctrl-item {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
-  color: var(--wm-text-muted);
-}
-
-.wm-welcome-ctrl-keys {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
 @media (max-width: 820px) {
   .wm-telemetry-pill {
     border-radius: var(--wm-radius-md);
     justify-content: flex-end;
-  }
-
-  .wm-welcome-controls {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
 @media (max-width: 560px) {
   .wm-hud-layer {
     padding: 12px;
-  }
-
-  .wm-welcome-card {
-    padding: 26px 20px 22px;
   }
 
   .wm-pill-label-hide-sm {
@@ -1299,11 +1103,23 @@ export class HUD {
   private toastEl!: HTMLDivElement;
   private toastTextEl!: HTMLSpanElement;
 
-  // Welcome overlay
+  // Welcome 2.5D parallax cover overlay
   private welcomeBackdrop!: HTMLDivElement;
   private enterBtn!: HTMLButtonElement;
-  private loadingLineEl!: HTMLDivElement;
+  private loadingBlockEl!: HTMLDivElement;
+  private loadingFillEl!: HTMLDivElement;
   private loadingTextEl!: HTMLSpanElement;
+
+  // 2.5D welcome cover parallax & parting reveal state
+  private coverParallaxTargetX = 0;
+  private coverParallaxTargetY = 0;
+  private coverParallaxX = 0;
+  private coverParallaxY = 0;
+  private coverParallaxRafId: number | null = null;
+  private coverParallaxLastTs = 0;
+  private coverParallaxAttached = false;
+  private welcomeHideTimerId: number | null = null;
+  private loadingProgressPct = 12;
 
   // Top-right telemetry & atmosphere controls
   private fpsWrapEl!: HTMLDivElement;
@@ -1381,6 +1197,7 @@ export class HUD {
 
     this.injectScopedStyles();
     this.buildDOM();
+    this.attachCoverParallax();
     this.syncReticleVisibility();
   }
 
@@ -1389,23 +1206,71 @@ export class HUD {
     this.loadingStage = stage;
 
     if (stage === null || stage.trim().length === 0) {
-      this.loadingLineEl.classList.add('is-idle');
+      this.loadingProgressPct = 100;
+      this.loadingFillEl.style.width = '100%';
+      this.loadingBlockEl.classList.add('is-idle');
       this.loadingTextEl.textContent = '';
       this.enterBtn.disabled = false;
+      this.enterBtn.classList.add('is-ready');
       this.enterBtn.setAttribute('aria-busy', 'false');
     } else {
       this.loadingTextEl.textContent = stage;
-      this.loadingLineEl.classList.remove('is-idle');
+      this.loadingFillEl.style.width = `${this.estimateLoadingProgress(stage)}%`;
+      this.loadingBlockEl.classList.remove('is-idle');
       this.enterBtn.disabled = true;
+      this.enterBtn.classList.remove('is-ready');
       this.enterBtn.setAttribute('aria-busy', 'true');
     }
   }
 
   public showWelcome(visible = true): void {
     if (this.disposed) return;
-    this.welcomeVisible = visible;
-    this.welcomeBackdrop.classList.toggle('is-hidden', !visible);
-    this.welcomeBackdrop.setAttribute('aria-hidden', String(!visible));
+
+    if (this.welcomeHideTimerId !== null) {
+      window.clearTimeout(this.welcomeHideTimerId);
+      this.welcomeHideTimerId = null;
+    }
+
+    if (visible) {
+      this.welcomeVisible = true;
+      this.welcomeBackdrop.classList.remove('is-gone', 'is-entering', 'is-hidden');
+      this.welcomeBackdrop.setAttribute('aria-hidden', 'false');
+      this.resetCoverParallax();
+      this.attachCoverParallax();
+    } else {
+      const alreadyGone =
+        !this.welcomeVisible &&
+        this.welcomeBackdrop.classList.contains('is-gone');
+      this.welcomeVisible = false;
+      this.detachCoverParallax();
+      this.welcomeBackdrop.classList.remove('is-parallax-active');
+      this.welcomeBackdrop.setAttribute('aria-hidden', 'true');
+
+      if (!alreadyGone) {
+        const reducedMotion = this.prefersReducedMotion();
+        if (reducedMotion) {
+          this.welcomeBackdrop.classList.add('is-hidden');
+          this.welcomeHideTimerId = window.setTimeout(() => {
+            this.welcomeHideTimerId = null;
+            if (!this.welcomeVisible && !this.disposed) {
+              this.welcomeBackdrop.classList.add('is-gone');
+            }
+          }, 190);
+        } else {
+          // Force style commit before triggering the 0.75s parting zoom-through reveal
+          void this.welcomeBackdrop.offsetWidth;
+          this.welcomeBackdrop.classList.add('is-entering');
+          this.welcomeHideTimerId = window.setTimeout(() => {
+            this.welcomeHideTimerId = null;
+            if (!this.welcomeVisible && !this.disposed) {
+              this.welcomeBackdrop.classList.remove('is-entering');
+              this.welcomeBackdrop.classList.add('is-hidden', 'is-gone');
+            }
+          }, 780);
+        }
+      }
+    }
+
     this.syncReticleVisibility();
     this.syncOverlayDependents();
   }
@@ -1681,6 +1546,13 @@ export class HUD {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+
+    this.detachCoverParallax();
+
+    if (this.welcomeHideTimerId !== null) {
+      window.clearTimeout(this.welcomeHideTimerId);
+      this.welcomeHideTimerId = null;
+    }
 
     if (this.toastTimerId !== null) {
       window.clearTimeout(this.toastTimerId);
@@ -2243,24 +2115,117 @@ export class HUD {
     backdrop.setAttribute('aria-modal', 'true');
     backdrop.setAttribute('aria-label', 'Welcome to Wintermarkt 1898');
 
-    const card = this.createEl('div', 'wm-welcome-card');
+    const rawBase = import.meta.env.BASE_URL ?? '/';
+    const coverBase = `${rawBase.endsWith('/') ? rawBase : `${rawBase}/`}textures/cover/`;
 
-    // Minimalist golden star ornament
-    const ornament = this.createEl('div', 'wm-welcome-ornament');
+    const buildImagePlane = (
+      modifier: 'scene' | 'mid' | 'near',
+      fileName: string,
+      highPriority = false,
+    ): HTMLDivElement => {
+      const plane = this.createEl('div', `wm-cover-plane wm-cover-plane--${modifier}`);
+      plane.setAttribute('aria-hidden', 'true');
+
+      const img = document.createElement('img');
+      img.className = 'wm-cover-img';
+      img.alt = '';
+      img.draggable = false;
+      if (highPriority) {
+        img.setAttribute('fetchpriority', 'high');
+      }
+
+      const markLoaded = (): void => {
+        img.classList.add('is-loaded');
+        img.classList.remove('is-missing');
+      };
+      const markMissing = (): void => {
+        img.classList.add('is-missing');
+        img.classList.remove('is-loaded');
+      };
+
+      img.addEventListener('load', markLoaded, { once: true });
+      img.addEventListener('error', markMissing, { once: true });
+      img.src = `${coverBase}${fileName}`;
+      if (img.complete && img.naturalWidth > 0) {
+        markLoaded();
+      }
+
+      plane.appendChild(img);
+      return plane;
+    };
+
+    // Plane 1 (z=1): Base Twilight Panorama (z-scene) + subtle atmospheric vignette
+    const scenePlane = buildImagePlane('scene', 'cover_scene.webp', true);
+    const atmosphere = this.createEl('div', 'wm-cover-atmosphere');
+    atmosphere.setAttribute('aria-hidden', 'true');
+
+    // Plane 2 (z=2): Monumental Z-Sandwiched Cover Typography (behind z-mid & z-near!)
+    const titleLayer = this.createEl('div', 'wm-cover-title-layer');
+
+    const crest = this.createEl('div', 'wm-cover-crest');
+    crest.setAttribute('aria-hidden', 'true');
     const starWrap = document.createElement('span');
     starWrap.style.display = 'inline-flex';
     starWrap.innerHTML = SVG_STAR_CREST;
-    ornament.append(
-      this.createEl('span', 'wm-welcome-rule'),
+    crest.append(
+      this.createEl('span', 'wm-cover-rule'),
       starWrap,
-      this.createEl('span', 'wm-welcome-rule'),
+      this.createEl('span', 'wm-cover-rule'),
     );
 
-    const title = this.createEl('h1', 'wm-welcome-title');
-    title.textContent = 'WINTERMARKT 1898';
+    const title = this.createEl('h1', 'wm-cover-title');
+    const wordmark = this.createEl('span', 'wm-cover-wordmark');
+    wordmark.textContent = 'WINTERMARKT';
+
+    const yearRow = this.createEl('span', 'wm-cover-year-row');
+    const yearRuleL = this.createEl('span', 'wm-cover-year-rule');
+    yearRuleL.setAttribute('aria-hidden', 'true');
+    const yearText = this.createEl('span', 'wm-cover-year');
+    yearText.textContent = '1898';
+    const yearRuleR = this.createEl('span', 'wm-cover-year-rule wm-cover-year-rule--right');
+    yearRuleR.setAttribute('aria-hidden', 'true');
+    yearRow.append(yearRuleL, yearText, yearRuleR);
+
+    title.append(wordmark, yearRow);
+    titleLayer.append(crest, title);
+
+    // Plane 3 (z=3): Grounded Midground Glühwein Stall Counter (z-mid RGBA)
+    const midPlane = buildImagePlane('mid', 'cover_mid.webp');
+
+    // Plane 4 (z=4): Subtle Drifting Ambient Snowflakes (between z-mid & z-near!)
+    const snowLayer = this.createEl('div', 'wm-cover-snow');
+    snowLayer.setAttribute('aria-hidden', 'true');
+    const flakeCount = 26;
+    for (let i = 0; i < flakeCount; i++) {
+      const flake = this.createEl('span', 'wm-cover-flake');
+      // Deterministic golden-ratio spread so snowfall reads naturally across the 16:9 stage
+      const xPct = ((i * 38.1966 + 7.5) % 98) + 1;
+      const depthNorm = (i % 5) / 4; // 0 = distant fine flake, 1 = softer near-bokeh flake
+      const sizePx = (2.4 + depthNorm * 4.6).toFixed(1);
+      const durSec = (15.5 - depthNorm * 6.2 + (i % 3) * 0.9).toFixed(2);
+      const delaySec = (-((i * 1.73) % 14.5)).toFixed(2);
+      const swayPx = ((i % 2 === 0 ? 1 : -1) * (14 + depthNorm * 24)).toFixed(0);
+      const opacity = (0.28 + depthNorm * 0.44).toFixed(2);
+      const blurPx = depthNorm > 0.72 ? '1.1px' : '0px';
+
+      flake.style.setProperty('--flake-x', `${xPct.toFixed(2)}%`);
+      flake.style.setProperty('--flake-size', `${sizePx}px`);
+      flake.style.setProperty('--flake-dur', `${durSec}s`);
+      flake.style.setProperty('--flake-delay', `${delaySec}s`);
+      flake.style.setProperty('--flake-sway', `${swayPx}px`);
+      flake.style.setProperty('--flake-opacity', opacity);
+      flake.style.setProperty('--flake-blur', blurPx);
+      snowLayer.appendChild(flake);
+    }
+
+    // Plane 5 (z=5): Ultra-Close Spruce Boughs & Wrought-Iron Archway Lantern (z-near RGBA)
+    const nearPlane = buildImagePlane('near', 'cover_near.webp');
+
+    // Plane 6 (z=6): Lower-Center Edgeless Cinema Entry CTA & Loading Status
+    const entry = this.createEl('div', 'wm-cover-entry');
 
     const subtitle = this.createEl('p', 'wm-welcome-subtitle');
-    subtitle.textContent = 'Alpine Christmas Market · Three.js WebGPU & TSL';
+    subtitle.textContent = 'Bavarian Alpine Christmas Market · WebGPU 3D';
 
     this.enterBtn = this.createEl('button', 'wm-enter-btn') as HTMLButtonElement;
     this.enterBtn.type = 'button';
@@ -2271,47 +2236,198 @@ export class HUD {
       this.callbacks.onEnterMarket();
     });
 
-    this.loadingLineEl = this.createEl('div', 'wm-loading-line is-idle');
-    this.loadingLineEl.appendChild(this.createEl('span', 'wm-loading-spinner'));
-    this.loadingTextEl = document.createElement('span');
-    this.loadingLineEl.appendChild(this.loadingTextEl);
+    this.loadingBlockEl = this.createEl('div', 'wm-loading-block is-idle');
+    const loadingTrack = this.createEl('div', 'wm-loading-track');
+    this.loadingFillEl = this.createEl('div', 'wm-loading-fill');
+    loadingTrack.appendChild(this.loadingFillEl);
 
-    // Compact Controls Summary
-    const controlsGrid = this.createEl('div', 'wm-welcome-controls');
-    const summaryItems: readonly [readonly string[], string][] = [
-      [['WASD', 'Mouse'], 'Stroll & Look'],
-      [['E'], 'Stalls & Steam Train'],
-      [['1–3', 'C'], 'Mood & Snowfall'],
-      [['P'], 'Photo / Drone Mode'],
-      [['M'], '3D Soundscape'],
-      [['H', '?'], 'Full Controls'],
+    const loadingLine = this.createEl('div', 'wm-loading-line');
+    loadingLine.appendChild(this.createEl('span', 'wm-loading-spinner'));
+    this.loadingTextEl = document.createElement('span');
+    loadingLine.appendChild(this.loadingTextEl);
+    this.loadingBlockEl.append(loadingTrack, loadingLine);
+
+    const hints = this.createEl('div', 'wm-cover-hints');
+    const hintItems: readonly [readonly string[], string, boolean?][] = [
+      [['WASD'], 'Walk'],
+      [['E'], 'Stalls & Train'],
+      [['1–3'], 'Mood'],
+      [['P'], 'Photo Mode', true],
+      [['M'], 'Audio', true],
+      [['H'], 'Controls', true],
     ];
 
-    for (const [keys, caption] of summaryItems) {
-      const item = this.createEl('div', 'wm-welcome-ctrl-item');
-      const keyRow = this.createEl('div', 'wm-welcome-ctrl-keys');
+    for (const [keys, caption, hideSm] of hintItems) {
+      const item = this.createEl(
+        'span',
+        hideSm ? 'wm-cover-hint-item wm-cover-hint-hide-sm' : 'wm-cover-hint-item',
+      );
       for (const k of keys) {
         const kbd = this.createEl('kbd', 'wm-kbd');
         kbd.textContent = k;
-        keyRow.appendChild(kbd);
+        item.appendChild(kbd);
       }
       const label = document.createElement('span');
       label.textContent = caption;
-      item.append(keyRow, label);
-      controlsGrid.appendChild(item);
+      item.appendChild(label);
+      hints.appendChild(item);
     }
 
-    card.append(
-      ornament,
-      title,
-      subtitle,
-      this.enterBtn,
-      this.loadingLineEl,
-      controlsGrid,
+    entry.append(subtitle, this.enterBtn, this.loadingBlockEl, hints);
+
+    backdrop.append(
+      scenePlane,
+      atmosphere,
+      titleLayer,
+      midPlane,
+      snowLayer,
+      nearPlane,
+      entry,
     );
-    backdrop.appendChild(card);
 
     return backdrop;
+  }
+
+  private prefersReducedMotion(): boolean {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+
+  private isCoarsePointer(): boolean {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    return window.matchMedia('(pointer: coarse)').matches;
+  }
+
+  private estimateLoadingProgress(stage: string): number {
+    const lower = stage.toLowerCase();
+    let next = Math.min(94, this.loadingProgressPct + 8);
+    if (lower.includes('initializing')) next = 14;
+    else if (lower.includes('synthesiz') || lower.includes('hdri')) next = 28;
+    else if (lower.includes('compil') || lower.includes('shader')) next = 44;
+    else if (
+      lower.includes('loading') ||
+      lower.includes('market') ||
+      lower.includes('glb') ||
+      lower.includes('train')
+    ) {
+      next = 64;
+    } else if (
+      lower.includes('welcom') ||
+      lower.includes('townsfolk') ||
+      lower.includes('fauna') ||
+      lower.includes('reindeer')
+    ) {
+      next = 80;
+    } else if (
+      lower.includes('post-process') ||
+      lower.includes('configur') ||
+      lower.includes('audio')
+    ) {
+      next = 92;
+    }
+    this.loadingProgressPct = Math.max(this.loadingProgressPct, next);
+    return this.loadingProgressPct;
+  }
+
+  private readonly handleCoverPointerMove = (event: PointerEvent): void => {
+    if (!this.welcomeVisible || this.disposed) return;
+    if (event.pointerType === 'touch') return;
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
+    const nx = Math.max(-1, Math.min(1, (event.clientX / vw) * 2 - 1));
+    const ny = Math.max(-1, Math.min(1, (event.clientY / vh) * 2 - 1));
+    this.coverParallaxTargetX = nx;
+    this.coverParallaxTargetY = ny;
+    this.scheduleCoverParallaxTick();
+  };
+
+  private readonly handleCoverPointerReset = (): void => {
+    this.coverParallaxTargetX = 0;
+    this.coverParallaxTargetY = 0;
+    this.scheduleCoverParallaxTick();
+  };
+
+  private readonly tickCoverParallax = (ts: number): void => {
+    this.coverParallaxRafId = null;
+    if (!this.welcomeVisible || this.disposed) return;
+
+    const dt =
+      this.coverParallaxLastTs > 0
+        ? Math.min(0.05, Math.max(0.001, (ts - this.coverParallaxLastTs) / 1000))
+        : 0.016;
+    this.coverParallaxLastTs = ts;
+
+    const alpha = 1 - Math.exp(-7.5 * dt);
+    this.coverParallaxX += (this.coverParallaxTargetX - this.coverParallaxX) * alpha;
+    this.coverParallaxY += (this.coverParallaxTargetY - this.coverParallaxY) * alpha;
+
+    const dx = Math.abs(this.coverParallaxTargetX - this.coverParallaxX);
+    const dy = Math.abs(this.coverParallaxTargetY - this.coverParallaxY);
+    if (dx < 0.0006 && dy < 0.0006) {
+      this.coverParallaxX = this.coverParallaxTargetX;
+      this.coverParallaxY = this.coverParallaxTargetY;
+    }
+
+    this.welcomeBackdrop.style.setProperty('--wm-px', this.coverParallaxX.toFixed(4));
+    this.welcomeBackdrop.style.setProperty('--wm-py', this.coverParallaxY.toFixed(4));
+
+    if (dx >= 0.0006 || dy >= 0.0006) {
+      this.coverParallaxRafId = window.requestAnimationFrame(this.tickCoverParallax);
+    } else {
+      this.coverParallaxLastTs = 0;
+    }
+  };
+
+  private scheduleCoverParallaxTick(): void {
+    if (this.coverParallaxRafId !== null || !this.welcomeVisible || this.disposed) {
+      return;
+    }
+    this.coverParallaxLastTs = 0;
+    this.coverParallaxRafId = window.requestAnimationFrame(this.tickCoverParallax);
+  }
+
+  private resetCoverParallax(): void {
+    this.coverParallaxTargetX = 0;
+    this.coverParallaxTargetY = 0;
+    this.coverParallaxX = 0;
+    this.coverParallaxY = 0;
+    this.welcomeBackdrop.style.setProperty('--wm-px', '0');
+    this.welcomeBackdrop.style.setProperty('--wm-py', '0');
+  }
+
+  private attachCoverParallax(): void {
+    if (
+      typeof window === 'undefined' ||
+      this.coverParallaxAttached ||
+      this.prefersReducedMotion() ||
+      this.isCoarsePointer()
+    ) {
+      return;
+    }
+    this.coverParallaxAttached = true;
+    this.welcomeBackdrop.classList.add('is-parallax-active');
+    window.addEventListener('pointermove', this.handleCoverPointerMove, { passive: true });
+    document.addEventListener('pointerleave', this.handleCoverPointerReset, { passive: true });
+    window.addEventListener('blur', this.handleCoverPointerReset);
+  }
+
+  private detachCoverParallax(): void {
+    if (this.coverParallaxRafId !== null) {
+      window.cancelAnimationFrame(this.coverParallaxRafId);
+      this.coverParallaxRafId = null;
+    }
+    this.coverParallaxLastTs = 0;
+    if (!this.coverParallaxAttached || typeof window === 'undefined') {
+      return;
+    }
+    this.coverParallaxAttached = false;
+    window.removeEventListener('pointermove', this.handleCoverPointerMove);
+    document.removeEventListener('pointerleave', this.handleCoverPointerReset);
+    window.removeEventListener('blur', this.handleCoverPointerReset);
   }
 
   private updateTrainStatus(
